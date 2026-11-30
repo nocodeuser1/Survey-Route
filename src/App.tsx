@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { MapPin, Home, Route, UserCog, Navigation2, Calendar, Clock, TrendingUp, LogOut, Building2, X, Image, CheckCircle, Sun, Moon, Menu, ClipboardList, User } from 'lucide-react';
+import { MapPin, Home, Route, UserCog, Navigation2, Calendar, Clock, TrendingUp, LogOut, Building2, X, Image, CheckCircle, Sun, Moon, Menu, ClipboardList, User, ChevronDown, ChevronRight } from 'lucide-react';
 import OfflineIndicator from './components/OfflineIndicator';
 import AIAssistantBubble from './components/AIAssistantBubble';
 import DeletedFacilitiesAlert from './components/DeletedFacilitiesAlert';
@@ -46,8 +46,8 @@ import { useAccount, getAccountDisplayName } from './contexts/AccountContext';
 import { useDarkMode } from './contexts/DarkModeContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getFacilityInspectionExpiry } from './utils/inspectionUtils';
-import { facilityNeedsSPCCPlan, getSPCCPlanStatus } from './utils/spccStatus';
-import { facilityNeedsLdarAttention, getFacilityLdarCompliance, canUserAccessLdarMode } from './utils/ldar';
+import { facilityNeedsSPCCPlan } from './utils/spccStatus';
+import { facilityNeedsLdarAttention, canUserAccessLdarMode } from './utils/ldar';
 import { haversineDistance } from './utils/geoClustering';
 import { resolveSurveyTypeIcon } from './utils/surveyTypeIcons';
 import { hasCoords } from './utils/coordinates';
@@ -663,7 +663,10 @@ function App() {
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
   );
-  const [openOverdueTypeId, setOpenOverdueTypeId] = useState<string | null>(null);
+  const [modeBarExpanded, setModeBarExpanded] = useState<boolean>(() => {
+    const savedView = localStorage.getItem('currentView') || 'facilities';
+    return savedView === 'facilities';
+  });
   const profileDropdownRef = useRef<HTMLDivElement>(null);
   // surveyType is the active route mode. Values:
   //   'all'                          → no filter
@@ -676,6 +679,12 @@ function App() {
   const [routeFacilityIds, setRouteFacilityIds] = useState<string[] | null>(null);
   const [showOnlyRouteFacilities, setShowOnlyRouteFacilities] = useState(false);
 
+  // Auto-show the global mode switcher on Facilities and auto-collapse it into
+  // a compact expandable chip on Route Planning, Survey Mode, and Settings.
+  useEffect(() => {
+    setModeBarExpanded(currentView === 'facilities');
+  }, [currentView]);
+
   useEffect(() => {
     const media = window.matchMedia('(max-width: 767px)');
     const update = () => setIsMobileViewport(media.matches);
@@ -683,30 +692,6 @@ function App() {
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, []);
-
-  useEffect(() => {
-    setOpenOverdueTypeId(null);
-  }, [surveyType]);
-
-  useEffect(() => {
-    if (!openOverdueTypeId) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest('[data-route-overdue-popover]')) {
-        setOpenOverdueTypeId(null);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpenOverdueTypeId(null);
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openOverdueTypeId]);
 
   // Persist surveyType to localStorage
   useEffect(() => {
@@ -4370,19 +4355,131 @@ function App() {
         </header>
       )}
 
-      {(!isFullScreenMap || (currentView !== 'route-planning' && currentView !== 'survey')) && (
+      {(!isFullScreenMap || (currentView !== 'route-planning' && currentView !== 'survey')) && (() => {
+        const globalModeTypes = dbSurveyTypes
+          .filter(t => t.enabled && t.show_as_route_mode && (t.system_kind !== 'ldar' || canAccessLdarMode))
+          .slice()
+          .sort((a, b) => a.sort_order - b.sort_order);
+        if (canAccessLdarMode && !dbSurveyTypes.some(t => t.system_kind === 'ldar')) {
+          globalModeTypes.push({
+            id: 'ldar',
+            account_id: currentAccount.id,
+            name: 'LDAR',
+            description: 'Leak Detection and Repair monitoring & leak tracking',
+            icon: 'wind',
+            color: '#0D9488',
+            is_system: true,
+            enabled: true,
+            hands_free_enabled: false,
+            sort_order: 2,
+            system_kind: 'ldar',
+            visit_duration_minutes: 45,
+            show_as_route_mode: true,
+            created_at: '',
+            updated_at: '',
+          });
+        }
+
+        const isGlobalTypeActive = (type: SurveyType): boolean =>
+          surveyType === type.id || (type.system_kind != null && surveyType === type.system_kind);
+        const allModeActive = surveyType === 'all';
+        const activeTypeObj = globalModeTypes.find(isGlobalTypeActive) || null;
+        const activeIsLdar = activeTypeObj?.system_kind === 'ldar';
+        const shortLabel = (type: SurveyType): string => {
+          if (type.system_kind === 'spcc_plan') return 'SPCC Plan';
+          if (type.system_kind === 'spcc_inspection') return 'Inspection';
+          if (type.system_kind === 'ldar') return 'LDAR';
+          return type.name;
+        };
+        const activeLabel = activeTypeObj ? shortLabel(activeTypeObj) : 'All Facilities';
+        const ActiveModeIcon = activeTypeObj ? resolveSurveyTypeIcon(activeTypeObj.icon) : ClipboardList;
+
+        const renderModePills = (compactSubBar = false) => (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className={`scrollbar-hide inline-flex items-center gap-0.5 overflow-x-auto rounded-lg border border-gray-200/90 bg-gray-100/90 p-0.5 shadow-inner dark:border-gray-700/90 dark:bg-gray-900/75 ${compactSubBar ? 'w-full sm:w-auto' : 'max-w-full'}`}>
+              <button
+                type="button"
+                onClick={() => setSurveyType('all')}
+                title="All Facilities"
+                aria-pressed={allModeActive}
+                className={`inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-all active:scale-[0.97] ${compactSubBar ? 'h-8' : 'h-7'} ${allModeActive
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-gray-600 hover:bg-white/80 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
+                  }`}
+              >
+                All
+              </button>
+              {globalModeTypes.map(type => {
+                const Icon = resolveSurveyTypeIcon(type.icon);
+                const active = isGlobalTypeActive(type);
+                const isLdar = type.system_kind === 'ldar';
+                return (
+                  <button
+                    key={type.id}
+                    type="button"
+                    onClick={() => setSurveyType(type.id)}
+                    title={type.description || type.name}
+                    aria-pressed={active}
+                    className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-all active:scale-[0.97] ${compactSubBar ? 'h-8' : 'h-7'} ${active
+                      ? isLdar
+                        ? 'bg-teal-600 text-white shadow-sm'
+                        : 'bg-blue-600 text-white shadow-sm'
+                      : 'text-gray-600 hover:bg-white/80 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
+                      }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{shortLabel(type)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {currentView !== 'facilities' && (
+              <button
+                type="button"
+                onClick={() => setModeBarExpanded(false)}
+                title="Collapse mode switcher"
+                aria-label="Collapse mode switcher"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        );
+
+        const renderCollapsedChip = () => (
+          <button
+            type="button"
+            onClick={() => setModeBarExpanded(prev => !prev)}
+            title="Click to switch Survey Mode across all tabs"
+            aria-expanded={modeBarExpanded}
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition-all active:scale-[0.97] ${
+              activeIsLdar
+                ? 'border-teal-500/40 bg-teal-50 text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-200 dark:hover:bg-teal-900/60'
+                : activeTypeObj
+                  ? 'border-blue-500/40 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-500/40 dark:bg-blue-950/50 dark:text-blue-200 dark:hover:bg-blue-900/60'
+                  : 'border-gray-200 bg-gray-100/90 text-gray-700 hover:bg-gray-200/80 dark:border-gray-700 dark:bg-gray-900/75 dark:text-gray-200 dark:hover:bg-gray-700'
+            }`}
+          >
+            <ActiveModeIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="max-w-[110px] truncate">{activeLabel}</span>
+            <ChevronDown className={`h-3.5 w-3.5 shrink-0 opacity-70 transition-transform ${modeBarExpanded ? 'rotate-180' : ''}`} />
+          </button>
+        );
+
+        return (
         <nav className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 sticky top-0 z-[70] transition-colors duration-200">
           <div className="mx-auto max-w-screen-2xl px-3 sm:px-6 lg:px-8">
-            <div className="flex justify-between items-center gap-2 py-1 sm:py-2">
+            <div className="flex justify-between items-center gap-3 py-1.5 sm:py-2">
               {/* Desktop navigation - hidden on mobile */}
-              <div className="hidden md:flex gap-1 overflow-x-auto scrollbar-hide">
+              <div className="hidden md:flex gap-1 overflow-x-auto scrollbar-hide shrink-0">
                 <button
                   onClick={() => {
                     setIsFullScreenMap(false);
                     setCurrentView('facilities');
                   }}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-md transition-colors whitespace-nowrap ${currentView === 'facilities'
-                    ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'facilities'
+                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
                     : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
                     }`}
                 >
@@ -4398,8 +4495,8 @@ function App() {
                     setCurrentView('route-planning');
                   }}
                   disabled={facilities.length === 0}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-md transition-colors whitespace-nowrap ${currentView === 'route-planning'
-                    ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'route-planning'
+                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
                     : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
                     } disabled:opacity-50 disabled:cursor-not-allowed`}
                 >
@@ -4410,8 +4507,8 @@ function App() {
                   onClick={() => setCurrentView('survey')}
                   disabled={!optimizationResult}
                   title={optimizationResult ? 'Survey Mode' : 'Generate a route first — Survey Mode follows your planned route'}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-md transition-colors whitespace-nowrap ${currentView === 'survey'
-                    ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'survey'
+                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
                     : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
                     } disabled:opacity-50 disabled:cursor-not-allowed`}
                 >
@@ -4423,8 +4520,8 @@ function App() {
                     setIsFullScreenMap(false);
                     setCurrentView('settings');
                   }}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-md transition-colors whitespace-nowrap ${currentView === 'settings'
-                    ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'settings'
+                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
                     : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
                     }`}
                 >
@@ -4433,22 +4530,42 @@ function App() {
                 </button>
               </div>
 
-              {/* Mobile - Show current view name and hamburger */}
-              <div className="flex md:hidden items-center justify-between w-full">
-                <span className="text-base font-semibold text-gray-900 dark:text-white">
+              {/* Wide desktop (lg+): global mode switcher inline on the right side of the nav bar */}
+              <div className="hidden lg:flex items-center justify-end min-w-0">
+                {modeBarExpanded ? renderModePills(false) : renderCollapsedChip()}
+              </div>
+
+              {/* Medium tablet (md..lg): compact toggle chip on right; expanded bar drops cleanly underneath */}
+              <div className="hidden md:flex lg:hidden items-center justify-end shrink-0">
+                {renderCollapsedChip()}
+              </div>
+
+              {/* Mobile - Current view name on left, compact mode chip + hamburger on right */}
+              <div className="flex md:hidden items-center justify-between w-full gap-2">
+                <span className="text-base font-semibold text-gray-900 dark:text-white truncate">
                   {currentView === 'facilities' && 'Facilities'}
                   {currentView === 'route-planning' && 'Route Planning'}
                   {currentView === 'survey' && 'Survey Mode'}
                   {currentView === 'settings' && 'Settings'}
                 </span>
-                <button
-                  onClick={() => setShowMobileMenu(!showMobileMenu)}
-                  className="p-2 rounded-md text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
-                >
-                  {showMobileMenu ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {renderCollapsedChip()}
+                  <button
+                    onClick={() => setShowMobileMenu(!showMobileMenu)}
+                    className="p-2 rounded-md text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+                  >
+                    {showMobileMenu ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+                  </button>
+                </div>
               </div>
             </div>
+
+            {/* Responsive drop-underneath mode bar for mobile & medium tablet when expanded */}
+            {modeBarExpanded && !showMobileMenu && (
+              <div className="lg:hidden border-t border-gray-100 dark:border-gray-700/70 py-1.5">
+                {renderModePills(true)}
+              </div>
+            )}
 
             {/* Mobile menu dropdown */}
             {showMobileMenu && (
@@ -4529,7 +4646,8 @@ function App() {
             )}
           </div>
         </nav>
-      )}
+        );
+      })()}
 
       <main className={
         currentView === 'survey'
@@ -4941,262 +5059,8 @@ function App() {
                     })()}
                   </div>
 
-                  {/* Survey Type Selector - above the map.
-                      Tabs are now driven by the survey_types table so newly-created
-                      custom types appear automatically alongside the seeded SPCC types. */}
-                  {!isFullScreenMap && filteredOptimizationResult && (() => {
-                    // Precompute the SPCC-specific count badges (unchanged).
-                    // Inspections are loaded newest-first. Preserve the first
-                    // row per facility so an older record cannot overwrite the
-                    // current status in the route-mode badge.
-                    const inspectionsMap = new Map<string, Inspection>();
-                    inspections.forEach(inspection => {
-                      if (!inspectionsMap.has(inspection.facility_id)) {
-                        inspectionsMap.set(inspection.facility_id, inspection);
-                      }
-                    });
-                    // Count against the route that is actually on screen. General
-                    // routing exclusions (-1) do not apply to targeted survey
-                    // routes, while manually removed stops (-2) never count.
-                    const activeFacilitiesForCounts = filteredFacilities.filter(
-                      f => f.status !== 'sold' && f.day_assignment !== -2,
-                    );
-                    const facilityIdsInRoute = new Set<string>();
-                    const fallbackNamesInRoute = new Set<string>();
-                    filteredOptimizationResult.routes.forEach(route => {
-                      route.facilities.forEach(f => {
-                        if (f.id) facilityIdsInRoute.add(f.id);
-                        else fallbackNamesInRoute.add(f.name);
-                      });
-                    });
-                    const isFacilityInRoute = (facility: Facility): boolean =>
-                      facilityIdsInRoute.has(facility.id) || fallbackNamesInRoute.has(facility.name);
-
-                    let planInRouteCount = 0;
-                    let inspectionInRouteCount = 0;
-                    let ldarInRouteCount = 0;
-                    const planOverdueFacilities: Array<{ name: string; detail: string }> = [];
-                    const inspectionOverdueFacilities: Array<{ name: string; detail: string }> = [];
-                    const ldarOverdueFacilities: Array<{ name: string; detail: string }> = [];
-
-                    activeFacilitiesForCounts.forEach(f => {
-                      const isInRoute = isFacilityInRoute(f);
-                      const s = getSPCCPlanStatus(f);
-                      if (isInRoute && (s.status === 'initial_overdue' || s.status === 'expired')) {
-                        planOverdueFacilities.push({ name: f.name, detail: s.message });
-                      }
-                      if (facilityNeedsSPCCPlan(f) && isInRoute) planInRouteCount++;
-                      const insp = inspectionsMap.get(f.id);
-                      const inspExpiry = getFacilityInspectionExpiry(f, insp);
-                      if (inspExpiry.status !== 'valid') {
-                        if (isInRoute) inspectionInRouteCount++;
-                        if (isInRoute && (inspExpiry.status === 'expired' || inspExpiry.status === 'initial_overdue')) {
-                          inspectionOverdueFacilities.push({
-                            name: f.name,
-                            detail: inspExpiry.status === 'initial_overdue'
-                              ? 'Initial inspection overdue'
-                              : 'Inspection expired',
-                          });
-                        }
-                      }
-                      const ldarComp = getFacilityLdarCompliance(f);
-                      if (facilityNeedsLdarAttention(f) && isInRoute) ldarInRouteCount++;
-                      if (isInRoute && (ldarComp.status === 'overdue' || ldarComp.openLeaksCount > 0)) {
-                        ldarOverdueFacilities.push({
-                          name: f.name,
-                          detail: ldarComp.openLeaksCount > 0
-                            ? `${ldarComp.openLeaksCount} open leak${ldarComp.openLeaksCount === 1 ? '' : 's'}`
-                            : ldarComp.detail,
-                        });
-                      }
-                    });
-
-                    // Build the ordered list of route-mode tabs from the database
-                    // (plus a virtual LDAR fallback if the DB row hasn't synced yet,
-                    // gated to contact@myaileads.co until approved for all accounts).
-                    const routeModeTypes = dbSurveyTypes
-                      .filter(t => t.enabled && t.show_as_route_mode && (t.system_kind !== 'ldar' || canAccessLdarMode))
-                      .slice()
-                      .sort((a, b) => a.sort_order - b.sort_order);
-                    if (canAccessLdarMode && !dbSurveyTypes.some(t => t.system_kind === 'ldar')) {
-                      routeModeTypes.push({
-                        id: 'ldar',
-                        account_id: currentAccount.id,
-                        name: 'LDAR',
-                        description: 'Leak Detection and Repair monitoring & leak tracking',
-                        icon: 'wind',
-                        color: '#0D9488',
-                        is_system: true,
-                        enabled: true,
-                        hands_free_enabled: false,
-                        sort_order: 2,
-                        system_kind: 'ldar',
-                        visit_duration_minutes: 45,
-                        show_as_route_mode: true,
-                        created_at: '',
-                        updated_at: '',
-                      });
-                    }
-
-                    // Active-tab check: matches either the row.id OR the legacy SPCC
-                    // enum string if migration hasn't fired yet.
-                    const isTypeActive = (type: SurveyType): boolean =>
-                      surveyType === type.id || (type.system_kind != null && surveyType === type.system_kind);
-
-                    // Count "needs surveying" for a custom type (incomplete completion).
-                    const customNeedsCount = (typeId: string): number => {
-                      let n = 0;
-                      activeFacilitiesForCounts.forEach(f => {
-                        if (!isFacilityInRoute(f)) return;
-                        const status = getCompletionStatus(f.id, typeId);
-                        if (status.total > 0 && status.percent < 100) n++;
-                      });
-                      return n;
-                    };
-
-                    const allActive = surveyType === 'all';
-                    return (
-                      <div className="order-2 border-b border-gray-200 bg-gray-50/70 px-3 py-2 dark:border-gray-700 dark:bg-gray-900/35 sm:px-5 sm:py-2.5 lg:order-3 lg:col-span-12">
-                        <div className="flex items-center gap-3">
-                          {/* The "Survey Mode" caption is desktop-only: on a phone the
-                              pills already read as survey modes. */}
-                          <div className="hidden shrink-0 items-center gap-2 sm:flex">
-                            <ClipboardList className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Survey Mode</span>
-                          </div>
-                          <div className="scrollbar-hide flex w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-gray-200/90 bg-white p-1 shadow-sm dark:border-gray-700 dark:bg-gray-900/75 sm:w-auto sm:max-w-full">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSurveyType('all');
-                                setOpenOverdueTypeId(null);
-                              }}
-                              aria-pressed={allActive}
-                              className={`min-h-10 sm:min-h-0 shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-all sm:px-3.5 sm:text-sm ${allActive
-                                ? 'bg-blue-600 text-white shadow-sm'
-                                : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
-                                }`}
-                            >
-                              All Facilities
-                            </button>
-
-                            {routeModeTypes.map(type => {
-                              const Icon = resolveSurveyTypeIcon(type.icon);
-                              const isActive = isTypeActive(type);
-                              const isSpccInsp = type.system_kind === 'spcc_inspection';
-                              const isSpccPlan = type.system_kind === 'spcc_plan';
-                              const isLdar = type.system_kind === 'ldar';
-                              const inRouteCount = isSpccInsp
-                                ? inspectionInRouteCount
-                                : isSpccPlan
-                                  ? planInRouteCount
-                                  : isLdar
-                                    ? ldarInRouteCount
-                                    : customNeedsCount(type.id);
-                              const overdueFacilities = isSpccInsp
-                                ? inspectionOverdueFacilities
-                                : isSpccPlan
-                                  ? planOverdueFacilities
-                                  : isLdar
-                                    ? ldarOverdueFacilities
-                                    : [];
-                              const overdueCount = overdueFacilities.length;
-                              const overduePopoverId = `route-overdue-${type.id}`;
-
-                              return (
-                                <div
-                                  key={type.id}
-                                  data-route-overdue-popover
-                                  className="relative flex shrink-0 gap-0.5"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSurveyType(type.id);
-                                      setOpenOverdueTypeId(null);
-                                    }}
-                                    title={type.description || type.name}
-                                    aria-pressed={isActive}
-                                    className={`flex min-h-10 sm:min-h-0 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all sm:px-3.5 sm:text-sm ${isActive
-                                      ? isLdar
-                                        ? 'bg-teal-600 text-white shadow-sm'
-                                        : 'bg-blue-600 text-white shadow-sm'
-                                      : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
-                                      }`}
-                                  >
-                                    <Icon className="h-4 w-4 shrink-0" />
-                                    <span className="whitespace-nowrap">{type.name}</span>
-                                    {isActive && inRouteCount > 0 && (
-                                      <span className="ml-0.5 whitespace-nowrap rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                                        {inRouteCount}
-                                      </span>
-                                    )}
-                                    {isActive && overdueCount > 0 && (
-                                      <span className="ml-0.5 hidden whitespace-nowrap rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-semibold text-white sm:inline-flex">
-                                        {overdueCount} overdue
-                                      </span>
-                                    )}
-                                  </button>
-
-                                  {isActive && overdueCount > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setOpenOverdueTypeId(current => current === type.id ? null : type.id)}
-                                      aria-label={`${overdueCount} overdue ${type.name} ${overdueCount === 1 ? 'facility' : 'facilities'}. Show details`}
-                                      aria-expanded={openOverdueTypeId === type.id}
-                                      aria-controls={overduePopoverId}
-                                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md bg-red-500 text-white shadow-sm transition-colors hover:bg-red-600 sm:hidden"
-                                    >
-                                      <span className="inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-white px-1 text-[11px] font-bold text-red-600">
-                                        {overdueCount}
-                                      </span>
-                                    </button>
-                                  )}
-
-                                  {openOverdueTypeId === type.id && overdueCount > 0 && (
-                                    <div
-                                      id={overduePopoverId}
-                                      className="fixed inset-x-3 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-[80] max-h-[50dvh] overflow-y-auto rounded-xl border border-red-200 bg-white p-3 text-left shadow-2xl dark:border-red-900/60 dark:bg-gray-800 sm:hidden"
-                                      role="dialog"
-                                      aria-labelledby={`${overduePopoverId}-title`}
-                                    >
-                                      <div className="flex items-center justify-between gap-3">
-                                        <p id={`${overduePopoverId}-title`} className="text-sm font-semibold text-gray-900 dark:text-white">
-                                          {overdueCount} overdue {overdueCount === 1 ? 'facility' : 'facilities'}
-                                        </p>
-                                        <button
-                                          type="button"
-                                          onClick={() => setOpenOverdueTypeId(null)}
-                                          aria-label="Close overdue facility details"
-                                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
-                                        >
-                                          <X className="h-4 w-4" />
-                                        </button>
-                                      </div>
-                                      <ul className="mt-2 space-y-2">
-                                        {overdueFacilities.slice(0, 3).map(item => (
-                                          <li key={`${type.id}-${item.name}`} className="min-w-0">
-                                            <p className="truncate text-xs font-medium text-gray-800 dark:text-gray-100">{item.name}</p>
-                                            <p className="truncate text-[11px] text-red-600 dark:text-red-400">{item.detail}</p>
-                                          </li>
-                                        ))}
-                                      </ul>
-                                      {overdueCount > 3 && (
-                                        <p className="mt-2 text-[11px] text-gray-500 dark:text-gray-400">
-                                          Plus {overdueCount - 3} more. Open the Facilities tab for the full list.
-                                        </p>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })()}
-
+                  {/* Global Survey Mode switcher now lives in the sticky top nav bar
+                      (auto-expanded on Facilities, auto-collapsed & expandable on other tabs). */}
                   </section>
 
                   {!isFullScreenMap && (
