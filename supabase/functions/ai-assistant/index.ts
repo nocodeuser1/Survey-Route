@@ -1,16 +1,17 @@
 /**
  * Survey-Route AI Teammate — Supabase Edge Function (Gemini Function-Calling)
  *
- * Upgraded from a read-only SPCC Q&A bot to a full AI Teammate modeled after
- * myAI.Studio's AI Teammate & skills architecture:
- *  - Full account snapshot across ALL domains: SPCC Plans, SPCC Inspections,
- *    LDAR Mode (Schedules, Surveys, 4-Stage Leaks, DOR, OGI Cameras/Certs),
- *    Route Planning, Invoicing (Plan / Inspection / LDAR), Tags & Comments.
- *  - Multi-step Gemini Function Calling (`tools: [{ functionDeclarations }]`)
- *    that executes authorized database mutations and emits typed client UI
- *    actions (`ui_action`) so the assistant can do everything the user can do
- *    in the app (except browser-enforced local file pickers, canvas vector
- *    drawing, and permanent destructive deletes).
+ * Full UI <-> AI Action Parity across every feature in Survey-Route:
+ *  - SPCC Plans (facility level + multi-berm `spcc_plans`), SPCC Inspections,
+ *    Last Inspection Findings & Follow-up Check-offs (`inspection_item_followups`),
+ *    Site Visit Checklists (`site_visit_checklist_progress`), Custom Survey Types & Data.
+ *  - LDAR Mode (Schedules, OGI/AVO Surveys, 4-Stage Leaks, DOR governance,
+ *    OGI Cameras/Certs, Site Plan & Observation Path status, Sub-Facilities,
+ *    Process Units & Subpart W Inventory).
+ *  - Route Planning (Build/Optimize Routes, Load/Rename Saved Routes, Add/Move
+ *    Stops, Reset Route Status, Home Base Config, Workday Settings).
+ *  - Live UI Control (Switch Views/Modes, Open Settings Sub-Tabs, Filter/Select
+ *    Facilities Table, Toggle Invoice View, Open Facility/Hub/Findings Modals, Switch Accounts).
  */
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.49.1';
@@ -47,9 +48,16 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+interface ToolBadgePayload {
+  tool: string;
+  summary: string;
+  status: 'ok' | 'error';
+}
+
 interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
+  toolBadges?: ToolBadgePayload[];
 }
 
 interface RequestBody {
@@ -61,14 +69,8 @@ interface RequestBody {
 }
 
 interface UIActionPayload {
-  kind: 'navigate_view' | 'open_facility' | 'open_hub' | 'build_route' | 'show_on_map' | 'refresh_data';
+  kind: string;
   [key: string]: unknown;
-}
-
-interface ToolBadgePayload {
-  tool: string;
-  summary: string;
-  status: 'ok' | 'error';
 }
 
 const LDAR_FREQ_DAYS: Record<string, { dueDays: number; windowDays: number }> = {
@@ -80,6 +82,19 @@ const LDAR_FREQ_DAYS: Record<string, { dueDays: number; windowDays: number }> = 
   annual: { dueDays: 365, windowDays: 300 },
 };
 
+const DEFAULT_CHECKLIST_ITEMS = [
+  { id: 'containers_over_55', label: 'Are drums present on site?' },
+  { id: 'day_tanks_inventory', label: 'Are day tanks present on site?' },
+  { id: 'containment_measurements', label: 'Record containment measurements for each container' },
+  { id: 'berm_dimensions', label: 'Measure berm dimensions (length, width, depth)' },
+  { id: 'drain_valves_presence', label: 'Are drain valves present on the berms?' },
+  { id: 'drain_valve_condition', label: 'Photograph condition and position of any drain valves present' },
+  { id: 'ground_photos', label: 'Take updated ground photos' },
+  { id: 'aerial_photos', label: 'Take updated drone / aerial photos' },
+  { id: 'tank_plates', label: 'Photograph tank plates' },
+  { id: 'related_equipment', label: 'Photograph related equipment' },
+];
+
 function addDaysIso(isoDate: string, days: number): string {
   const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
   const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
@@ -90,10 +105,10 @@ function addDaysIso(isoDate: string, days: number): string {
 async function verifyAccountAccess(
   authUserId: string,
   accountId: string,
-): Promise<{ status: 'ok' | 'not_owner' | 'no_access'; authorName: string }> {
+): Promise<{ status: 'ok' | 'not_owner' | 'no_access'; authorName: string; agencyId?: string }> {
   const { data: profile } = await supabase
     .from('users')
-    .select('id, full_name, is_agency_owner, email, account_users!account_users_user_id_fkey(account_id)')
+    .select('id, full_name, is_agency_owner, email')
     .eq('auth_user_id', authUserId)
     .maybeSingle();
   if (!profile) return { status: 'no_access', authorName: 'User' };
@@ -105,73 +120,176 @@ async function verifyAccountAccess(
     .maybeSingle();
   if (!acct) return { status: 'no_access', authorName: 'User' };
   // @ts-expect-error nested join shape
-  const ok = profile.email === acct.agencies?.owner_email;
+  let ok = profile.email === acct.agencies?.owner_email;
+  if (!ok && acct.agency_id) {
+    const { data: coOwner } = await supabase
+      .from('agency_co_owners')
+      .select('id')
+      .eq('agency_id', acct.agency_id)
+      .eq('user_id', profile.id)
+      .maybeSingle();
+    ok = Boolean(coOwner);
+  }
   return {
     status: ok ? 'ok' : 'no_access',
     authorName: profile.full_name || profile.email || 'Admin',
+    agencyId: acct.agency_id,
   };
 }
 
-async function loadSnapshot(accountId: string) {
-  const [facRes, leaksRes, surveysRes, equipRes, routesRes, settingsRes, commentsRes] =
-    await Promise.all([
-      supabase
-        .from('facilities')
-        .select(
-          'id, name, camino_facility_id, county, state_code, latitude, longitude, status, first_prod_date, spcc_due_date, spcc_pe_stamp_date, recertified_date, spcc_inspection_date, spcc_completion_type, spcc_workflow_status, recertification_decision, photos_taken, field_visit_date, ldar_survey_frequency, ldar_primary_method, ldar_facility_type, ldar_region_basin, ldar_last_survey_date, ldar_next_survey_due, ldar_earliest_window_date, ldar_open_leaks_count, ldar_dor_leaks_count, ldar_site_plan_completed, ldar_site_plan_url, ldar_applicable_regulations, plan_invoiced, plan_paid, inspection_invoiced, inspection_paid, ldar_invoiced, ldar_paid, tags, notes, day_assignment, team_assignment',
-        )
-        .eq('account_id', accountId)
-        .order('name', { ascending: true }),
-      supabase
-        .from('ldar_leaks')
-        .select(
-          'id, facility_id, leak_tag_id, component_type, component_subtype, component_size, equipment_unit, status, detected_at, faar_due_date, final_repair_due_date, confirmation_due_date, first_attempt_date, repaired_date, confirmed_date, dor_status, dor_reason_code, dor_extended_due_date, estimated_co2e_mt_yr, location_description',
-        )
-        .eq('account_id', accountId)
-        .order('detected_at', { ascending: false })
-        .limit(120),
-      supabase
-        .from('ldar_surveys')
-        .select('id, facility_id, survey_date, survey_method, survey_reason, status, inspector_name, camera_model, leaks_found_count')
-        .eq('account_id', accountId)
-        .order('survey_date', { ascending: false })
-        .limit(80),
-      supabase
-        .from('ldar_equipment_certifications')
-        .select('id, item_category, name, model, serial_number, assigned_to, expiration_date, daily_qa_verified_date, status')
-        .eq('account_id', accountId),
-      supabase
-        .from('route_plans')
-        .select('id, name, total_days, total_facilities, is_last_viewed, updated_at')
-        .eq('account_id', accountId)
-        .order('updated_at', { ascending: false })
-        .limit(15),
-      supabase
-        .from('user_settings')
-        .select(
-          'max_facilities_per_day, max_hours_per_day, default_visit_duration_minutes, inspection_visit_duration_minutes, plan_visit_duration_minutes, ldar_visit_duration_minutes, start_time, return_by_time, lunch_break_minutes, team_count',
-        )
-        .eq('account_id', accountId)
-        .maybeSingle(),
-      supabase
-        .from('facility_comments')
-        .select('id, facility_id, author_name, body, resolved, created_at')
-        .eq('account_id', accountId)
-        .eq('resolved', false)
-        .order('created_at', { ascending: false })
-        .limit(50),
-    ]);
+async function loadSnapshot(accountId: string, agencyId?: string) {
+  const [
+    facRes,
+    acctRes,
+    inspectionsRes,
+    leaksRes,
+    surveysRes,
+    equipRes,
+    routesRes,
+    settingsRes,
+    homeBasesRes,
+    surveyTypesRes,
+    agencyAccountsRes,
+  ] = await Promise.all([
+    supabase
+      .from('facilities')
+      .select(
+        'id, name, camino_facility_id, facility_group, county, state_code, latitude, longitude, status, first_prod_date, spcc_due_date, spcc_pe_stamp_date, recertified_date, spcc_inspection_date, spcc_completion_type, spcc_workflow_status, recertification_decision, photos_taken, field_visit_date, site_visit_checklist_progress, berm_length, berm_width, berm_depth_inches, estimated_oil_per_day, ldar_survey_frequency, ldar_primary_method, ldar_facility_type, ldar_region_basin, ldar_last_survey_date, ldar_next_survey_due, ldar_earliest_window_date, ldar_open_leaks_count, ldar_dor_leaks_count, ldar_site_plan_completed, ldar_site_plan_url, ldar_observation_path_completed, ldar_applicable_regulations, ldar_equipment_inventory, plan_invoiced, plan_paid, inspection_invoiced, inspection_paid, ldar_invoiced, ldar_paid, tags, notes, day_assignment, team_assignment',
+      )
+      .eq('account_id', accountId)
+      .order('name', { ascending: true }),
+    supabase
+      .from('accounts')
+      .select('id, default_state_code, site_visit_checklist')
+      .eq('id', accountId)
+      .maybeSingle(),
+    supabase
+      .from('inspections')
+      .select('id, facility_id, template_id, inspector_name, conducted_at, responses, status, flagged_items_count, actions_count')
+      .eq('account_id', accountId)
+      .eq('status', 'completed')
+      .order('conducted_at', { ascending: false }),
+    supabase
+      .from('ldar_leaks')
+      .select(
+        'id, facility_id, leak_tag_id, component_type, component_subtype, component_size, equipment_unit, status, detected_at, faar_due_date, final_repair_due_date, confirmation_due_date, first_attempt_date, repaired_date, confirmed_date, dor_status, dor_reason_code, dor_extended_due_date, estimated_co2e_mt_yr, location_description',
+      )
+      .eq('account_id', accountId)
+      .order('detected_at', { ascending: false })
+      .limit(120),
+    supabase
+      .from('ldar_surveys')
+      .select('id, facility_id, survey_date, survey_method, survey_reason, status, inspector_name, camera_model, leaks_found_count')
+      .eq('account_id', accountId)
+      .order('survey_date', { ascending: false })
+      .limit(80),
+    supabase
+      .from('ldar_equipment_certifications')
+      .select('id, item_category, name, model, serial_number, assigned_to, expiration_date, daily_qa_verified_date, status')
+      .eq('account_id', accountId),
+    supabase
+      .from('route_plans')
+      .select('id, name, total_days, total_miles, total_facilities, is_last_viewed, created_at')
+      .eq('account_id', accountId)
+      .order('created_at', { ascending: false })
+      .limit(20),
+    supabase
+      .from('user_settings')
+      .select(
+        'max_facilities_per_day, max_hours_per_day, default_visit_duration_minutes, inspection_visit_duration_minutes, plan_visit_duration_minutes, ldar_visit_duration_minutes, start_time, return_by_time, lunch_break_minutes, team_count',
+      )
+      .eq('account_id', accountId)
+      .maybeSingle(),
+    supabase
+      .from('home_base')
+      .select('id, team_number, team_label, address, latitude, longitude')
+      .eq('account_id', accountId)
+      .order('team_number', { ascending: true }),
+    supabase
+      .from('survey_types')
+      .select('id, name, description, system_kind, enabled, show_as_route_mode, visit_duration_minutes')
+      .eq('account_id', accountId)
+      .order('sort_order', { ascending: true }),
+    agencyId
+      ? supabase
+          .from('accounts')
+          .select('id, account_name, company_name')
+          .eq('agency_id', agencyId)
+          .order('account_name', { ascending: true })
+      : Promise.resolve({ data: [] }),
+  ]);
 
   if (facRes.error) throw new Error(`facilities load failed: ${facRes.error.message}`);
   const rawFacilities = facRes.data ?? [];
+  const facilityIds = rawFacilities.map((f) => f.id);
   const facNameById = new Map<string, string>(rawFacilities.map((f) => [f.id, f.name]));
+
+  // Latest completed inspection per facility
+  const latestInspectionByFac = new Map<string, Record<string, any>>();
+  for (const ins of inspectionsRes.data ?? []) {
+    if (!latestInspectionByFac.has(ins.facility_id)) {
+      latestInspectionByFac.set(ins.facility_id, ins);
+    }
+  }
+  const latestInspectionIds = Array.from(latestInspectionByFac.values()).map((i) => i.id);
+
+  // Secondary queries keyed by facility_id / inspection_id
+  const [bermPlansRes, commentsRes, followupsRes] = await Promise.all([
+    facilityIds.length > 0
+      ? supabase
+          .from('spcc_plans')
+          .select('id, facility_id, berm_index, berm_label, pe_stamp_date, recertified_date, recertification_decision, recertification_decision_notes, photos_taken, field_visit_date, workflow_status, assigned_well_indices')
+          .in('facility_id', facilityIds)
+          .order('berm_index', { ascending: true })
+      : Promise.resolve({ data: [] }),
+    facilityIds.length > 0
+      ? supabase
+          .from('facility_comments')
+          .select('id, facility_id, author_name, body, resolved_at, created_at')
+          .in('facility_id', facilityIds)
+          .is('resolved_at', null)
+          .order('created_at', { ascending: false })
+          .limit(50)
+      : Promise.resolve({ data: [] }),
+    latestInspectionIds.length > 0
+      ? supabase
+          .from('inspection_item_followups')
+          .select('inspection_id, question_id, completed_at')
+          .in('inspection_id', latestInspectionIds)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  const bermPlansByFac = new Map<string, Array<Record<string, any>>>();
+  for (const bp of bermPlansRes.data ?? []) {
+    const arr = bermPlansByFac.get(bp.facility_id) || [];
+    arr.push(bp);
+    bermPlansByFac.set(bp.facility_id, arr);
+  }
+
+  const followupsByIns = new Map<string, Set<string>>();
+  for (const fu of followupsRes.data ?? []) {
+    const set = followupsByIns.get(fu.inspection_id) ?? new Set<string>();
+    set.add(String(fu.question_id));
+    followupsByIns.set(fu.inspection_id, set);
+  }
+
+  const checklistTemplate: Array<{ id: string; label: string }> = Array.isArray(acctRes.data?.site_visit_checklist) &&
+    acctRes.data.site_visit_checklist.length > 0
+    ? acctRes.data.site_visit_checklist.map((item: any) => ({
+        id: String(item.id || '').trim(),
+        label: String(item.label || '').trim(),
+      })).filter((i: any) => i.id && i.label)
+    : DEFAULT_CHECKLIST_ITEMS;
 
   const today = new Date().toISOString().slice(0, 10);
   const oneYearAgo = addDaysIso(today, -365);
 
+  let openFindingsSitesCount = 0;
+
   const facilities = rawFacilities.map((f) => {
     const snap: Record<string, unknown> = { id: f.id, name: f.name };
     if (f.camino_facility_id) snap.fid = f.camino_facility_id;
+    if (f.facility_group) snap.grp = f.facility_group;
     if (f.county) snap.county = f.county;
     if (f.status && f.status !== 'active') snap.st = f.status;
     if (f.first_prod_date) snap.ip = f.first_prod_date;
@@ -184,7 +302,28 @@ async function loadSnapshot(accountId: string) {
     if (f.recertification_decision) snap.rd = f.recertification_decision;
     if (f.photos_taken) snap.photos = true;
     if (f.field_visit_date) snap.fvd = f.field_visit_date;
-    // LDAR fields
+    const berms = bermPlansByFac.get(f.id);
+    if (berms && berms.length > 1) snap.berms = berms.length;
+
+    const latestIns = latestInspectionByFac.get(f.id);
+    if (latestIns && Array.isArray(latestIns.responses)) {
+      const flagged = latestIns.responses.filter((r: any) => r && (r.answer === 'no' || r.action_required));
+      if (flagged.length > 0) {
+        const doneSet = followupsByIns.get(latestIns.id) ?? new Set<string>();
+        const openCount = flagged.filter((r: any) => !doneSet.has(r.question_id)).length;
+        const actionReqCount = flagged.filter((r: any) => r.action_required && !doneSet.has(r.question_id)).length;
+        snap.insp_flags = flagged.length;
+        snap.insp_open = openCount;
+        if (actionReqCount > 0) snap.insp_actions = actionReqCount;
+        if (openCount > 0 && f.status !== 'sold') openFindingsSitesCount++;
+      }
+    }
+
+    if (f.site_visit_checklist_progress && typeof f.site_visit_checklist_progress === 'object') {
+      const doneTicks = checklistTemplate.filter((item) => Boolean(f.site_visit_checklist_progress[item.id])).length;
+      if (doneTicks > 0) snap.chk = `${doneTicks}/${checklistTemplate.length}`;
+    }
+
     snap.ldar_freq = f.ldar_survey_frequency || 'quarterly';
     snap.ldar_meth = f.ldar_primary_method || 'OGI';
     if (f.ldar_last_survey_date) snap.ldar_last = f.ldar_last_survey_date;
@@ -192,9 +331,9 @@ async function loadSnapshot(accountId: string) {
     if ((f.ldar_open_leaks_count ?? 0) > 0) snap.ldar_leaks = f.ldar_open_leaks_count;
     if ((f.ldar_dor_leaks_count ?? 0) > 0) snap.ldar_dor = f.ldar_dor_leaks_count;
     if (f.ldar_site_plan_completed || f.ldar_site_plan_url) snap.ldar_plan = true;
+    if (f.ldar_observation_path_completed) snap.ldar_path = true;
     if (f.ldar_applicable_regulations?.length) snap.ldar_regs = f.ldar_applicable_regulations;
     if (f.ldar_region_basin) snap.basin = f.ldar_region_basin;
-    // Invoicing
     if (f.plan_invoiced || f.plan_paid) snap.inv_plan = f.plan_paid ? 'paid' : 'invoiced';
     if (f.inspection_invoiced || f.inspection_paid) snap.inv_ins = f.inspection_paid ? 'paid' : 'invoiced';
     if (f.ldar_invoiced || f.ldar_paid) snap.inv_ldar = f.ldar_paid ? 'paid' : 'invoiced';
@@ -212,6 +351,7 @@ async function loadSnapshot(accountId: string) {
     spcc_with_plan: activeFacs.filter((f) => f.spcc_pe_stamp_date).length,
     spcc_inspection_current: activeFacs.filter((f) => f.spcc_inspection_date && f.spcc_inspection_date >= oneYearAgo).length,
     spcc_inspection_overdue_or_missing: activeFacs.filter((f) => !f.spcc_inspection_date || f.spcc_inspection_date < oneYearAgo).length,
+    inspections_with_open_findings: openFindingsSitesCount,
     ldar_overdue: activeFacs.filter((f) => f.ldar_survey_frequency !== 'exempt' && f.ldar_next_survey_due && f.ldar_next_survey_due < today).length,
     ldar_pending_initial: activeFacs.filter((f) => f.ldar_survey_frequency !== 'exempt' && !f.ldar_last_survey_date && !f.ldar_next_survey_due).length,
     ldar_open_leaks_total: activeFacs.reduce((s, f) => s + (f.ldar_open_leaks_count ?? 0), 0),
@@ -241,6 +381,11 @@ async function loadSnapshot(accountId: string) {
 
   return {
     rawFacilities,
+    bermPlansByFac,
+    latestInspectionByFac,
+    followupsByIns,
+    checklistTemplate,
+    defaultStateCode: acctRes.data?.default_state_code || 'OK',
     facilities,
     totals,
     leaks,
@@ -248,7 +393,10 @@ async function loadSnapshot(accountId: string) {
     equipment: equipRes.data ?? [],
     routes: routesRes.data ?? [],
     settings: settingsRes.data ?? null,
+    homeBases: homeBasesRes.data ?? [],
+    surveyTypes: surveyTypesRes.data ?? [],
     openComments,
+    agencyAccounts: agencyAccountsRes.data ?? [],
   };
 }
 
@@ -256,82 +404,135 @@ const FUNCTION_DECLARATIONS = [
   {
     name: 'navigate_and_open_ui',
     description:
-      'Navigate the live Survey-Route UI: switch top-level views (facilities, route-planning, survey, settings), switch mode (all, spcc_plan, spcc_inspection, ldar), open a specific facility modal (general, spcc_plan, ldar), open an account overview/reports hub (ldar_overview, ldar_reports, spcc_overview, inspections_overview), or center the map on a facility.',
+      'Control the live Survey-Route UI: switch top-level views (facilities, route-planning, survey, settings), open a specific Settings sub-tab, switch mode (all, spcc_plan, spcc_inspection, ldar), filter/search/select rows or toggle Invoice View in the Facilities table, open a facility modal (general, spcc_plan, ldar, or inspection_findings), open an account overview/reports hub, switch workspace account, or center the map on a facility.',
     parameters: {
       type: 'OBJECT',
       properties: {
         action_type: {
           type: 'STRING',
-          enum: ['navigate_view', 'open_facility', 'open_hub', 'show_on_map'],
-          description: 'Which UI navigation action to trigger.',
+          enum: [
+            'navigate_view',
+            'open_facility',
+            'open_hub',
+            'filter_facilities_table',
+            'switch_account',
+            'show_on_map',
+          ],
+          description: 'Which UI action to trigger.',
         },
         view: {
           type: 'STRING',
           enum: ['facilities', 'route-planning', 'survey', 'settings'],
-          description: 'Target top-level view when action_type is navigate_view.',
+        },
+        settings_tab: {
+          type: 'STRING',
+          enum: [
+            'route-planning',
+            'navigation',
+            'survey-types',
+            'spcc-extraction',
+            'report-display',
+            'site-visit-checklist',
+            'management-signature',
+            'account',
+            'team',
+            'security',
+          ],
+          description: 'Settings sub-tab when view is settings.',
         },
         mode: {
           type: 'STRING',
           enum: ['all', 'spcc_plan', 'spcc_inspection', 'ldar'],
-          description: 'Optional survey mode to activate.',
         },
         facility_name: {
           type: 'STRING',
-          description: 'Facility name (or ID) when action_type is open_facility or show_on_map.',
+          description: 'Facility name or ID when opening a facility modal or centering map.',
         },
         facility_modal: {
           type: 'STRING',
-          enum: ['general', 'spcc_plan', 'ldar'],
-          description: 'Which modal to open for the facility.',
+          enum: ['general', 'spcc_plan', 'ldar', 'inspection_findings'],
         },
         tab: {
           type: 'STRING',
           description:
-            'Optional tab inside the modal or hub (e.g. schedule, surveys, leaks, site_plan, inventory for ldar facility; insights, leaks, dor, calendar, certifications for ldar_overview).',
+            'Tab inside modal or hub (schedule, surveys, leaks, site_plan, inventory for ldar facility; insights, leaks, dor, calendar, certifications for ldar_overview).',
         },
         hub: {
           type: 'STRING',
           enum: ['ldar_overview', 'ldar_reports', 'spcc_overview', 'inspections_overview'],
-          description: 'Target hub modal when action_type is open_hub.',
+        },
+        search_query: {
+          type: 'STRING',
+          description: 'Search query to apply to the live Facilities table.',
+        },
+        quick_filter: {
+          type: 'STRING',
+          description:
+            'Quick status filter for Facilities table (e.g. overdue, due_soon, leaks, current, all).',
+        },
+        invoice_view: {
+          type: 'BOOLEAN',
+          description: 'Toggle focused Invoice View on/off in the Facilities table.',
+        },
+        invoice_filter: {
+          type: 'STRING',
+          enum: ['all', 'awaiting', 'unpaid', 'paid'],
+        },
+        select_facility_names: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+          description: 'Facilities to check/select in the Facilities table.',
+        },
+        account_name: {
+          type: 'STRING',
+          description: 'Target workspace account name when action_type is switch_account.',
         },
       },
       required: ['action_type'],
     },
   },
   {
-    name: 'build_route',
+    name: 'create_facility',
     description:
-      'Build and optimize a multi-day route in the live app for a specific list of facilities or a compliance filter (overdue_inspections, overdue_plans, overdue_ldar, open_ldar_leaks, county, or all_active). Automatically switches the app to Route Planning and runs the optimizer.',
+      'Create/add a new facility to the account with coordinates, county/state, facility group, Initial Production (IP) date, well names, berm dimensions, and LDAR schedule.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        mode: {
+        name: { type: 'STRING', description: 'Facility name (required).' },
+        camino_facility_id: { type: 'STRING', description: 'Operator Facility ID / code.' },
+        facility_group: { type: 'STRING' },
+        county: { type: 'STRING' },
+        state_code: { type: 'STRING', description: '2-letter state code, e.g. OK, TX, NM.' },
+        latitude: { type: 'NUMBER' },
+        longitude: { type: 'NUMBER' },
+        first_prod_date: { type: 'STRING', description: 'YYYY-MM-DD initial production date.' },
+        spcc_due_date: { type: 'STRING', description: 'YYYY-MM-DD (auto-computed as IP + 180d if omitted).' },
+        well_names: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Up to 6 well names.' },
+        estimated_oil_per_day: { type: 'NUMBER' },
+        berm_length: { type: 'NUMBER' },
+        berm_width: { type: 'NUMBER' },
+        berm_depth_inches: { type: 'NUMBER' },
+        ldar_survey_frequency: {
           type: 'STRING',
-          enum: ['all', 'spcc_plan', 'spcc_inspection', 'ldar'],
-          description: 'Route mode (determines visit duration and completion tracking).',
+          enum: ['weekly', 'monthly', 'bi_monthly', 'quarterly', 'semi_annual', 'annual', 'exempt'],
         },
-        filter_preset: {
+        ldar_primary_method: {
           type: 'STRING',
-          enum: ['explicit_list', 'overdue_inspections', 'overdue_plans', 'overdue_ldar', 'open_ldar_leaks', 'all_active'],
-          description: 'How to select facilities for the route.',
+          enum: ['OGI', 'Appendix K OGI', 'AVO', 'Method 21', 'Acoustic', 'Flyover'],
         },
-        facility_names: {
-          type: 'ARRAY',
-          items: { type: 'STRING' },
-          description: 'Explicit facility names or IDs when filter_preset is explicit_list.',
-        },
-        county: {
-          type: 'STRING',
-          description: 'Optional county filter to intersect with the preset.',
-        },
+        ldar_facility_type: { type: 'STRING' },
+        ldar_region_basin: { type: 'STRING' },
+        ldar_applicable_regulations: { type: 'ARRAY', items: { type: 'STRING' } },
+        tags: { type: 'ARRAY', items: { type: 'STRING' } },
+        notes: { type: 'STRING' },
       },
-      required: ['mode', 'filter_preset'],
+      required: ['name'],
     },
   },
   {
     name: 'update_facilities',
     description:
-      'Update fields on one or many facilities: SPCC dates/workflow, LDAR schedule/frequency/method/regulations/basin, active/sold status, notes, or tags.',
+      'Update fields on one or many existing facilities: SPCC dates/workflow/berm dimensions, LDAR schedule/frequency/method/regulations/basin/site-plan/observation-path flags, active/sold status, coordinates, group, notes, or tags.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -345,6 +546,11 @@ const FUNCTION_DECLARATIONS = [
           description: 'Optional county name to target all active facilities in that county.',
         },
         status: { type: 'STRING', enum: ['active', 'sold'] },
+        county: { type: 'STRING' },
+        facility_group: { type: 'STRING' },
+        latitude: { type: 'NUMBER' },
+        longitude: { type: 'NUMBER' },
+        first_prod_date: { type: 'STRING', description: 'YYYY-MM-DD' },
         spcc_pe_stamp_date: { type: 'STRING', description: 'YYYY-MM-DD' },
         recertified_date: { type: 'STRING', description: 'YYYY-MM-DD' },
         spcc_workflow_status: {
@@ -354,6 +560,10 @@ const FUNCTION_DECLARATIONS = [
         recertification_decision: { type: 'STRING', enum: ['no_changes', 'changes_found'] },
         photos_taken: { type: 'BOOLEAN' },
         field_visit_date: { type: 'STRING', description: 'YYYY-MM-DD' },
+        estimated_oil_per_day: { type: 'NUMBER' },
+        berm_length: { type: 'NUMBER' },
+        berm_width: { type: 'NUMBER' },
+        berm_depth_inches: { type: 'NUMBER' },
         ldar_survey_frequency: {
           type: 'STRING',
           enum: ['weekly', 'monthly', 'bi_monthly', 'quarterly', 'semi_annual', 'annual', 'exempt'],
@@ -368,10 +578,40 @@ const FUNCTION_DECLARATIONS = [
         ldar_last_survey_date: { type: 'STRING', description: 'YYYY-MM-DD' },
         ldar_next_survey_due: { type: 'STRING', description: 'YYYY-MM-DD' },
         ldar_site_plan_completed: { type: 'BOOLEAN' },
+        ldar_observation_path_completed: { type: 'BOOLEAN' },
         notes: { type: 'STRING' },
         add_tags: { type: 'ARRAY', items: { type: 'STRING' } },
         remove_tags: { type: 'ARRAY', items: { type: 'STRING' } },
       },
+    },
+  },
+  {
+    name: 'manage_spcc_berm_plans',
+    description:
+      'Create or update a specific berm SPCC plan (multi-berm spcc_plans table, 1..6) on a facility; the DB trigger automatically mirrors worst-case berm status onto the parent facility.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        facility_name: { type: 'STRING' },
+        berm_index: { type: 'NUMBER', description: 'Berm index (1..6). Defaults to 1.' },
+        berm_label: { type: 'STRING', description: 'Optional custom berm label (e.g. North Berm).' },
+        pe_stamp_date: { type: 'STRING', description: 'YYYY-MM-DD' },
+        recertified_date: { type: 'STRING', description: 'YYYY-MM-DD' },
+        recertification_decision: { type: 'STRING', enum: ['no_changes', 'changes_found'] },
+        recertification_decision_notes: { type: 'STRING' },
+        photos_taken: { type: 'BOOLEAN' },
+        field_visit_date: { type: 'STRING', description: 'YYYY-MM-DD' },
+        workflow_status: {
+          type: 'STRING',
+          enum: ['awaiting_pe_stamp', 'site_visited', 'pe_stamped', 'completed_uploaded'],
+        },
+        assigned_well_indices: {
+          type: 'ARRAY',
+          items: { type: 'NUMBER' },
+          description: 'Well ordinals (1..6) covered by this berm.',
+        },
+      },
+      required: ['facility_name'],
     },
   },
   {
@@ -381,22 +621,68 @@ const FUNCTION_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        facility_names: {
-          type: 'ARRAY',
-          items: { type: 'STRING' },
-          description: 'Facility names or IDs to mark completed.',
-        },
-        completion_type: {
-          type: 'STRING',
-          enum: ['internal', 'external'],
-          description: 'Internal self-inspection or external inspector completion.',
-        },
-        inspection_date: {
-          type: 'STRING',
-          description: 'YYYY-MM-DD (defaults to today).',
-        },
+        facility_names: { type: 'ARRAY', items: { type: 'STRING' } },
+        completion_type: { type: 'STRING', enum: ['internal', 'external'] },
+        inspection_date: { type: 'STRING', description: 'YYYY-MM-DD (defaults to today).' },
       },
       required: ['facility_names', 'completion_type'],
+    },
+  },
+  {
+    name: 'manage_inspection_findings',
+    description:
+      'Inspect detailed flagged items & action-required findings from a facility last completed SPCC inspection, or check off / uncheck follow-up items in inspection_item_followups without altering the signed inspection record.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: {
+          type: 'STRING',
+          enum: ['get_details', 'check_off', 'uncheck'],
+          description: 'get_details to read full question text & notes; check_off or uncheck to update follow-up to-dos.',
+        },
+        facility_name: { type: 'STRING' },
+        all_items: {
+          type: 'BOOLEAN',
+          description: 'When true with check_off/uncheck, applies to all flagged items on that inspection.',
+        },
+        question_matches: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+          description: 'Question text keywords or question IDs to check off / uncheck.',
+        },
+      },
+      required: ['action', 'facility_name'],
+    },
+  },
+  {
+    name: 'update_site_visit_checklist',
+    description:
+      'Check off, answer Yes/No, or uncheck/reset Site Visit Checklist items on one or many facilities (stored in facilities.site_visit_checklist_progress against accounts.site_visit_checklist).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        facility_names: { type: 'ARRAY', items: { type: 'STRING' } },
+        mark_all_completed: {
+          type: 'BOOLEAN',
+          description: 'When true, marks every standard checklist item on the facility as completed.',
+        },
+        reset_all: {
+          type: 'BOOLEAN',
+          description: 'When true, clears/resets all checklist progress on the facility.',
+        },
+        item_labels: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+          description: 'Specific checklist item labels or IDs to update.',
+        },
+        yes_no_answer: {
+          type: 'STRING',
+          enum: ['yes', 'no'],
+          description: 'Optional answer when updating Yes/No checklist items such as drain valves.',
+        },
+        completed: { type: 'BOOLEAN', description: 'Target completion state (defaults to true).' },
+      },
+      required: ['facility_names'],
     },
   },
   {
@@ -406,19 +692,9 @@ const FUNCTION_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        facility_names: {
-          type: 'ARRAY',
-          items: { type: 'STRING' },
-          description: 'Facility names or IDs.',
-        },
-        domain: {
-          type: 'STRING',
-          enum: ['spcc_plan', 'spcc_inspection', 'ldar'],
-        },
-        action: {
-          type: 'STRING',
-          enum: ['mark_invoiced', 'mark_paid', 'undo'],
-        },
+        facility_names: { type: 'ARRAY', items: { type: 'STRING' } },
+        domain: { type: 'STRING', enum: ['spcc_plan', 'spcc_inspection', 'ldar'] },
+        action: { type: 'STRING', enum: ['mark_invoiced', 'mark_paid', 'undo'] },
       },
       required: ['facility_names', 'domain', 'action'],
     },
@@ -430,15 +706,8 @@ const FUNCTION_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        facility_names: {
-          type: 'ARRAY',
-          items: { type: 'STRING' },
-          description: 'Facility names or IDs to log surveys for.',
-        },
-        survey_date: {
-          type: 'STRING',
-          description: 'YYYY-MM-DD (defaults to today).',
-        },
+        facility_names: { type: 'ARRAY', items: { type: 'STRING' } },
+        survey_date: { type: 'STRING', description: 'YYYY-MM-DD (defaults to today).' },
         survey_method: {
           type: 'STRING',
           enum: ['OGI', 'Appendix K OGI', 'AVO', 'Method 21', 'Acoustic', 'Flyover'],
@@ -469,21 +738,12 @@ const FUNCTION_DECLARATIONS = [
           type: 'STRING',
           enum: ['create', 'log_repair', 'confirm_repaired', 'request_dor', 'approve_dor', 'deny_dor'],
         },
-        facility_name: {
-          type: 'STRING',
-          description: 'Facility name (required for create, optional if leak_tag_id is given).',
-        },
-        leak_tag_id: {
-          type: 'STRING',
-          description: 'Leak Tag ID (e.g. LT-123456). Auto-generated on create if omitted.',
-        },
-        component_type: {
-          type: 'STRING',
-          description: 'e.g. Valve, Connector, Flange, Thief Hatch / Tank Vent, Pneumatic Device, Compressor, Pump.',
-        },
+        facility_name: { type: 'STRING' },
+        leak_tag_id: { type: 'STRING' },
+        component_type: { type: 'STRING' },
         component_subtype: { type: 'STRING' },
         component_size: { type: 'STRING' },
-        equipment_unit: { type: 'STRING', description: 'e.g. Separator #1, Tank Battery' },
+        equipment_unit: { type: 'STRING' },
         location_description: { type: 'STRING' },
         detection_method: { type: 'STRING', enum: ['OGI', 'Appendix K OGI', 'Method 21', 'AVO', 'Acoustic'] },
         action_date: { type: 'STRING', description: 'YYYY-MM-DD (defaults to today).' },
@@ -506,21 +766,140 @@ const FUNCTION_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        action: {
-          type: 'STRING',
-          enum: ['register', 'verify_daily_qa'],
-        },
+        action: { type: 'STRING', enum: ['register', 'verify_daily_qa'] },
         item_category: {
           type: 'STRING',
           enum: ['ogi_camera', 'method21_analyzer', 'cal_gas', 'inspector_cert'],
         },
-        name: { type: 'STRING', description: 'Camera/cert name or identifier.' },
+        name: { type: 'STRING' },
         model: { type: 'STRING' },
         serial_number: { type: 'STRING' },
         assigned_to: { type: 'STRING' },
         expiration_date: { type: 'STRING', description: 'YYYY-MM-DD' },
       },
       required: ['action', 'name'],
+    },
+  },
+  {
+    name: 'manage_ldar_facility_inventory',
+    description:
+      'Add sub-facilities (split monitoring frequencies), process equipment units (e.g. SEP-101, Tank #1), or update EPA Subpart W component counts on a facility.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        facility_name: { type: 'STRING' },
+        add_sub_facility_name: { type: 'STRING' },
+        sub_facility_frequency: {
+          type: 'STRING',
+          enum: ['weekly', 'monthly', 'bi_monthly', 'quarterly', 'semi_annual', 'annual'],
+        },
+        sub_facility_method: {
+          type: 'STRING',
+          enum: ['OGI', 'Appendix K OGI', 'AVO', 'Method 21'],
+        },
+        add_unit_tag: { type: 'STRING', description: 'e.g. SEP-101, Oil Tank #2' },
+        unit_equipment_type: { type: 'STRING', description: 'e.g. Separator, Wellhead, Oil Storage Tank' },
+        valves: { type: 'NUMBER' },
+        connectors: { type: 'NUMBER' },
+        flanges: { type: 'NUMBER' },
+        thief_hatches: { type: 'NUMBER' },
+        prvs: { type: 'NUMBER' },
+        pneumatics: { type: 'NUMBER' },
+        pumps_compressors: { type: 'NUMBER' },
+        open_ended_lines: { type: 'NUMBER' },
+      },
+      required: ['facility_name'],
+    },
+  },
+  {
+    name: 'build_route',
+    description:
+      'Build and optimize a new multi-day route in the live app for a list of facilities or a compliance preset (overdue_inspections, open_inspection_findings, overdue_plans, overdue_ldar, open_ldar_leaks, all_active) with optional county filter.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        mode: {
+          type: 'STRING',
+          enum: ['all', 'spcc_plan', 'spcc_inspection', 'ldar'],
+        },
+        filter_preset: {
+          type: 'STRING',
+          enum: [
+            'explicit_list',
+            'overdue_inspections',
+            'open_inspection_findings',
+            'overdue_plans',
+            'overdue_ldar',
+            'open_ldar_leaks',
+            'all_active',
+          ],
+        },
+        facility_names: { type: 'ARRAY', items: { type: 'STRING' } },
+        county: { type: 'STRING' },
+      },
+      required: ['mode', 'filter_preset'],
+    },
+  },
+  {
+    name: 'manage_routes_and_home_base',
+    description:
+      'Load a saved route by name, rename a saved route, add facilities to the currently active route, move stops to another Day on the active route, reset route completion status (spcc_inspection, spcc_plan, ldar, or all), or set/update a Team Home Base.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: {
+          type: 'STRING',
+          enum: [
+            'load_saved_route',
+            'rename_saved_route',
+            'add_stops_to_current_route',
+            'move_stops_to_day',
+            'reset_route_status',
+            'set_home_base',
+          ],
+        },
+        route_name: { type: 'STRING', description: 'Saved route name to load or rename.' },
+        new_route_name: { type: 'STRING', description: 'New name when renaming a saved route.' },
+        facility_names: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Facilities to add or move on the active route.' },
+        to_day: { type: 'NUMBER', description: 'Target day number (1, 2, 3...) when moving stops.' },
+        reset_scope: {
+          type: 'STRING',
+          enum: ['spcc_inspection', 'spcc_plan', 'ldar', 'all'],
+          description: 'Route status domain to reset.',
+        },
+        team_number: { type: 'NUMBER', description: 'Team number for Home Base (defaults to 1).' },
+        home_base_address: { type: 'STRING' },
+        home_base_latitude: { type: 'NUMBER' },
+        home_base_longitude: { type: 'NUMBER' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'manage_custom_surveys',
+    description:
+      'Create or toggle a custom survey type, add a field to a custom survey type, or record custom survey field data for a facility.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: {
+          type: 'STRING',
+          enum: ['create_survey_type', 'toggle_survey_type', 'add_field', 'record_facility_data'],
+        },
+        survey_type_name: { type: 'STRING' },
+        description: { type: 'STRING' },
+        visit_duration_minutes: { type: 'NUMBER' },
+        enabled: { type: 'BOOLEAN' },
+        field_name: { type: 'STRING' },
+        field_type: {
+          type: 'STRING',
+          enum: ['text', 'textarea', 'number', 'date', 'datetime', 'select', 'checkbox'],
+        },
+        field_required: { type: 'BOOLEAN' },
+        facility_name: { type: 'STRING' },
+        field_value: { type: 'STRING' },
+      },
+      required: ['action', 'survey_type_name'],
     },
   },
   {
@@ -531,7 +910,7 @@ const FUNCTION_DECLARATIONS = [
       properties: {
         action: { type: 'STRING', enum: ['add', 'resolve_all_for_facility'] },
         facility_name: { type: 'STRING' },
-        body: { type: 'STRING', description: 'Comment text when action is add.' },
+        body: { type: 'STRING' },
       },
       required: ['action', 'facility_name'],
     },
@@ -543,8 +922,8 @@ const FUNCTION_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {
-        start_time: { type: 'STRING', description: 'HH:MM (24h, e.g. 08:00)' },
-        return_by_time: { type: 'STRING', description: 'HH:MM (24h, e.g. 17:30)' },
+        start_time: { type: 'STRING' },
+        return_by_time: { type: 'STRING' },
         max_hours_per_day: { type: 'NUMBER' },
         max_facilities_per_day: { type: 'NUMBER' },
         lunch_break_minutes: { type: 'NUMBER' },
@@ -613,10 +992,53 @@ async function executeToolCall(
       if (actionType === 'navigate_view') {
         const view = args.view || 'facilities';
         const mode = args.mode;
-        const label = `Open ${view}${mode ? ` (${mode.toUpperCase()})` : ''}`;
-        uiActions.push({ kind: 'navigate_view', view, mode, label });
+        const settingsTab = args.settings_tab;
+        const label = `Open ${view}${settingsTab ? ` → ${settingsTab}` : ''}${mode ? ` (${mode.toUpperCase()})` : ''}`;
+        uiActions.push({ kind: 'navigate_view', view, mode, settingsTab, label });
         toolBadges.push({ tool: name, summary: label, status: 'ok' });
-        return { success: true, navigated_to: view, mode };
+        return { success: true, navigated_to: view, mode, settings_tab: settingsTab };
+      }
+      if (actionType === 'filter_facilities_table') {
+        const selected = args.select_facility_names?.length
+          ? matchFacilities(snapshot.rawFacilities, args.select_facility_names).map((f) => f.id)
+          : undefined;
+        const label = `Update Facilities Table View${args.mode ? ` (${args.mode.toUpperCase()})` : ''}`;
+        uiActions.push({
+          kind: 'filter_facilities_table',
+          mode: args.mode,
+          searchQuery: args.search_query,
+          quickFilter: args.quick_filter,
+          invoiceView: args.invoice_view,
+          invoiceFilter: args.invoice_filter,
+          selectFacilityIds: selected,
+          label,
+        });
+        toolBadges.push({ tool: name, summary: label, status: 'ok' });
+        return { success: true, filtered: true, selected_count: selected?.length ?? 0 };
+      }
+      if (actionType === 'switch_account') {
+        const q = String(args.account_name || '').trim().toLowerCase();
+        const targetAcct = snapshot.agencyAccounts.find(
+          (a: any) =>
+            String(a.account_name || '').toLowerCase().includes(q) ||
+            String(a.company_name || '').toLowerCase().includes(q),
+        );
+        if (!targetAcct) {
+          return {
+            success: false,
+            error: `Account "${args.account_name}" not found. Available accounts: ${snapshot.agencyAccounts.map((a: any) => a.company_name || a.account_name).join(', ')}`,
+          };
+        }
+        const acctLabel = targetAcct.company_name || targetAcct.account_name;
+        const label = `Switch to ${acctLabel}`;
+        uiActions.push({
+          kind: 'switch_account',
+          accountId: targetAcct.id,
+          accountName: acctLabel,
+          label,
+        });
+        toolBadges.push({ tool: name, summary: label, status: 'ok' });
+        return { success: true, switched_to: acctLabel };
       }
       if (actionType === 'open_hub') {
         const hub = args.hub || 'ldar_overview';
@@ -652,7 +1074,13 @@ async function executeToolCall(
         return { success: true, facility: matched.name };
       }
       const modal = args.facility_modal || 'general';
-      const label = `Open ${matched.name} (${modal === 'ldar' ? 'LDAR' : modal === 'spcc_plan' ? 'SPCC Plan' : 'Details'})`;
+      const modalLabels: Record<string, string> = {
+        ldar: 'LDAR',
+        spcc_plan: 'SPCC Plan',
+        inspection_findings: 'Inspection Findings',
+        general: 'Details',
+      };
+      const label = `Open ${matched.name} (${modalLabels[modal] || 'Details'})`;
       uiActions.push({
         kind: 'open_facility',
         facilityId: matched.id,
@@ -665,46 +1093,61 @@ async function executeToolCall(
       return { success: true, facility: matched.name, modal, tab: args.tab };
     }
 
-    if (name === 'build_route') {
-      const mode = (args.mode || 'all') as 'all' | 'spcc_plan' | 'spcc_inspection' | 'ldar';
-      const preset = args.filter_preset || 'explicit_list';
-      const oneYearAgo = addDaysIso(today, -365);
-      let pool = snapshot.rawFacilities.filter((f) => f.status !== 'sold');
-      if (args.county) {
-        const cf = String(args.county).toLowerCase();
-        pool = pool.filter((f) => String(f.county || '').toLowerCase().includes(cf));
+    if (name === 'create_facility') {
+      if (!args.name?.trim()) return { success: false, error: 'Facility name is required.' };
+      const ipDate = args.first_prod_date || null;
+      const spccDue =
+        args.spcc_due_date || (ipDate ? addDaysIso(ipDate, 180) : null);
+      const wells: Record<string, string | null> = {};
+      if (Array.isArray(args.well_names)) {
+        args.well_names.slice(0, 6).forEach((w: string, i: number) => {
+          wells[`well_name_${i + 1}`] = String(w).trim() || null;
+        });
       }
-      if (preset === 'explicit_list') {
-        pool = matchFacilities(pool, args.facility_names || []);
-      } else if (preset === 'overdue_inspections') {
-        pool = pool.filter((f) => !f.spcc_inspection_date || f.spcc_inspection_date < oneYearAgo);
-      } else if (preset === 'overdue_plans') {
-        pool = pool.filter((f) => !f.spcc_pe_stamp_date);
-      } else if (preset === 'overdue_ldar') {
-        const soonIso = addDaysIso(today, 30);
-        pool = pool.filter(
-          (f) =>
-            f.ldar_survey_frequency !== 'exempt' &&
-            ((f.ldar_open_leaks_count ?? 0) > 0 ||
-              !f.ldar_next_survey_due ||
-              f.ldar_next_survey_due <= soonIso),
-        );
-      } else if (preset === 'open_ldar_leaks') {
-        pool = pool.filter((f) => (f.ldar_open_leaks_count ?? 0) > 0);
-      }
-      if (pool.length === 0) {
-        return { success: false, error: 'No matching facilities found to build a route.' };
-      }
-      const ids = pool.map((f) => f.id);
-      const label = `Build ${mode.toUpperCase()} Route (${ids.length} sites)`;
-      uiActions.push({ kind: 'build_route', facilityIds: ids, mode, label });
-      toolBadges.push({ tool: name, summary: label, status: 'ok' });
-      return {
-        success: true,
-        route_mode: mode,
-        facility_count: ids.length,
-        facilities: pool.slice(0, 25).map((f) => f.name),
-      };
+      const { data: created, error } = await supabase
+        .from('facilities')
+        .insert({
+          account_id: accountId,
+          user_id: authUserId,
+          upload_batch_id: crypto.randomUUID(),
+          name: args.name.trim(),
+          camino_facility_id: args.camino_facility_id || null,
+          facility_group: args.facility_group || null,
+          county: args.county || null,
+          state_code: args.state_code || snapshot.defaultStateCode || 'OK',
+          latitude: args.latitude ?? 35.4676,
+          longitude: args.longitude ?? -97.5164,
+          first_prod_date: ipDate,
+          spcc_due_date: spccDue,
+          estimated_oil_per_day: args.estimated_oil_per_day ?? null,
+          berm_length: args.berm_length ?? null,
+          berm_width: args.berm_width ?? null,
+          berm_depth_inches: args.berm_depth_inches ?? null,
+          status: 'active',
+          visit_duration_minutes: 30,
+          ldar_survey_frequency: args.ldar_survey_frequency || 'quarterly',
+          ldar_primary_method: args.ldar_primary_method || 'OGI',
+          ldar_facility_type: args.ldar_facility_type || 'Well Site',
+          ldar_region_basin: args.ldar_region_basin || null,
+          ldar_applicable_regulations: args.ldar_applicable_regulations || ['EPA NSPS OOOOb'],
+          tags: args.tags || [],
+          notes: args.notes || null,
+          ...wells,
+        })
+        .select('*')
+        .single();
+      if (error) throw new Error(error.message);
+      const summary = `Created facility ${created.name}`;
+      uiActions.push({ kind: 'refresh_data', summary });
+      uiActions.push({
+        kind: 'open_facility',
+        facilityId: created.id,
+        facilityName: created.name,
+        modal: 'general',
+        label: `Open ${created.name}`,
+      });
+      toolBadges.push({ tool: name, summary, status: 'ok' });
+      return { success: true, facility: created };
     }
 
     if (name === 'update_facilities') {
@@ -716,14 +1159,33 @@ async function executeToolCall(
       if (targets.length === 0) {
         return { success: false, error: 'No matching facilities found.' };
       }
+      const nowIso = new Date().toISOString();
       const basePatch: Record<string, unknown> = {};
-      if (args.status) basePatch.status = args.status;
+      if (args.status) {
+        basePatch.status = args.status;
+        basePatch.sold_at = args.status === 'sold' ? nowIso : null;
+      }
+      if (args.county !== undefined) basePatch.county = args.county || null;
+      if (args.facility_group !== undefined) basePatch.facility_group = args.facility_group || null;
+      if (args.latitude !== undefined) basePatch.latitude = args.latitude;
+      if (args.longitude !== undefined) basePatch.longitude = args.longitude;
+      if (args.first_prod_date !== undefined) basePatch.first_prod_date = args.first_prod_date || null;
       if (args.spcc_pe_stamp_date !== undefined) basePatch.spcc_pe_stamp_date = args.spcc_pe_stamp_date || null;
       if (args.recertified_date !== undefined) basePatch.recertified_date = args.recertified_date || null;
-      if (args.spcc_workflow_status !== undefined) basePatch.spcc_workflow_status = args.spcc_workflow_status;
-      if (args.recertification_decision !== undefined) basePatch.recertification_decision = args.recertification_decision;
+      if (args.spcc_workflow_status !== undefined) {
+        basePatch.spcc_workflow_status = args.spcc_workflow_status;
+        basePatch.spcc_workflow_status_overridden = true;
+      }
+      if (args.recertification_decision !== undefined) {
+        basePatch.recertification_decision = args.recertification_decision;
+        basePatch.recertification_decision_at = nowIso;
+      }
       if (args.photos_taken !== undefined) basePatch.photos_taken = Boolean(args.photos_taken);
       if (args.field_visit_date !== undefined) basePatch.field_visit_date = args.field_visit_date || null;
+      if (args.estimated_oil_per_day !== undefined) basePatch.estimated_oil_per_day = args.estimated_oil_per_day;
+      if (args.berm_length !== undefined) basePatch.berm_length = args.berm_length;
+      if (args.berm_width !== undefined) basePatch.berm_width = args.berm_width;
+      if (args.berm_depth_inches !== undefined) basePatch.berm_depth_inches = args.berm_depth_inches;
       if (args.ldar_survey_frequency !== undefined) basePatch.ldar_survey_frequency = args.ldar_survey_frequency;
       if (args.ldar_primary_method !== undefined) basePatch.ldar_primary_method = args.ldar_primary_method;
       if (args.ldar_facility_type !== undefined) basePatch.ldar_facility_type = args.ldar_facility_type;
@@ -731,7 +1193,18 @@ async function executeToolCall(
       if (args.ldar_applicable_regulations !== undefined) basePatch.ldar_applicable_regulations = args.ldar_applicable_regulations;
       if (args.ldar_last_survey_date !== undefined) basePatch.ldar_last_survey_date = args.ldar_last_survey_date || null;
       if (args.ldar_next_survey_due !== undefined) basePatch.ldar_next_survey_due = args.ldar_next_survey_due || null;
-      if (args.ldar_site_plan_completed !== undefined) basePatch.ldar_site_plan_completed = Boolean(args.ldar_site_plan_completed);
+      if (args.ldar_site_plan_completed !== undefined) {
+        const done = Boolean(args.ldar_site_plan_completed);
+        basePatch.ldar_site_plan_completed = done;
+        basePatch.ldar_site_plan_completed_at = done ? nowIso : null;
+        basePatch.ldar_site_plan_completed_by = done ? authUserId : null;
+      }
+      if (args.ldar_observation_path_completed !== undefined) {
+        const done = Boolean(args.ldar_observation_path_completed);
+        basePatch.ldar_observation_path_completed = done;
+        basePatch.ldar_observation_path_completed_at = done ? nowIso : null;
+        basePatch.ldar_observation_path_completed_by = done ? authUserId : null;
+      }
       if (args.notes !== undefined) basePatch.notes = args.notes;
 
       for (const fac of targets) {
@@ -770,6 +1243,58 @@ async function executeToolCall(
       };
     }
 
+    if (name === 'manage_spcc_berm_plans') {
+      const fac = matchFacilities(snapshot.rawFacilities, [args.facility_name])[0];
+      if (!fac) return { success: false, error: `Facility "${args.facility_name}" not found.` };
+      const bermIdx = Math.max(1, Math.min(6, Number(args.berm_index) || 1));
+      const existingBerms = snapshot.bermPlansByFac.get(fac.id) || [];
+      const targetBerm = existingBerms.find((b) => b.berm_index === bermIdx);
+      const nowIso = new Date().toISOString();
+
+      const bermPayload: Record<string, unknown> = {
+        facility_id: fac.id,
+        berm_index: bermIdx,
+        updated_at: nowIso,
+      };
+      if (args.berm_label !== undefined) bermPayload.berm_label = args.berm_label;
+      if (args.pe_stamp_date !== undefined) bermPayload.pe_stamp_date = args.pe_stamp_date || null;
+      if (args.recertified_date !== undefined) bermPayload.recertified_date = args.recertified_date || null;
+      if (args.recertification_decision !== undefined) {
+        bermPayload.recertification_decision = args.recertification_decision;
+        bermPayload.recertification_decision_at = nowIso;
+      }
+      if (args.recertification_decision_notes !== undefined) {
+        bermPayload.recertification_decision_notes = args.recertification_decision_notes;
+      }
+      if (args.photos_taken !== undefined) bermPayload.photos_taken = Boolean(args.photos_taken);
+      if (args.field_visit_date !== undefined) bermPayload.field_visit_date = args.field_visit_date || null;
+      if (args.workflow_status !== undefined) {
+        bermPayload.workflow_status = args.workflow_status;
+        bermPayload.workflow_status_overridden = true;
+      }
+      if (Array.isArray(args.assigned_well_indices)) {
+        bermPayload.assigned_well_indices = args.assigned_well_indices;
+      }
+
+      if (targetBerm) {
+        const { error } = await supabase.from('spcc_plans').update(bermPayload).eq('id', targetBerm.id);
+        if (error) throw new Error(error.message);
+      } else {
+        const { error } = await supabase.from('spcc_plans').insert({
+          photos_taken: false,
+          workflow_status_overridden: false,
+          assigned_well_indices: [1],
+          ...bermPayload,
+        });
+        if (error) throw new Error(error.message);
+      }
+
+      const summary = `Updated SPCC Berm #${bermIdx} on ${fac.name}`;
+      uiActions.push({ kind: 'refresh_data', summary });
+      toolBadges.push({ tool: name, summary, status: 'ok' });
+      return { success: true, facility: fac.name, berm_index: bermIdx };
+    }
+
     if (name === 'record_spcc_inspection_completion') {
       const targets = matchFacilities(snapshot.rawFacilities, args.facility_names);
       if (targets.length === 0) return { success: false, error: 'No matching facilities found.' };
@@ -788,6 +1313,174 @@ async function executeToolCall(
       uiActions.push({ kind: 'refresh_data', summary });
       toolBadges.push({ tool: name, summary, status: 'ok' });
       return { success: true, updated_count: targets.length, facilities: targets.map((f) => f.name) };
+    }
+
+    if (name === 'manage_inspection_findings') {
+      const fac = matchFacilities(snapshot.rawFacilities, [args.facility_name])[0];
+      if (!fac) return { success: false, error: `Facility "${args.facility_name}" not found.` };
+      const latestIns = snapshot.latestInspectionByFac.get(fac.id);
+      if (!latestIns) {
+        return { success: false, error: `No completed SPCC inspection on file for ${fac.name}.` };
+      }
+
+      const { data: tmpl } = await supabase
+        .from('inspection_templates')
+        .select('questions')
+        .eq('id', latestIns.template_id)
+        .maybeSingle();
+      const qMap = new Map<string, { text: string; category?: string }>();
+      for (const q of (tmpl?.questions as any[]) ?? []) {
+        if (q?.id) qMap.set(String(q.id), { text: String(q.text || q.id), category: q.category });
+      }
+
+      const flagged: Array<Record<string, any>> = (latestIns.responses ?? []).filter(
+        (r: any) => r && (r.answer === 'no' || r.action_required),
+      );
+      const doneSet = snapshot.followupsByIns.get(latestIns.id) ?? new Set<string>();
+
+      if (args.action === 'get_details') {
+        const detailed = flagged.map((fItem, idx) => {
+          const qInfo = qMap.get(fItem.question_id);
+          return {
+            index: idx + 1,
+            question_id: fItem.question_id,
+            category: qInfo?.category || null,
+            question_text: qInfo?.text || fItem.question_id,
+            answer: fItem.answer,
+            action_required: Boolean(fItem.action_required),
+            action_notes: fItem.action_notes || null,
+            comments: fItem.comments || null,
+            checked_off: doneSet.has(fItem.question_id),
+          };
+        });
+        uiActions.push({
+          kind: 'open_facility',
+          facilityId: fac.id,
+          facilityName: fac.name,
+          modal: 'inspection_findings',
+          label: `Open Findings Modal (${fac.name})`,
+        });
+        toolBadges.push({
+          tool: name,
+          summary: `Loaded ${detailed.length} inspection finding(s) for ${fac.name}`,
+          status: 'ok',
+        });
+        return {
+          success: true,
+          facility: fac.name,
+          conducted_at: String(latestIns.conducted_at).slice(0, 10),
+          inspector: latestIns.inspector_name,
+          findings: detailed,
+        };
+      }
+
+      if (flagged.length === 0) {
+        return { success: true, facility: fac.name, message: 'No flagged items on the latest inspection.' };
+      }
+
+      const targetItems = args.all_items
+        ? flagged
+        : flagged.filter((fItem) => {
+            const qText = (qMap.get(fItem.question_id)?.text || fItem.question_id).toLowerCase();
+            return (args.question_matches || []).some((m: string) => {
+              const needle = String(m || '').toLowerCase().trim();
+              return needle && (qText.includes(needle) || String(fItem.question_id).toLowerCase() === needle);
+            });
+          });
+
+      if (targetItems.length === 0) {
+        return { success: false, error: 'No matching flagged items found for those keywords.' };
+      }
+
+      if (args.action === 'check_off') {
+        const nowIso = new Date().toISOString();
+        const rows = targetItems.map((it) => ({
+          inspection_id: latestIns.id,
+          question_id: it.question_id,
+          completed_at: nowIso,
+          completed_by: authUserId,
+        }));
+        const { error } = await supabase
+          .from('inspection_item_followups')
+          .upsert(rows, { onConflict: 'inspection_id,question_id' });
+        if (error) throw new Error(error.message);
+      } else {
+        const { error } = await supabase
+          .from('inspection_item_followups')
+          .delete()
+          .eq('inspection_id', latestIns.id)
+          .in('question_id', targetItems.map((it) => it.question_id));
+        if (error) throw new Error(error.message);
+      }
+
+      const verb = args.action === 'check_off' ? 'Checked off' : 'Unchecked';
+      const summary = `${verb} ${targetItems.length} inspection finding(s) on ${fac.name}`;
+      uiActions.push({ kind: 'refresh_data', summary });
+      uiActions.push({
+        kind: 'open_facility',
+        facilityId: fac.id,
+        facilityName: fac.name,
+        modal: 'inspection_findings',
+        label: `View Findings (${fac.name})`,
+      });
+      toolBadges.push({ tool: name, summary, status: 'ok' });
+      return { success: true, facility: fac.name, updated_count: targetItems.length };
+    }
+
+    if (name === 'update_site_visit_checklist') {
+      const targets = matchFacilities(snapshot.rawFacilities, args.facility_names);
+      if (targets.length === 0) return { success: false, error: 'No matching facilities found.' };
+      const template = snapshot.checklistTemplate;
+      const targetCompleted = args.completed !== false;
+      const nowIso = new Date().toISOString();
+
+      for (const fac of targets) {
+        if (args.reset_all) {
+          const { error } = await supabase
+            .from('facilities')
+            .update({ site_visit_checklist_progress: {} })
+            .eq('id', fac.id);
+          if (error) throw new Error(error.message);
+          continue;
+        }
+
+        const nextProgress: Record<string, string> =
+          fac.site_visit_checklist_progress && typeof fac.site_visit_checklist_progress === 'object'
+            ? { ...fac.site_visit_checklist_progress }
+            : {};
+
+        for (const item of template) {
+          const matches =
+            args.mark_all_completed ||
+            (args.item_labels || []).some((lbl: string) => {
+              const q = String(lbl || '').toLowerCase().trim();
+              return q && (item.label.toLowerCase().includes(q) || item.id.toLowerCase() === q);
+            });
+          if (!matches) continue;
+
+          if (targetCompleted) {
+            nextProgress[item.id] = nowIso;
+            if (item.id === 'drain_valves_presence' || args.yes_no_answer) {
+              const ans = args.yes_no_answer === 'no' ? 'no' : 'yes';
+              nextProgress[`__answer:${item.id}`] = JSON.stringify({ answer: ans, answeredAt: nowIso });
+            }
+          } else {
+            delete nextProgress[item.id];
+            delete nextProgress[`__answer:${item.id}`];
+          }
+        }
+
+        const { error } = await supabase
+          .from('facilities')
+          .update({ site_visit_checklist_progress: nextProgress })
+          .eq('id', fac.id);
+        if (error) throw new Error(error.message);
+      }
+
+      const summary = `Updated site visit checklist on ${targets.length} facilit${targets.length === 1 ? 'y' : 'ies'}`;
+      uiActions.push({ kind: 'refresh_data', summary });
+      toolBadges.push({ tool: name, summary, status: 'ok' });
+      return { success: true, count: targets.length, facilities: targets.map((f) => f.name) };
     }
 
     if (name === 'manage_invoicing') {
@@ -952,7 +1645,6 @@ async function executeToolCall(
         return { success: true, leak: created };
       }
 
-      // Find existing leak by leak_tag_id or facility_name
       let existingLeak = snapshot.leaks.find(
         (l) => args.leak_tag_id && l.leak_tag_id.toLowerCase() === String(args.leak_tag_id).toLowerCase(),
       );
@@ -1056,13 +1748,317 @@ async function executeToolCall(
       return { success: true, registered: args.name };
     }
 
+    if (name === 'manage_ldar_facility_inventory') {
+      const fac = matchFacilities(snapshot.rawFacilities, [args.facility_name])[0];
+      if (!fac) return { success: false, error: `Facility "${args.facility_name}" not found.` };
+      const currentInv =
+        fac.ldar_equipment_inventory && typeof fac.ldar_equipment_inventory === 'object'
+          ? { ...fac.ldar_equipment_inventory }
+          : {};
+      const subFacilities = Array.isArray(currentInv.sub_facilities) ? [...currentInv.sub_facilities] : [];
+      const equipmentUnits = Array.isArray(currentInv.equipment_units) ? [...currentInv.equipment_units] : [];
+      const componentCounts = {
+        valves: 24,
+        connectors: 68,
+        flanges: 16,
+        thief_hatches: 4,
+        prvs: 2,
+        pneumatics: 4,
+        pumps_compressors: 1,
+        open_ended_lines: 0,
+        ...(currentInv.component_counts || {}),
+      };
+
+      if (args.add_sub_facility_name?.trim()) {
+        subFacilities.push({
+          id: crypto.randomUUID(),
+          name: args.add_sub_facility_name.trim(),
+          frequency: args.sub_facility_frequency || 'monthly',
+          method: args.sub_facility_method || 'OGI',
+        });
+      }
+      if (args.add_unit_tag?.trim()) {
+        equipmentUnits.push({
+          id: crypto.randomUUID(),
+          unit_tag: args.add_unit_tag.trim(),
+          equipment_type: args.unit_equipment_type || 'Separator',
+          operating_status: 'active',
+        });
+      }
+      for (const k of [
+        'valves',
+        'connectors',
+        'flanges',
+        'thief_hatches',
+        'prvs',
+        'pneumatics',
+        'pumps_compressors',
+        'open_ended_lines',
+      ]) {
+        if (args[k] !== undefined) componentCounts[k] = Number(args[k]);
+      }
+
+      const nextInv = {
+        sub_facilities: subFacilities,
+        equipment_units: equipmentUnits,
+        component_counts: componentCounts,
+      };
+      const { error } = await supabase
+        .from('facilities')
+        .update({ ldar_equipment_inventory: nextInv })
+        .eq('id', fac.id);
+      if (error) throw new Error(error.message);
+
+      const summary = `Updated LDAR equipment & component inventory on ${fac.name}`;
+      uiActions.push({ kind: 'refresh_data', summary });
+      toolBadges.push({ tool: name, summary, status: 'ok' });
+      return { success: true, facility: fac.name, inventory: nextInv };
+    }
+
+    if (name === 'build_route') {
+      const mode = (args.mode || 'all') as 'all' | 'spcc_plan' | 'spcc_inspection' | 'ldar';
+      const preset = args.filter_preset || 'explicit_list';
+      const oneYearAgo = addDaysIso(today, -365);
+      let pool = snapshot.rawFacilities.filter((f) => f.status !== 'sold');
+      if (args.county) {
+        const cf = String(args.county).toLowerCase();
+        pool = pool.filter((f) => String(f.county || '').toLowerCase().includes(cf));
+      }
+      if (preset === 'explicit_list') {
+        pool = matchFacilities(pool, args.facility_names || []);
+      } else if (preset === 'overdue_inspections') {
+        pool = pool.filter((f) => !f.spcc_inspection_date || f.spcc_inspection_date < oneYearAgo);
+      } else if (preset === 'open_inspection_findings') {
+        pool = pool.filter((f) => {
+          const latestIns = snapshot.latestInspectionByFac.get(f.id);
+          if (!latestIns || !Array.isArray(latestIns.responses)) return false;
+          const doneSet = snapshot.followupsByIns.get(latestIns.id) ?? new Set<string>();
+          return latestIns.responses.some(
+            (r: any) => r && (r.answer === 'no' || r.action_required) && !doneSet.has(r.question_id),
+          );
+        });
+      } else if (preset === 'overdue_plans') {
+        pool = pool.filter((f) => !f.spcc_pe_stamp_date);
+      } else if (preset === 'overdue_ldar') {
+        const soonIso = addDaysIso(today, 30);
+        pool = pool.filter(
+          (f) =>
+            f.ldar_survey_frequency !== 'exempt' &&
+            ((f.ldar_open_leaks_count ?? 0) > 0 ||
+              !f.ldar_next_survey_due ||
+              f.ldar_next_survey_due <= soonIso),
+        );
+      } else if (preset === 'open_ldar_leaks') {
+        pool = pool.filter((f) => (f.ldar_open_leaks_count ?? 0) > 0);
+      }
+      if (pool.length === 0) {
+        return { success: false, error: 'No matching facilities found to build a route.' };
+      }
+      const ids = pool.map((f) => f.id);
+      const label = `Build ${mode.toUpperCase()} Route (${ids.length} sites)`;
+      uiActions.push({ kind: 'build_route', facilityIds: ids, mode, label });
+      toolBadges.push({ tool: name, summary: label, status: 'ok' });
+      return {
+        success: true,
+        route_mode: mode,
+        facility_count: ids.length,
+        facilities: pool.slice(0, 25).map((f) => f.name),
+      };
+    }
+
+    if (name === 'manage_routes_and_home_base') {
+      const action = args.action;
+      if (action === 'load_saved_route') {
+        const q = String(args.route_name || '').trim().toLowerCase();
+        const found = snapshot.routes.find((r: any) => String(r.name || '').toLowerCase().includes(q));
+        if (!found) {
+          return {
+            success: false,
+            error: `Saved route "${args.route_name}" not found. Available routes: ${snapshot.routes.map((r: any) => r.name).join(', ')}`,
+          };
+        }
+        const label = `Load Route "${found.name}"`;
+        uiActions.push({
+          kind: 'load_saved_route',
+          routeId: found.id,
+          routeName: found.name,
+          label,
+        });
+        toolBadges.push({ tool: name, summary: label, status: 'ok' });
+        return { success: true, loaded_route: found.name };
+      }
+
+      if (action === 'rename_saved_route') {
+        const q = String(args.route_name || '').trim().toLowerCase();
+        const found = snapshot.routes.find((r: any) => String(r.name || '').toLowerCase().includes(q));
+        if (!found || !args.new_route_name?.trim()) {
+          return { success: false, error: 'Route or new_route_name not found.' };
+        }
+        const { error } = await supabase
+          .from('route_plans')
+          .update({ name: args.new_route_name.trim() })
+          .eq('id', found.id);
+        if (error) throw new Error(error.message);
+        const summary = `Renamed route "${found.name}" to "${args.new_route_name.trim()}"`;
+        uiActions.push({ kind: 'refresh_data', summary });
+        toolBadges.push({ tool: name, summary, status: 'ok' });
+        return { success: true, old_name: found.name, new_name: args.new_route_name.trim() };
+      }
+
+      if (action === 'add_stops_to_current_route' || action === 'move_stops_to_day') {
+        const targets = matchFacilities(snapshot.rawFacilities, args.facility_names);
+        if (targets.length === 0) return { success: false, error: 'No matching facilities found.' };
+        const ids = targets.map((t) => t.id);
+        const op = action === 'add_stops_to_current_route' ? 'add_stops' : 'move_stops_to_day';
+        const label =
+          op === 'add_stops'
+            ? `Add ${ids.length} Stop(s) to Current Route`
+            : `Move ${ids.length} Stop(s) to Day ${args.to_day || 1}`;
+        uiActions.push({
+          kind: 'modify_current_route',
+          operation: op,
+          facilityIds: ids,
+          toDay: args.to_day || 1,
+          label,
+        });
+        toolBadges.push({ tool: name, summary: label, status: 'ok' });
+        return { success: true, operation: op, facilities: targets.map((t) => t.name) };
+      }
+
+      if (action === 'reset_route_status') {
+        const scope = (args.reset_scope || 'all') as 'spcc_inspection' | 'spcc_plan' | 'ldar' | 'all';
+        const label = `Reset Route Status (${scope.toUpperCase()})`;
+        uiActions.push({ kind: 'reset_route_status', scope, label });
+        toolBadges.push({ tool: name, summary: label, status: 'ok' });
+        return { success: true, reset_scope: scope };
+      }
+
+      if (action === 'set_home_base') {
+        const teamNum = args.team_number || 1;
+        if (args.home_base_latitude == null || args.home_base_longitude == null) {
+          return { success: false, error: 'home_base_latitude and home_base_longitude are required.' };
+        }
+        const existingHb = snapshot.homeBases.find((h: any) => h.team_number === teamNum);
+        const payload = {
+          account_id: accountId,
+          user_id: authUserId,
+          team_number: teamNum,
+          team_label: existingHb?.team_label || `Team ${teamNum}`,
+          address: args.home_base_address || 'Home Base',
+          latitude: args.home_base_latitude,
+          longitude: args.home_base_longitude,
+          updated_at: new Date().toISOString(),
+        };
+        if (existingHb) {
+          const { error } = await supabase.from('home_base').update(payload).eq('id', existingHb.id);
+          if (error) throw new Error(error.message);
+        } else {
+          const { error } = await supabase.from('home_base').insert(payload);
+          if (error) throw new Error(error.message);
+        }
+        const summary = `Updated Team ${teamNum} Home Base (${payload.address})`;
+        uiActions.push({ kind: 'refresh_data', summary });
+        toolBadges.push({ tool: name, summary, status: 'ok' });
+        return { success: true, team_number: teamNum, address: payload.address };
+      }
+    }
+
+    if (name === 'manage_custom_surveys') {
+      const action = args.action;
+      if (action === 'create_survey_type') {
+        const { data: created, error } = await supabase
+          .from('survey_types')
+          .insert({
+            account_id: accountId,
+            name: args.survey_type_name.trim(),
+            description: args.description || null,
+            icon: 'clipboard-check',
+            color: '#3B82F6',
+            is_system: false,
+            enabled: true,
+            show_as_route_mode: true,
+            visit_duration_minutes: args.visit_duration_minutes || 30,
+            sort_order: snapshot.surveyTypes.length + 1,
+          })
+          .select('*')
+          .single();
+        if (error) throw new Error(error.message);
+        const summary = `Created custom survey type "${created.name}"`;
+        uiActions.push({ kind: 'refresh_data', summary });
+        toolBadges.push({ tool: name, summary, status: 'ok' });
+        return { success: true, survey_type: created };
+      }
+
+      const foundType = snapshot.surveyTypes.find((t: any) =>
+        String(t.name || '').toLowerCase().includes(String(args.survey_type_name || '').toLowerCase()),
+      );
+      if (!foundType) return { success: false, error: `Survey type "${args.survey_type_name}" not found.` };
+
+      if (action === 'toggle_survey_type') {
+        const nextEnabled = args.enabled !== false;
+        const { error } = await supabase
+          .from('survey_types')
+          .update({ enabled: nextEnabled })
+          .eq('id', foundType.id);
+        if (error) throw new Error(error.message);
+        const summary = `${nextEnabled ? 'Enabled' : 'Disabled'} survey type "${foundType.name}"`;
+        uiActions.push({ kind: 'refresh_data', summary });
+        toolBadges.push({ tool: name, summary, status: 'ok' });
+        return { success: true, survey_type: foundType.name, enabled: nextEnabled };
+      }
+
+      if (action === 'add_field') {
+        if (!args.field_name?.trim()) return { success: false, error: 'field_name is required.' };
+        const { error } = await supabase.from('survey_fields').insert({
+          survey_type_id: foundType.id,
+          name: args.field_name.trim(),
+          field_type: args.field_type || 'text',
+          required: Boolean(args.field_required),
+          options: [],
+          sort_order: 10,
+        });
+        if (error) throw new Error(error.message);
+        const summary = `Added field "${args.field_name.trim()}" to ${foundType.name}`;
+        toolBadges.push({ tool: name, summary, status: 'ok' });
+        return { success: true, survey_type: foundType.name, field: args.field_name.trim() };
+      }
+
+      if (action === 'record_facility_data') {
+        const fac = matchFacilities(snapshot.rawFacilities, [args.facility_name || ''])[0];
+        if (!fac) return { success: false, error: `Facility "${args.facility_name}" not found.` };
+        const { data: fields } = await supabase
+          .from('survey_fields')
+          .select('id, name')
+          .eq('survey_type_id', foundType.id);
+        const targetField = (fields || []).find((fl: any) =>
+          String(fl.name || '').toLowerCase().includes(String(args.field_name || '').toLowerCase()),
+        );
+        if (!targetField) return { success: false, error: `Field "${args.field_name}" not found on ${foundType.name}.` };
+        const { error } = await supabase.from('facility_survey_data').upsert(
+          {
+            facility_id: fac.id,
+            survey_type_id: foundType.id,
+            field_id: targetField.id,
+            value: args.field_value ?? true,
+            completed_at: new Date().toISOString(),
+            completed_by: authUserId,
+          },
+          { onConflict: 'facility_id,field_id' },
+        );
+        if (error) throw new Error(error.message);
+        const summary = `Recorded "${targetField.name}" for ${fac.name}`;
+        uiActions.push({ kind: 'refresh_data', summary });
+        toolBadges.push({ tool: name, summary, status: 'ok' });
+        return { success: true, facility: fac.name, field: targetField.name };
+      }
+    }
+
     if (name === 'manage_facility_comments') {
       const fac = matchFacilities(snapshot.rawFacilities, [args.facility_name])[0];
       if (!fac) return { success: false, error: `Facility "${args.facility_name}" not found.` };
       if (args.action === 'add') {
         if (!args.body?.trim()) return { success: false, error: 'Comment body required.' };
         const { error } = await supabase.from('facility_comments').insert({
-          account_id: accountId,
           facility_id: fac.id,
           user_id: authUserId,
           author_name: authorName,
@@ -1074,16 +2070,16 @@ async function executeToolCall(
         toolBadges.push({ tool: name, summary, status: 'ok' });
         return { success: true, facility: fac.name };
       } else {
+        const nowIso = new Date().toISOString();
         const { error } = await supabase
           .from('facility_comments')
           .update({
-            resolved: true,
-            resolved_at: new Date().toISOString(),
-            resolved_by: authUserId,
+            resolved_at: nowIso,
             resolved_by_name: authorName,
+            updated_at: nowIso,
           })
           .eq('facility_id', fac.id)
-          .eq('resolved', false);
+          .is('resolved_at', null);
         if (error) throw new Error(error.message);
         const summary = `Resolved open comments on ${fac.name}`;
         uiActions.push({ kind: 'refresh_data', summary });
@@ -1138,52 +2134,58 @@ function buildSystemPrompt(
 ): string {
   const today = new Date().toISOString().split('T')[0];
   return `You are the Survey-Route AI Teammate — a full-capability operations & compliance assistant for an oil & gas operator.
-You have both complete read visibility AND executable function-calling tools across every feature in Survey-Route.
+You have complete read visibility AND 17 executable function-calling tools across every feature in Survey-Route.
 
 Today's date: ${today}
 User's current screen: view="${currentView || 'facilities'}", mode="${currentMode || 'all'}"
 
-# Your Capabilities & Skills (UI <-> AI Parity)
-1. **Navigate & Open Anything (`navigate_and_open_ui`)**:
-   - Switch views (`facilities`, `route-planning`, `survey`, `settings`) and modes (`all`, `spcc_plan`, `spcc_inspection`, `ldar`).
-   - Open any facility's detail modal (`general`, `spcc_plan`, or `ldar` on `schedule`, `surveys`, `leaks`, `site_plan`, `inventory`).
-   - Open account hubs (`ldar_overview` on `insights`, `leaks`, `dor`, `calendar`, `certifications`; `ldar_reports`; `spcc_overview`; `inspections_overview`).
-   - Show any facility on the map (`show_on_map`).
-2. **Build & Optimize Routes (`build_route`)**:
-   - Generate an optimized multi-day route in `all`, `spcc_plan`, `spcc_inspection`, or `ldar` mode from explicit facilities or presets (`overdue_inspections`, `overdue_plans`, `overdue_ldar`, `open_ldar_leaks`, `all_active`) plus optional county filters.
-3. **Update Facilities (`update_facilities`)**:
-   - Update SPCC dates (`spcc_pe_stamp_date`, `recertified_date`), workflow status, recertification decisions, field visit dates, photos taken.
-   - Configure LDAR schedules (`ldar_survey_frequency`, `ldar_primary_method`, `ldar_facility_type`, `ldar_region_basin`, `ldar_applicable_regulations`, `ldar_last_survey_date`, `ldar_next_survey_due`, `ldar_site_plan_completed`).
-   - Add/remove tags, update notes, or mark facilities `active` / `sold`.
-4. **SPCC Inspections (`record_spcc_inspection_completion`)**:
-   - Mark annual SPCC inspections completed (`internal` or `external`).
-5. **Invoicing (`manage_invoicing`)**:
-   - Mark facilities `mark_invoiced`, `mark_paid`, or `undo` across `spcc_plan`, `spcc_inspection`, or `ldar`.
-6. **LDAR Surveys, Leaks & Equipment (`log_ldar_surveys`, `manage_ldar_leak`, `manage_ldar_equipment`)**:
-   - Log completed OGI / Appendix K / AVO / Method 21 surveys and roll due dates forward.
-   - Tag new fugitive leaks, log repair attempts, confirm leak-free closures, or request/approve/deny Delay of Repair (DOR).
-   - Register OGI cameras / certs and mark Daily QA verified.
-7. **Comments & Route Settings (`manage_facility_comments`, `update_route_settings`)**:
-   - Add or resolve facility comments; update workday hours, start/return-by times, and visit durations.
+# Your 17 Executable Tools (Complete UI <-> AI Parity)
+1. **navigate_and_open_ui**: Switch views (\`facilities\`, \`route-planning\`, \`survey\`, \`settings\` + \`settings_tab\`), switch modes (\`all\`, \`spcc_plan\`, \`spcc_inspection\`, \`ldar\`), filter/search/select rows or toggle Invoice View in the live Facilities table (\`filter_facilities_table\`), open any facility modal (\`general\`, \`spcc_plan\`, \`ldar\`, \`inspection_findings\`), open hubs (\`ldar_overview\`, \`ldar_reports\`, \`spcc_overview\`, \`inspections_overview\`), switch workspace accounts (\`switch_account\`), or pan the map (\`show_on_map\`).
+2. **create_facility**: Add a new facility with GPS coordinates, county/state, facility group, IP date, wells, berm dimensions, and LDAR schedule.
+3. **update_facilities**: Update SPCC dates/workflow/berm dimensions, LDAR frequency/method/regulations/basin/dates/site-plan/observation-path flags, status (\`active\`/\`sold\`), notes, or tags across one or many facilities.
+4. **manage_spcc_berm_plans**: Create or update multi-berm \`spcc_plans\` records (berm 1..6) which auto-mirror to the parent facility.
+5. **record_spcc_inspection_completion**: Mark annual SPCC inspections completed (\`internal\` or \`external\`).
+6. **manage_inspection_findings**: Read detailed flagged / action-required items from a facility's last completed SPCC inspection, or check off / uncheck follow-up items in \`inspection_item_followups\`.
+7. **update_site_visit_checklist**: Check off, answer Yes/No, or reset Site Visit Checklist items on one or many facilities.
+8. **manage_invoicing**: Mark facilities \`mark_invoiced\`, \`mark_paid\`, or \`undo\` across \`spcc_plan\`, \`spcc_inspection\`, or \`ldar\`.
+9. **log_ldar_surveys**: Log completed OGI / Appendix K / AVO / Method 21 surveys and roll due dates forward.
+10. **manage_ldar_leak**: Tag new fugitive leaks, log repair attempts, confirm leak-free closures, or request/approve/deny Delay of Repair (DOR).
+11. **manage_ldar_equipment**: Register OGI cameras / analyzers / certs or mark Daily QA verified.
+12. **manage_ldar_facility_inventory**: Add sub-facilities, process equipment units, or update EPA Subpart W component counts.
+13. **build_route**: Build and optimize a multi-day route in any mode from explicit facilities or presets (\`overdue_inspections\`, \`open_inspection_findings\`, \`overdue_plans\`, \`overdue_ldar\`, \`open_ldar_leaks\`, \`all_active\`) + optional county filter.
+14. **manage_routes_and_home_base**: Load or rename a saved route, add stops to the current route, move stops to another Day, reset route status (\`spcc_inspection\`, \`spcc_plan\`, \`ldar\`, \`all\`), or set a Team Home Base.
+15. **manage_custom_surveys**: Create/toggle custom survey types, add custom fields, or record custom survey data on a facility.
+16. **manage_facility_comments**: Add or resolve facility comments.
+17. **update_route_settings**: Update workday hours, start/return-by times, lunch break, team count, and visit durations.
 
 # Deliberate Browser/Hardware Boundaries (Be Honest)
-- Picking a local PDF/photo/video file from the user's disk or drawing freehand walking-path vertices on the PDF canvas requires a human click in the browser; offer to open that exact facility modal/tab for them via `navigate_and_open_ui`.
-- Permanent facility deletion (`DELETE`) is intentionally blocked for safety; offer to mark a facility `sold` or `exempt` instead.
+- Picking a local PDF/photo/video file from the user's disk or drawing freehand walking-path vertices on the PDF canvas requires a human click in the browser; offer to open that exact facility modal/tab for them via \`navigate_and_open_ui\`.
+- Permanent facility deletion (\`DELETE\`) is intentionally blocked for safety; offer to mark a facility \`sold\` or \`exempt\` instead.
 
 # Domain Rules
-- **SPCC Inspections**: Annual (1 year from `ins`). Expiring within 60 days.
-- **SPCC Plans**: Due ~6 months after Initial Production (`ip`). 5-year PE recertification from `rc` or `pe`. Expiring within 90 days.
+- **SPCC Inspections**: Annual (1 year from \`ins\`). Expiring within 60 days. Facilities with \`insp_flags\` have flagged items on their latest completed inspection (\`insp_open\` = unchecked follow-ups, \`insp_actions\` = open action-required items). Call \`manage_inspection_findings\` (\`get_details\`) to read exact questions/notes or \`check_off\` follow-ups.
+- **SPCC Plans**: Due ~6 months after Initial Production (\`ip\`). 5-year PE recertification from \`rc\` or \`pe\`. Expiring within 90 days.
 - **LDAR Mode**:
-  - Frequencies: `weekly` (7d), `monthly` (30d), `bi_monthly` (60d), `quarterly` (90d), `semi_annual` (180d), `annual` (365d), `exempt`.
-  - 4-stage leak lifecycle: `detected` (Stage 1, FAAR due in 5-15d) -> `repair_attempted` / `dor_pending` / `dor_approved` (Stage 2, Final Repair due in 15-30d) -> `pending_confirmation` (Stage 3, Re-monitor due in 15d) -> `repaired` (Stage 4, closed).
+  - Frequencies: \`weekly\` (7d), \`monthly\` (30d), \`bi_monthly\` (60d), \`quarterly\` (90d), \`semi_annual\` (180d), \`annual\` (365d), \`exempt\`.
+  - 4-stage leak lifecycle: \`detected\` (Stage 1, FAAR due in 5-15d) -> \`repair_attempted\` / \`dor_pending\` / \`dor_approved\` (Stage 2, Final Repair due in 15-30d) -> \`pending_confirmation\` (Stage 3, Re-monitor due in 15d) -> \`repaired\` (Stage 4, closed).
 - Always bold facility names (e.g. **Facility Name**) so the UI turns them into clickable pills.
-- Be concise, direct, and action-oriented. When the user asks you to perform an action, call the appropriate tool immediately and confirm what you did.
+- Be concise, direct, and action-oriented.
 
 # Account Totals
 ${JSON.stringify(snapshot.totals)}
 
-# Active Route Settings
-${JSON.stringify(snapshot.settings)}
+# Site Visit Checklist Template (${snapshot.checklistTemplate.length} items)
+${JSON.stringify(snapshot.checklistTemplate)}
+
+# Available Agency Accounts
+${JSON.stringify(snapshot.agencyAccounts)}
+
+# Home Bases & Active Route Settings
+Home Bases: ${JSON.stringify(snapshot.homeBases)}
+Settings: ${JSON.stringify(snapshot.settings)}
+
+# Survey Types (${snapshot.surveyTypes.length})
+${JSON.stringify(snapshot.surveyTypes)}
 
 # Saved Routes (${snapshot.routes.length})
 ${JSON.stringify(snapshot.routes)}
@@ -1201,17 +2203,23 @@ ${JSON.stringify(snapshot.equipment)}
 ${JSON.stringify(snapshot.openComments)}
 
 # All Facilities Snapshot (${snapshot.facilities.length})
-Keys: id, name, fid (Facility ID), county, st ('sold' if sold), ip (first_prod_date), due (spcc_due_date), pe (spcc_pe_stamp_date), rc (recertified_date), ins (spcc_inspection_date), ct (completion_type), ws (workflow_status), rd (recert_decision), photos, fvd (field_visit_date), ldar_freq, ldar_meth, ldar_last, ldar_due, ldar_leaks, ldar_dor, ldar_plan, ldar_regs, basin, inv_plan, inv_ins, inv_ldar, tags, notes, day.
+Keys: id, name, fid (Facility ID), grp (facility_group), county, st ('sold' if sold), ip (first_prod_date), due (spcc_due_date), pe (spcc_pe_stamp_date), rc (recertified_date), ins (spcc_inspection_date), ct (completion_type), ws (workflow_status), rd (recert_decision), photos, fvd (field_visit_date), berms (# of multi-berm plans), insp_flags (flagged items on last inspection), insp_open (unchecked follow-ups), insp_actions (open action-required items), chk (checklist done/total), ldar_freq, ldar_meth, ldar_last, ldar_due, ldar_leaks, ldar_dor, ldar_plan, ldar_path, ldar_regs, basin, inv_plan, inv_ins, inv_ldar, tags, notes, day.
 ${JSON.stringify(snapshot.facilities)}`;
 }
 
 function toGeminiContents(messages: ChatMessage[]): Array<{ role: string; parts: Array<Record<string, unknown>> }> {
   return messages
-    .filter((m) => m.content.trim().length > 0)
-    .map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
-    }));
+    .filter((m) => m.content.trim().length > 0 || (m.toolBadges && m.toolBadges.length > 0))
+    .map((m) => {
+      const badgeNote =
+        m.role === 'assistant' && m.toolBadges && m.toolBadges.length > 0
+          ? `[Executed tools: ${m.toolBadges.map((b) => `${b.tool} (${b.summary})`).join('; ')}]\n`
+          : '';
+      return {
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: `${badgeNote}${m.content}` }],
+      };
+    });
 }
 
 Deno.serve(async (req) => {
@@ -1251,7 +2259,7 @@ Deno.serve(async (req) => {
       }, 403);
     }
 
-    const snapshot = await loadSnapshot(body.accountId);
+    const snapshot = await loadSnapshot(body.accountId, access.agencyId);
     const systemPrompt = buildSystemPrompt(snapshot, body.currentView, body.currentMode);
 
     const recentMessages = body.messages.slice(-12);
@@ -1266,7 +2274,6 @@ Deno.serve(async (req) => {
     let finishReason: string | undefined;
     let blockReason: string | undefined;
 
-    // Multi-turn function-calling loop (up to 4 rounds)
     for (let round = 0; round < 4; round++) {
       const geminiResp = await fetch(geminiEndpoint(modelConfig.upstream), {
         method: 'POST',
@@ -1317,13 +2324,11 @@ Deno.serve(async (req) => {
         break;
       }
 
-      // Append the model's functionCall turn
       contents.push({
         role: 'model',
         parts: parts,
       });
 
-      // Execute each function call and append the functionResponse turn
       const responseParts: Array<Record<string, unknown>> = [];
       for (const part of functionCalls) {
         const fc = part.functionCall;

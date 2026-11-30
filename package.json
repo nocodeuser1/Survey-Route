@@ -10,6 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
     "test:route-status": "node --experimental-strip-types --test tests/routeStatus*.test.mjs",
+    "test:ai-parity": "node --experimental-strip-types --test tests/aiTeammateParity.test.mjs",
+    "test": "npm run test:route-status && npm run test:ai-parity",
     "sync-pdfjs-wasm": "rm -rf public/pdfjs-wasm && cp -R node_modules/pdfjs-dist/wasm public/pdfjs-wasm",
     "postinstall": "npm run sync-pdfjs-wasm"
   },

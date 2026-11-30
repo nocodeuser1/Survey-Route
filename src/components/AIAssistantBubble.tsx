@@ -8,7 +8,9 @@ import {
   type AIUIAction,
   type AIToolExecutionBadge,
   SURVEY_ROUTE_AI_SKILLS,
+  SURVEY_ROUTE_PAGE_GUIDES,
   DELIBERATE_AI_BOUNDARIES,
+  getContextualSuggestedPrompts,
 } from '../utils/aiTeammateSkills';
 
 /**
@@ -122,13 +124,6 @@ function formatRelativeTime(ts: number): string {
   return `${days}d ago`;
 }
 
-const SUGGESTED_PROMPTS = [
-  'Which facilities are overdue or due within 30 days for an LDAR survey?',
-  'Build an LDAR route for all facilities that are overdue or have open leaks.',
-  'How many SPCC plans and annual inspections are due or overdue right now?',
-  'Open the LDAR Insights & Compliance Hub.',
-];
-
 interface AIAssistantBubbleProps {
   /** Account's facilities — used to linkify bold mentions in AI replies. */
   facilities?: Facility[];
@@ -177,6 +172,10 @@ export default function AIAssistantBubble({
 }: AIAssistantBubbleProps = {}) {
   const { currentAccount } = useAccount();
   const [showSkillsDrawer, setShowSkillsDrawer] = useState(false);
+  const contextualPrompts = useMemo(
+    () => getContextualSuggestedPrompts(currentView, currentMode),
+    [currentView, currentMode],
+  );
 
   // Lower-cased name → facility lookup for fast linkification of bold mentions
   // in assistant messages. Covers facility.name plus matched_facility_name
@@ -193,10 +192,53 @@ export default function AIAssistantBubble({
     return map;
   }, [facilities]);
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeChatKey = currentAccount?.id ? `ai-assistant-active-v1:${currentAccount.id}` : null;
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      if (!currentAccount?.id) return [];
+      const raw = sessionStorage.getItem(`ai-assistant-active-v1:${currentAccount.id}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Restore or switch active session messages when the active account changes
+  const prevAccountIdRef = useRef<string | undefined>(currentAccount?.id);
+  useEffect(() => {
+    if (prevAccountIdRef.current === currentAccount?.id) return;
+    prevAccountIdRef.current = currentAccount?.id;
+    try {
+      if (!currentAccount?.id) {
+        setMessages([]);
+        return;
+      }
+      const raw = sessionStorage.getItem(`ai-assistant-active-v1:${currentAccount.id}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setMessages(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setMessages([]);
+    }
+  }, [currentAccount?.id]);
+
+  // Persist active non-streaming messages to sessionStorage so browser reloads keep the thread
+  useEffect(() => {
+    if (!activeChatKey || isStreaming) return;
+    try {
+      if (messages.length === 0) {
+        sessionStorage.removeItem(activeChatKey);
+      } else {
+        sessionStorage.setItem(activeChatKey, JSON.stringify(messages));
+      }
+    } catch {
+      /* ignore quota errors */
+    }
+  }, [activeChatKey, messages, isStreaming]);
   const [model, setModelState] = useState<ModelId>(() => loadModel());
   const setModel = (next: ModelId) => {
     setModelState(next);
@@ -752,6 +794,41 @@ export default function AIAssistantBubble({
                 </div>
               ))}
 
+              <div className="p-3 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 space-y-2">
+                <div className="font-bold text-gray-900 dark:text-white">
+                  Screen &amp; Control Guides
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  Every major screen and workflow the AI Teammate understands and controls:
+                </p>
+                <div className="space-y-2 pt-1">
+                  {SURVEY_ROUTE_PAGE_GUIDES.map((g) => (
+                    <div
+                      key={g.view}
+                      className="px-2.5 py-2 rounded-lg bg-gray-50 dark:bg-gray-900/60 border border-gray-100 dark:border-gray-700 space-y-1"
+                    >
+                      <div className="font-semibold text-gray-800 dark:text-gray-200">
+                        {g.title}
+                      </div>
+                      <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                        {g.purpose}
+                      </div>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {g.controls.map((c) => (
+                          <span
+                            key={c.label}
+                            title={c.what}
+                            className="px-1.5 py-0.5 rounded bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-[10px] text-gray-600 dark:text-gray-300"
+                          >
+                            {c.label}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               <div className="p-3 rounded-xl bg-amber-50/60 dark:bg-amber-900/15 border border-amber-200 dark:border-amber-800/60 space-y-1.5">
                 <div className="font-bold text-amber-900 dark:text-amber-200">
                   Deliberate Browser &amp; Safety Boundaries
@@ -775,7 +852,7 @@ export default function AIAssistantBubble({
                   Ask questions OR tell me to log LDAR surveys, tag/close leaks, build routes, update schedules, or mark invoices.
                 </p>
                 <div className="space-y-1.5">
-                  {SUGGESTED_PROMPTS.map((p) => (
+                  {contextualPrompts.map((p) => (
                     <button
                       key={p}
                       onClick={() => sendMessage(p)}

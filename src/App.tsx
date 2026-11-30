@@ -31,6 +31,7 @@ import LDAROverviewModal from './components/LDAROverviewModal';
 import LDARReportsModal from './components/LDARReportsModal';
 import SPCCPlansOverviewModal from './components/SPCCPlansOverviewModal';
 import InspectionsOverviewModal from './components/InspectionsOverviewModal';
+import InspectionFindingsModal from './components/InspectionFindingsModal';
 import { type AIUIAction } from './utils/aiTeammateSkills';
 import ReportDisplaySettings from './components/ReportDisplaySettings';
 import SPCCExtractionSettings from './components/SPCCExtractionSettings';
@@ -530,6 +531,11 @@ function App() {
   const [aiOpenedHub, setAiOpenedHub] = useState<{
     hub: 'ldar_overview' | 'ldar_reports' | 'spcc_overview' | 'inspections_overview';
     tab?: 'insights' | 'leaks' | 'dor' | 'calendar' | 'certifications';
+  } | null>(null);
+  const [aiOpenedFindings, setAiOpenedFindings] = useState<{
+    inspection: Inspection;
+    facility: Facility;
+    doneIds: Set<string>;
   } | null>(null);
   const { darkMode, toggleDarkMode } = useDarkMode();
   const navigate = useNavigate();
@@ -5794,8 +5800,63 @@ function App() {
                   setSurveyType(row?.id ?? action.mode);
                 }
               }
+              if (action.settingsTab) {
+                setActiveSettingsTab(action.settingsTab);
+              }
               localStorage.setItem('currentView', action.view);
               setCurrentView(action.view);
+              return;
+            }
+            if (action.kind === 'filter_facilities_table') {
+              if (action.mode) {
+                if (action.mode === 'all') {
+                  setSurveyType('all');
+                } else {
+                  const row = dbSurveyTypes.find(t => t.system_kind === action.mode);
+                  setSurveyType(row?.id ?? action.mode);
+                }
+              }
+              localStorage.setItem('currentView', 'facilities');
+              setCurrentView('facilities');
+              setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent('sr:ai-facilities-command', { detail: action }),
+                );
+              }, 60);
+              return;
+            }
+            if (action.kind === 'load_saved_route') {
+              void (async () => {
+                const { data: routeRow } = await supabase
+                  .from('route_plans')
+                  .select('*')
+                  .eq('id', action.routeId)
+                  .maybeSingle();
+                if (routeRow) {
+                  await handleLoadRoute(routeRow as RoutePlan);
+                }
+              })();
+              return;
+            }
+            if (action.kind === 'modify_current_route') {
+              localStorage.setItem('currentView', 'route-planning');
+              setCurrentView('route-planning');
+              if (action.operation === 'add_stops') {
+                void handleAddFacilitiesToCurrentRoute(action.facilityIds);
+              } else if (action.operation === 'move_stops_to_day') {
+                void handleBulkReassignFacilities(
+                  action.facilityIds.map(id => `id:${id}`),
+                  action.toDay ?? 1,
+                );
+              }
+              return;
+            }
+            if (action.kind === 'reset_route_status') {
+              void routeStatusRuns.resetRouteStatus(action.scope, crypto.randomUUID());
+              return;
+            }
+            if (action.kind === 'switch_account') {
+              selectAccount(action.accountId);
               return;
             }
             if (action.kind === 'open_hub') {
@@ -5814,6 +5875,25 @@ function App() {
                 });
               } else if (action.modal === 'spcc_plan') {
                 setAiOpenedSpccPlanFacility(fac);
+              } else if (action.modal === 'inspection_findings') {
+                void (async () => {
+                  const latest = inspections
+                    .filter(ins => ins.facility_id === fac.id && ins.status === 'completed')
+                    .sort((a, b) => (b.conducted_at || '').localeCompare(a.conducted_at || ''))[0];
+                  if (!latest) {
+                    setAiOpenedFacility(fac);
+                    return;
+                  }
+                  const { data: rows } = await supabase
+                    .from('inspection_item_followups')
+                    .select('question_id')
+                    .eq('inspection_id', latest.id);
+                  setAiOpenedFindings({
+                    inspection: latest,
+                    facility: fac,
+                    doneIds: new Set((rows ?? []).map((r: any) => String(r.question_id))),
+                  });
+                })();
               } else {
                 setAiOpenedFacility(fac);
               }
@@ -5840,8 +5920,27 @@ function App() {
             !!aiOpenedFacility ||
             !!aiOpenedSpccPlanFacility ||
             !!aiOpenedLdarFacility ||
+            !!aiOpenedFindings ||
             !!aiOpenedHub
           }
+        />
+      )}
+
+      {aiOpenedFindings && (
+        <InspectionFindingsModal
+          inspection={aiOpenedFindings.inspection}
+          facilityName={aiOpenedFindings.facility.name}
+          doneQuestionIds={aiOpenedFindings.doneIds}
+          onDoneChange={(_inspectionId, next) => {
+            setAiOpenedFindings(prev => (prev ? { ...prev, doneIds: next } : null));
+            void loadData();
+          }}
+          onViewFullReport={() => {
+            const fac = aiOpenedFindings.facility;
+            setAiOpenedFindings(null);
+            setAiOpenedFacility(fac);
+          }}
+          onClose={() => setAiOpenedFindings(null)}
         />
       )}
 

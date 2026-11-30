@@ -1428,6 +1428,48 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     setNotesOverrides({});
   }, [facilities]);
 
+  // Listen for AI Teammate table filter / selection / invoice view commands
+  useEffect(() => {
+    const onAiFacilitiesCommand = (e: Event) => {
+      const detail = (e as CustomEvent).detail || {};
+      if (detail.mode) {
+        if (detail.mode === 'spcc_plan') setSpccMode('plan');
+        else if (detail.mode === 'spcc_inspection') setSpccMode('inspection');
+        else if (detail.mode === 'ldar' && canAccessLdarMode) setSpccMode('ldar');
+        else if (detail.mode === 'all') setSpccMode('all');
+      }
+      if (typeof detail.searchQuery === 'string') {
+        setSearchQuery(detail.searchQuery);
+      }
+      if (typeof detail.quickFilter === 'string') {
+        const qf = detail.quickFilter;
+        if (['all', 'overdue', 'due_soon', 'leaks', 'current'].includes(qf)) {
+          setLdarQuickFilter(qf as any);
+        }
+        if (['all', 'overdue', 'current'].includes(qf)) {
+          setSpccPlanFilter(qf as any);
+        }
+      }
+      if (typeof detail.invoiceView === 'boolean') {
+        setInvoiceView(detail.invoiceView);
+      }
+      if (detail.invoiceFilter && ['all', 'awaiting', 'unpaid', 'paid'].includes(detail.invoiceFilter)) {
+        setPlanInvoiceFilter(detail.invoiceFilter);
+        setInspectionInvoiceFilter(detail.invoiceFilter);
+        setLdarInvoiceFilter(detail.invoiceFilter);
+      }
+      if (Array.isArray(detail.selectFacilityIds)) {
+        setSelectedFacilityIds(new Set(detail.selectFacilityIds));
+      }
+      if (detail.openBulkLdarModal && canAccessLdarMode) {
+        setShowLdarBulkModal(true);
+      }
+    };
+    window.addEventListener('sr:ai-facilities-command', onAiFacilitiesCommand);
+    return () => window.removeEventListener('sr:ai-facilities-command', onAiFacilitiesCommand);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canAccessLdarMode]);
+
   // Lock body scroll when edit modal is open
   useEffect(() => {
     if (mobileEditingFacility) {
