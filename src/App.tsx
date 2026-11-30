@@ -4717,12 +4717,12 @@ function App() {
 
                   {/* Route membership and marker visibility stay separate. The
                       map control can reveal markers without changing this stop list. */}
-                  <div className="order-1 flex items-center border-b border-gray-200 px-3 py-2 dark:border-gray-700 sm:px-4 sm:py-3 lg:col-span-5 lg:min-h-[68px] lg:border-r xl:col-span-4">
+                  <div className="order-1 flex items-center border-b border-gray-200 px-3 py-2.5 dark:border-gray-700 sm:px-5 sm:py-3.5 lg:col-span-6">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-gray-900 dark:text-white text-sm font-semibold">
                         <CheckCircle className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
                         <span className="truncate">{currentRouteName || 'Current route'}</span>
-                        <span className="shrink-0 text-gray-500 dark:text-gray-400">
+                        <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600 dark:bg-gray-700/80 dark:text-gray-300">
                           {filteredOptimizationResult?.totalFacilities ?? optimizationResult.totalFacilities} stops
                         </span>
                       </div>
@@ -4739,7 +4739,7 @@ function App() {
                     // explainer, so a phone skips it and keeps the pixels for
                     // the map. Once there is a run (or an error) to report it
                     // comes back as a single compact line.
-                    <div className={`order-4 border-b border-gray-200 px-3 py-2 dark:border-gray-700 sm:px-4 sm:py-3 lg:order-5 lg:col-span-5 xl:order-5 ${
+                    <div className={`order-4 border-b border-gray-200 px-3 py-2 dark:border-gray-700 sm:px-5 sm:py-3 lg:order-5 lg:col-span-5 lg:border-b-0 ${
                       planRouteRun.run || planRouteRun.error ? '' : 'hidden sm:block'
                     }`}>
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
@@ -4798,7 +4798,7 @@ function App() {
                   {(!isFullScreenMap || showRefreshOptions) && (
                     <div className={isFullScreenMap
                       ? 'fixed inset-0 z-[9999]'
-                      : 'order-5 border-b border-gray-200 px-3 py-2 dark:border-gray-700 sm:px-4 sm:py-3 lg:order-2 lg:col-span-7 xl:order-3 xl:col-span-3'}>
+                      : 'order-5 flex items-center border-b border-gray-200 px-3 py-2.5 dark:border-gray-700 sm:px-5 sm:py-3.5 lg:order-2 lg:col-span-6 lg:justify-end'}>
                     <RouteResults
                       result={optimizationResult}
                       settings={lastUsedSettings}
@@ -4876,7 +4876,7 @@ function App() {
 
                   {/* Compact metrics share the command-center surface instead
                       of pushing the map down with four separate cards. */}
-                  <div className={`${surveyTypeKind === 'spcc_plan' ? 'lg:col-span-7 lg:border-r' : 'lg:col-span-12'} order-3 grid grid-cols-4 divide-x divide-gray-200 border-b border-gray-200 dark:divide-gray-700 dark:border-gray-700 lg:order-4`}>
+                  <div className={`${surveyTypeKind === 'spcc_plan' ? 'lg:col-span-7 lg:border-r' : 'lg:col-span-12'} order-3 grid grid-cols-4 divide-x divide-gray-200 border-b border-gray-200 dark:divide-gray-700 dark:border-gray-700 lg:order-4 lg:border-b-0`}>
                     {(() => {
                       const totalTime = filteredOptimizationResult?.totalTime || 0;
                       const driveTime = filteredOptimizationResult?.totalDriveTime || 0;
@@ -5056,21 +5056,15 @@ function App() {
 
                     const allActive = surveyType === 'all';
                     return (
-                      <div className="order-2 border-b border-gray-200 px-3 py-2 dark:border-gray-700 sm:px-4 sm:py-3 lg:order-3 lg:col-span-12 xl:order-2 xl:col-span-5 xl:border-r">
-                        <div className="flex items-center justify-between gap-2 sm:gap-3">
-                          {/* The "Survey" caption is desktop-only: on a phone the
-                              pills already read as survey modes, and dropping it
-                              lets them stay on one scrollable line instead of
-                              wrapping into a two-row grid. */}
+                      <div className="order-2 border-b border-gray-200 bg-gray-50/70 px-3 py-2 dark:border-gray-700 dark:bg-gray-900/35 sm:px-5 sm:py-2.5 lg:order-3 lg:col-span-12">
+                        <div className="flex items-center gap-3">
+                          {/* The "Survey Mode" caption is desktop-only: on a phone the
+                              pills already read as survey modes. */}
                           <div className="hidden shrink-0 items-center gap-2 sm:flex">
                             <ClipboardList className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                            <span className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Survey</span>
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Survey Mode</span>
                           </div>
-                          {/* Scrollbar left visible on purpose: on a narrow
-                              phone a third survey type can sit off-screen, and
-                              the overlay scrollbar is the only hint it's
-                              there. */}
-                          <div className="flex w-full min-w-0 flex-nowrap gap-0.5 overflow-x-auto rounded-lg border border-gray-200 p-0.5 dark:border-gray-600 sm:w-auto sm:max-w-full">
+                          <div className="scrollbar-hide flex w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-xl border border-gray-200/90 bg-white p-1 shadow-sm dark:border-gray-700 dark:bg-gray-900/75 sm:w-auto sm:max-w-full">
                             <button
                               type="button"
                               onClick={() => {
@@ -5078,9 +5072,9 @@ function App() {
                                 setOpenOverdueTypeId(null);
                               }}
                               aria-pressed={allActive}
-                              className={`min-h-11 shrink-0 whitespace-nowrap rounded-md px-2.5 py-2 text-xs font-medium transition-all sm:px-3.5 sm:text-sm ${allActive
+                              className={`min-h-10 sm:min-h-0 shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-all sm:px-3.5 sm:text-sm ${allActive
                                 ? 'bg-blue-600 text-white shadow-sm'
-                                : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-white'
+                                : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
                                 }`}
                             >
                               All Facilities
@@ -5123,9 +5117,11 @@ function App() {
                                     }}
                                     title={type.description || type.name}
                                     aria-pressed={isActive}
-                                    className={`flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs font-medium transition-all sm:px-3 sm:text-sm ${isActive
-                                      ? 'bg-blue-600 text-white shadow-sm'
-                                      : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-white'
+                                    className={`flex min-h-10 sm:min-h-0 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all sm:px-3.5 sm:text-sm ${isActive
+                                      ? isLdar
+                                        ? 'bg-teal-600 text-white shadow-sm'
+                                        : 'bg-blue-600 text-white shadow-sm'
+                                      : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
                                       }`}
                                   >
                                     <Icon className="h-4 w-4 shrink-0" />
