@@ -521,6 +521,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     const resolved = resolveSpccMode(globalSurveyType, surveyTypes);
     if (resolved === spccMode) return;
     setSpccModeInternal(resolved);
+    userChangedMode.current = true;
+    if (resolved === 'plan') {
+      setSortColumn('spcc_status');
+      setSortDirection('asc');
+    } else if (resolved === 'ldar') {
+      setSortColumn('ldar_schedule_status');
+      setSortDirection('asc');
+    }
     setSelectedReportType(
       resolved === 'plan' ? 'spcc_plan' : resolved === 'inspection' ? 'spcc_inspection' : resolved === 'ldar' ? 'ldar' : 'all',
     );
@@ -532,7 +540,6 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
 
   useEffect(() => {
     setInvoiceView(false);
-    setModeMenuOpen(null);
   }, [spccMode]);
   const [spccPlanDetailFacility, setSpccPlanDetailFacility] = useState<Facility | null>(null);
   const [ldarDetailFacility, setLdarDetailFacility] = useState<Facility | null>(null);
@@ -543,7 +550,6 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const [forcedTab, setForcedTab] = useState<'general' | 'inspections' | 'documents' | 'ldar' | 'spcc' | null>(null);
   const [openToComments, setOpenToComments] = useState(false);
   const [invoiceView, setInvoiceView] = useState(false);
-  const [modeMenuOpen, setModeMenuOpen] = useState<'plan' | 'inspection' | 'ldar' | null>(null);
 
   const isRestored = useRef(false);
 
@@ -661,7 +667,6 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       setSortDirection('asc');
     }
     setInvoiceView(false);
-    setModeMenuOpen(null);
     const mapped =
       mode === 'plan'
         ? 'spcc_plan'
@@ -686,37 +691,6 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
     onSurveyTypeSelect?.(null);
   };
-
-  // Click handler for the custom-type buttons (any survey_types row that isn't
-  // SPCC). Sets activeSurveyTypeId directly and resets spccMode to 'all' since
-  // custom types aren't part of the legacy plan/inspection axis.
-  const setCustomSurveyType = (typeId: string) => {
-    setSpccModeInternal('all');
-    setInvoiceView(false);
-    setModeMenuOpen(null);
-    setSelectedReportType('all' as any);
-    setStatusFilters([]);
-    setSpccPlanFilter('all');
-    if (onGlobalSurveyTypeChange) onGlobalSurveyTypeChange('all');
-    onSurveyTypeSelect?.(typeId);
-  };
-
-  // Derived: which button is currently active. activeSurveyTypeId wins if set
-  // and recognized (so external changes to it via App.tsx state are reflected
-  // in the toggle); otherwise we fall back to spccMode.
-  const activeToggleKey: 'all' | 'plan' | 'inspection' | 'ldar' | string = (() => {
-    if (activeSurveyTypeId) {
-      const row = surveyTypes.find(t => t.id === activeSurveyTypeId);
-      if (row && !row.is_system) return activeSurveyTypeId; // custom row UUID
-      if (row?.system_kind === 'spcc_plan') return 'plan';
-      if (row?.system_kind === 'spcc_inspection') return 'inspection';
-      if (row?.system_kind === 'ldar') return 'ldar';
-    }
-    return spccMode;
-  })();
-
-  // Custom (non-system) types eligible for rendering as additional toggle buttons.
-  const customSurveyTypes = surveyTypes.filter(t => !t.is_system && t.enabled !== false);
 
   // Load column order and visibility per report type + spccMode combination
   const getStorageKey = useCallback((key: string) => `facilities_${key}_${selectedReportType}_${spccMode}_${accountId}`, [selectedReportType, spccMode, accountId]);
@@ -5607,80 +5581,23 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 );
               })()}
             </div>
-            {/* Survey-type toggle. This is the single source of truth for
-                "what mode is the Facilities tab in" — it sets local spccMode
-                (drives columns / filters / default modal tab), notifies the
-                parent's globalSurveyType (route mode), AND sets
-                activeSurveyTypeId (drives FacilitySurveyView for custom types,
-                completion-data columns, etc.). The standalone SurveyTypeSelector
-                that used to sit above this header was removed 2026-05-21 in
-                favor of this consolidated control. */}
-            <div className="inline-flex min-w-0 max-w-full overflow-x-auto scrollbar-hide rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-100 dark:bg-gray-700 p-0.5 flex-shrink">
+            {/* Survey mode now lives once in the top navigation bar. Here we show
+                only the mode-specific Invoice View toggle when in Plans, Inspections, or LDAR. */}
+            {(spccMode === 'plan' || spccMode === 'inspection' || spccMode === 'ldar') && (
               <button
-                onClick={() => { setSpccMode('all'); setSpccPlanFilter('all'); }}
-                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-all ${activeToggleKey === 'all'
-                  ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                  : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-white'
-                  }`}
+                type="button"
+                data-no-tooltip="true"
+                onClick={() => setInvoiceView(v => !v)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all active:scale-[0.97] ${
+                  invoiceView
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:border-amber-400/40 dark:bg-amber-500/20 dark:text-amber-300 shadow-sm'
+                    : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-600 dark:bg-gray-700/70 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white'
+                }`}
               >
-                All
+                <DollarSign className="h-3.5 w-3.5" />
+                <span>{invoiceView ? 'Invoice View' : 'Invoices'}</span>
               </button>
-              {/* Plans / Inspections double as a dropdown trigger: clicking the
-                  tab while it's already active opens a small menu to switch
-                  between the standard layout and the focused Invoice view. */}
-              <ModeTab
-                label="Plans"
-                active={activeToggleKey === 'plan'}
-                invoiceView={invoiceView}
-                menuOpen={modeMenuOpen === 'plan'}
-                onActivate={() => { setSpccMode('plan'); }}
-                onToggleMenu={() => setModeMenuOpen(modeMenuOpen === 'plan' ? null : 'plan')}
-                onCloseMenu={() => setModeMenuOpen(null)}
-                onPickStandard={() => { setInvoiceView(false); setModeMenuOpen(null); }}
-                onPickInvoice={() => { setInvoiceView(true); setModeMenuOpen(null); }}
-              />
-              <ModeTab
-                label="Inspections"
-                active={activeToggleKey === 'inspection'}
-                invoiceView={invoiceView}
-                menuOpen={modeMenuOpen === 'inspection'}
-                onActivate={() => { setSpccMode('inspection'); setSpccPlanFilter('all'); }}
-                onToggleMenu={() => setModeMenuOpen(modeMenuOpen === 'inspection' ? null : 'inspection')}
-                onCloseMenu={() => setModeMenuOpen(null)}
-                onPickStandard={() => { setInvoiceView(false); setModeMenuOpen(null); }}
-                onPickInvoice={() => { setInvoiceView(true); setModeMenuOpen(null); }}
-              />
-              {canAccessLdarMode && (
-                <ModeTab
-                  label="LDAR"
-                  active={activeToggleKey === 'ldar'}
-                  invoiceView={invoiceView}
-                  menuOpen={modeMenuOpen === 'ldar'}
-                  onActivate={() => { setSpccMode('ldar'); setSpccPlanFilter('all'); }}
-                  onToggleMenu={() => setModeMenuOpen(modeMenuOpen === 'ldar' ? null : 'ldar')}
-                  onCloseMenu={() => setModeMenuOpen(null)}
-                  onPickStandard={() => { setInvoiceView(false); setModeMenuOpen(null); }}
-                  onPickInvoice={() => { setInvoiceView(true); setModeMenuOpen(null); }}
-                />
-              )}
-              {/* Custom (non-system) survey types render in the same pill so
-                  they don't reintroduce the two-control problem. Only rendered
-                  if any exist — keeps the compact 3-button look when no custom
-                  types have been created yet. */}
-              {customSurveyTypes.map(type => (
-                <button
-                  key={type.id}
-                  onClick={() => setCustomSurveyType(type.id)}
-                  title={type.description || type.name}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-all ${activeToggleKey === type.id
-                    ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                    : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-white'
-                    }`}
-                >
-                  {type.name}
-                </button>
-              ))}
-            </div>
+            )}
           </div>
 
           {checklistTemplate.accountId === accountId && checklistTemplate.error && (
@@ -8824,95 +8741,6 @@ function FacilityCommentsPopover({
       </div>
       </div>
     </>
-  );
-}
-
-/**
- * A Plans/Inspections tab in the mode switcher that doubles as a dropdown
- * trigger. First click (when inactive) switches to the mode; clicking the
- * already-active tab opens a small menu to choose between the Standard
- * layout and the focused Invoice view. The active tab shows a chevron, and
- * a "· Invoices" hint when the invoice view is on.
- */
-function ModeTab({
-  label,
-  active,
-  invoiceView,
-  menuOpen,
-  onActivate,
-  onToggleMenu,
-  onCloseMenu,
-  onPickStandard,
-  onPickInvoice,
-}: {
-  label: string;
-  active: boolean;
-  invoiceView: boolean;
-  menuOpen: boolean;
-  onActivate: () => void;
-  onToggleMenu: () => void;
-  onCloseMenu: () => void;
-  onPickStandard: () => void;
-  onPickInvoice: () => void;
-}) {
-  return (
-    <div className="relative inline-flex">
-      <button
-        onClick={() => (active ? onToggleMenu() : onActivate())}
-        title={active ? `${label} — click for view options` : `Switch to ${label}`}
-        className={`flex items-center gap-1 px-3.5 py-1.5 text-xs font-medium rounded-md transition-all ${active
-          ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
-          : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-white'
-          }`}
-      >
-        {label}
-        {active && invoiceView && (
-          <span className="hidden sm:inline text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-            · Invoices
-          </span>
-        )}
-        {active && (
-          <ChevronDown className={`w-3 h-3 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
-        )}
-      </button>
-      {menuOpen && (
-        <>
-          {/* Click-away backdrop, beneath the menu. */}
-          <div className="fixed inset-0 z-40" onClick={onCloseMenu} />
-          {/* Anchored to the tab's right edge — the mode switcher sits on the
-              right of the header (which clips overflow), so opening leftward
-              keeps the menu on-screen and unclipped. */}
-          <div className="absolute right-0 top-full mt-1 z-50 w-44 rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-xl py-1">
-            <button
-              type="button"
-              onClick={onPickStandard}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs font-medium text-left transition-colors ${!invoiceView
-                ? 'text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-900/20'
-                : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
-                }`}
-            >
-              <span className="flex items-center gap-2">
-                <FileText className="w-3.5 h-3.5" /> Standard view
-              </span>
-              {!invoiceView && <Check className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={onPickInvoice}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs font-medium text-left transition-colors ${invoiceView
-                ? 'text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-900/20'
-                : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700'
-                }`}
-            >
-              <span className="flex items-center gap-2">
-                <DollarSign className="w-3.5 h-3.5" /> Invoice view
-              </span>
-              {invoiceView && <Check className="w-3.5 h-3.5" />}
-            </button>
-          </div>
-        </>
-      )}
-    </div>
   );
 }
 

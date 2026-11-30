@@ -88,7 +88,7 @@ type FilterType = 'all' | 'incomplete' | 'completed' | 'expired' | 'draft';
 type ViewModeType = 'all' | 'inspections' | 'plans' | 'ldar';
 type SPCCPlanStatusType = 'valid' | 'recertified' | 'expiring' | 'expired' | 'overdue' | 'pending' | 'missing';
 
-export default function SurveyMode({ result, facilities, routeFacilityIds, userId, teamNumber, accountId, userRole = 'user', onFacilitiesChange, onShowOnMap, surveyType: externalSurveyType, onSurveyTypeChange, dbSurveyTypes, planRouteStopsByFacilityId, onPlanRouteStopChange, planRouteSavingFacilityId, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, routeStatusStopsByScope, routeStatusRunInitialized }: SurveyModeProps) {
+export default function SurveyMode({ result, facilities, routeFacilityIds, userId, teamNumber, accountId, userRole = 'user', onFacilitiesChange, onShowOnMap, surveyType: externalSurveyType, onSurveyTypeChange: _onSurveyTypeChange, dbSurveyTypes, planRouteStopsByFacilityId, onPlanRouteStopChange, planRouteSavingFacilityId, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, routeStatusStopsByScope, routeStatusRunInitialized }: SurveyModeProps) {
   const { user: authUser, supabaseUser, loading: authLoading } = useAuth();
   const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
 
@@ -105,12 +105,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     return 'all';
   };
 
-  const viewModeToSurveyType = (mode: ViewModeType): string => {
-    if (mode === 'all') return 'all';
-    const target = mode === 'plans' ? 'spcc_plan' : mode === 'ldar' ? 'ldar' : 'spcc_inspection';
-    const row = dbSurveyTypes?.find(t => t.system_kind === target);
-    return row?.id ?? target;
-  };
   const [currentPosition, setCurrentPosition] = useState<{ lat: number; lng: number } | null>(null);
   const [facilitiesWithDistance, setFacilitiesWithDistance] = useState<FacilityWithDistance[]>([]);
   const [inspectingFacility, setInspectingFacility] = useState<Facility | null>(null);
@@ -197,15 +191,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     const mapped = mapSurveyTypeToViewMode(externalSurveyType);
     if (mapped && mapped !== viewMode) setViewModeInternal(mapped);
   }, [externalSurveyType, dbSurveyTypes, canAccessLdarMode, authLoading]);
-
-  // Wrapper to sync outward — emits the system_kind row's UUID if known,
-  // falling back to legacy enum strings so App.tsx can self-heal via migration.
-  const setViewMode = (mode: ViewModeType) => {
-    setViewModeInternal(mode);
-    if (onSurveyTypeChange) {
-      onSurveyTypeChange(viewModeToSurveyType(mode));
-    }
-  };
 
   // Persist UI state to localStorage
   useEffect(() => {
@@ -1031,50 +1016,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
               <p className="text-xs text-red-800 dark:text-red-300">{locationError}</p>
             </div>
           )}
-
-          {/* View Mode Toggle */}
-          <div className="flex items-center justify-center mb-3">
-            <div className="inline-flex rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-100 dark:bg-gray-700 p-0.5">
-              <button
-                onClick={() => setViewMode('all')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'all'
-                  ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-white'
-                  }`}
-              >
-                All
-              </button>
-              <button
-                onClick={() => setViewMode('inspections')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'inspections'
-                  ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-white'
-                  }`}
-              >
-                Inspections
-              </button>
-              <button
-                onClick={() => setViewMode('plans')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'plans'
-                  ? 'bg-white dark:bg-gray-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                  : 'text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-white'
-                  }`}
-              >
-                Plans
-              </button>
-              {canAccessLdarMode && (
-                <button
-                  onClick={() => setViewMode('ldar')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all ${viewMode === 'ldar'
-                    ? 'bg-white dark:bg-gray-800 text-teal-600 dark:text-teal-400 shadow-sm'
-                    : 'text-gray-600 dark:text-gray-300 hover:text-gray-800 dark:hover:text-white'
-                    }`}
-                >
-                  LDAR
-                </button>
-              )}
-            </div>
-          </div>
 
           <div className={`grid ${viewMode === 'plans' ? 'grid-cols-4' : 'grid-cols-5'} gap-2 mb-3`}>
             <button

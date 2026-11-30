@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { MapPin, Home, Route, UserCog, Navigation2, Calendar, Clock, TrendingUp, LogOut, Building2, X, Image, CheckCircle, Sun, Moon, Menu, ClipboardList, User, ChevronDown, ChevronRight } from 'lucide-react';
+import { MapPin, Home, Route, UserCog, Navigation2, Calendar, Clock, TrendingUp, LogOut, Building2, X, Image, CheckCircle, Sun, Moon, Menu, ClipboardList, User } from 'lucide-react';
+import GlobalModeSwitcher, { buildGlobalModeOptions } from './components/GlobalModeSwitcher';
 import OfflineIndicator from './components/OfflineIndicator';
 import AIAssistantBubble from './components/AIAssistantBubble';
 import DeletedFacilitiesAlert from './components/DeletedFacilitiesAlert';
@@ -49,7 +50,6 @@ import { getFacilityInspectionExpiry } from './utils/inspectionUtils';
 import { facilityNeedsSPCCPlan } from './utils/spccStatus';
 import { facilityNeedsLdarAttention, canUserAccessLdarMode } from './utils/ldar';
 import { haversineDistance } from './utils/geoClustering';
-import { resolveSurveyTypeIcon } from './utils/surveyTypeIcons';
 import { hasCoords } from './utils/coordinates';
 import { useActivityLogger } from './hooks/useActivityLogger';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -663,10 +663,8 @@ function App() {
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
   );
-  const [modeBarExpanded, setModeBarExpanded] = useState<boolean>(() => {
-    const savedView = localStorage.getItem('currentView') || 'facilities';
-    return savedView === 'facilities';
-  });
+  const [modeBarExpanded, setModeBarExpanded] = useState<boolean>(false);
+  const modeSwitcherNavRef = useRef<HTMLElement>(null);
   const profileDropdownRef = useRef<HTMLDivElement>(null);
   // surveyType is the active route mode. Values:
   //   'all'                          → no filter
@@ -679,11 +677,33 @@ function App() {
   const [routeFacilityIds, setRouteFacilityIds] = useState<string[] | null>(null);
   const [showOnlyRouteFacilities, setShowOnlyRouteFacilities] = useState(false);
 
-  // Auto-show the global mode switcher on Facilities and auto-collapse it into
-  // a compact expandable chip on Route Planning, Survey Mode, and Settings.
+  // Auto-collapse the global mode switcher whenever changing top-level views.
   useEffect(() => {
-    setModeBarExpanded(currentView === 'facilities');
+    setModeBarExpanded(false);
   }, [currentView]);
+
+  // Auto-collapse the global mode switcher on outside click or Escape.
+  useEffect(() => {
+    if (!modeBarExpanded) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        modeSwitcherNavRef.current &&
+        event.target instanceof Node &&
+        !modeSwitcherNavRef.current.contains(event.target)
+      ) {
+        setModeBarExpanded(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setModeBarExpanded(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [modeBarExpanded]);
 
   useEffect(() => {
     const media = window.matchMedia('(max-width: 767px)');
@@ -4356,119 +4376,29 @@ function App() {
       )}
 
       {(!isFullScreenMap || (currentView !== 'route-planning' && currentView !== 'survey')) && (() => {
-        const globalModeTypes = dbSurveyTypes
-          .filter(t => t.enabled && t.show_as_route_mode && (t.system_kind !== 'ldar' || canAccessLdarMode))
-          .slice()
-          .sort((a, b) => a.sort_order - b.sort_order);
-        if (canAccessLdarMode && !dbSurveyTypes.some(t => t.system_kind === 'ldar')) {
-          globalModeTypes.push({
-            id: 'ldar',
-            account_id: currentAccount.id,
-            name: 'LDAR',
-            description: 'Leak Detection and Repair monitoring & leak tracking',
-            icon: 'wind',
-            color: '#0D9488',
-            is_system: true,
-            enabled: true,
-            hands_free_enabled: false,
-            sort_order: 2,
-            system_kind: 'ldar',
-            visit_duration_minutes: 45,
-            show_as_route_mode: true,
-            created_at: '',
-            updated_at: '',
-          });
-        }
+        const modeOptions = buildGlobalModeOptions(dbSurveyTypes, canAccessLdarMode);
+        const resolvedActiveModeId = (() => {
+          if (activeSurveyTypeId && modeOptions.some((o) => o.id === activeSurveyTypeId)) {
+            return activeSurveyTypeId;
+          }
+          if (modeOptions.some((o) => o.id === surveyType)) return surveyType;
+          const byKind = dbSurveyTypes.find((t) => t.system_kind != null && t.system_kind === surveyType);
+          if (byKind && modeOptions.some((o) => o.id === byKind.id)) return byKind.id;
+          return 'all';
+        })();
 
-        const isGlobalTypeActive = (type: SurveyType): boolean =>
-          surveyType === type.id || (type.system_kind != null && surveyType === type.system_kind);
-        const allModeActive = surveyType === 'all';
-        const activeTypeObj = globalModeTypes.find(isGlobalTypeActive) || null;
-        const activeIsLdar = activeTypeObj?.system_kind === 'ldar';
-        const shortLabel = (type: SurveyType): string => {
-          if (type.system_kind === 'spcc_plan') return 'SPCC Plan';
-          if (type.system_kind === 'spcc_inspection') return 'Inspection';
-          if (type.system_kind === 'ldar') return 'LDAR';
-          return type.name;
+        const handleSelectGlobalMode = (nextId: string) => {
+          const picked = modeOptions.find((o) => o.id === nextId);
+          setSurveyType(nextId);
+          if (picked && !picked.isSystem) {
+            setActiveSurveyTypeId(nextId);
+          } else {
+            setActiveSurveyTypeId(null);
+          }
         };
-        const activeLabel = activeTypeObj ? shortLabel(activeTypeObj) : 'All Facilities';
-        const ActiveModeIcon = activeTypeObj ? resolveSurveyTypeIcon(activeTypeObj.icon) : ClipboardList;
-
-        const renderModePills = (compactSubBar = false) => (
-          <div className="flex items-center gap-1.5 min-w-0">
-            <div className={`scrollbar-hide inline-flex items-center gap-0.5 overflow-x-auto rounded-lg border border-gray-200/90 bg-gray-100/90 p-0.5 shadow-inner dark:border-gray-700/90 dark:bg-gray-900/75 ${compactSubBar ? 'w-full sm:w-auto' : 'max-w-full'}`}>
-              <button
-                type="button"
-                onClick={() => setSurveyType('all')}
-                title="All Facilities"
-                aria-pressed={allModeActive}
-                className={`inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-all active:scale-[0.97] ${compactSubBar ? 'h-8' : 'h-7'} ${allModeActive
-                  ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-gray-600 hover:bg-white/80 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
-                  }`}
-              >
-                All
-              </button>
-              {globalModeTypes.map(type => {
-                const Icon = resolveSurveyTypeIcon(type.icon);
-                const active = isGlobalTypeActive(type);
-                const isLdar = type.system_kind === 'ldar';
-                return (
-                  <button
-                    key={type.id}
-                    type="button"
-                    onClick={() => setSurveyType(type.id)}
-                    title={type.description || type.name}
-                    aria-pressed={active}
-                    className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-all active:scale-[0.97] ${compactSubBar ? 'h-8' : 'h-7'} ${active
-                      ? isLdar
-                        ? 'bg-teal-600 text-white shadow-sm'
-                        : 'bg-blue-600 text-white shadow-sm'
-                      : 'text-gray-600 hover:bg-white/80 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
-                      }`}
-                  >
-                    <Icon className="h-3.5 w-3.5 shrink-0" />
-                    <span>{shortLabel(type)}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {currentView !== 'facilities' && (
-              <button
-                type="button"
-                onClick={() => setModeBarExpanded(false)}
-                title="Collapse mode switcher"
-                aria-label="Collapse mode switcher"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-gray-700 dark:hover:text-gray-200"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-        );
-
-        const renderCollapsedChip = () => (
-          <button
-            type="button"
-            onClick={() => setModeBarExpanded(prev => !prev)}
-            title="Click to switch Survey Mode across all tabs"
-            aria-expanded={modeBarExpanded}
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold shadow-sm transition-all active:scale-[0.97] ${
-              activeIsLdar
-                ? 'border-teal-500/40 bg-teal-50 text-teal-800 hover:bg-teal-100 dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-200 dark:hover:bg-teal-900/60'
-                : activeTypeObj
-                  ? 'border-blue-500/40 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-500/40 dark:bg-blue-950/50 dark:text-blue-200 dark:hover:bg-blue-900/60'
-                  : 'border-gray-200 bg-gray-100/90 text-gray-700 hover:bg-gray-200/80 dark:border-gray-700 dark:bg-gray-900/75 dark:text-gray-200 dark:hover:bg-gray-700'
-            }`}
-          >
-            <ActiveModeIcon className="h-3.5 w-3.5 shrink-0" />
-            <span className="max-w-[110px] truncate">{activeLabel}</span>
-            <ChevronDown className={`h-3.5 w-3.5 shrink-0 opacity-70 transition-transform ${modeBarExpanded ? 'rotate-180' : ''}`} />
-          </button>
-        );
 
         return (
-        <nav className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 sticky top-0 z-[70] transition-colors duration-200">
+        <nav ref={modeSwitcherNavRef} className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 sticky top-0 z-[70] transition-colors duration-200">
           <div className="mx-auto max-w-screen-2xl px-3 sm:px-6 lg:px-8">
             <div className="flex justify-between items-center gap-3 py-1.5 sm:py-2">
               {/* Desktop navigation - hidden on mobile */}
@@ -4506,7 +4436,7 @@ function App() {
                 <button
                   onClick={() => setCurrentView('survey')}
                   disabled={!optimizationResult}
-                  title={optimizationResult ? 'Survey Mode' : 'Generate a route first — Survey Mode follows your planned route'}
+                  title={optimizationResult ? undefined : 'Generate a route first — Survey Mode follows your planned route'}
                   className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'survey'
                     ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
                     : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
@@ -4530,14 +4460,28 @@ function App() {
                 </button>
               </div>
 
-              {/* Wide desktop (lg+): global mode switcher inline on the right side of the nav bar */}
+              {/* Wide desktop (lg+): smooth inline Liquid Glass mode switcher on right of nav bar */}
               <div className="hidden lg:flex items-center justify-end min-w-0">
-                {modeBarExpanded ? renderModePills(false) : renderCollapsedChip()}
+                <GlobalModeSwitcher
+                  options={modeOptions}
+                  activeId={resolvedActiveModeId}
+                  onSelect={handleSelectGlobalMode}
+                  expanded={modeBarExpanded}
+                  onExpandedChange={setModeBarExpanded}
+                  variant="desktop-inline"
+                />
               </div>
 
               {/* Medium tablet (md..lg): compact toggle chip on right; expanded bar drops cleanly underneath */}
               <div className="hidden md:flex lg:hidden items-center justify-end shrink-0">
-                {renderCollapsedChip()}
+                <GlobalModeSwitcher
+                  options={modeOptions}
+                  activeId={resolvedActiveModeId}
+                  onSelect={handleSelectGlobalMode}
+                  expanded={modeBarExpanded}
+                  onExpandedChange={setModeBarExpanded}
+                  variant="chip-only"
+                />
               </div>
 
               {/* Mobile - Current view name on left, compact mode chip + hamburger on right */}
@@ -4549,7 +4493,14 @@ function App() {
                   {currentView === 'settings' && 'Settings'}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {renderCollapsedChip()}
+                  <GlobalModeSwitcher
+                    options={modeOptions}
+                    activeId={resolvedActiveModeId}
+                    onSelect={handleSelectGlobalMode}
+                    expanded={modeBarExpanded}
+                    onExpandedChange={setModeBarExpanded}
+                    variant="chip-only"
+                  />
                   <button
                     onClick={() => setShowMobileMenu(!showMobileMenu)}
                     className="p-2 rounded-md text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
@@ -4560,10 +4511,17 @@ function App() {
               </div>
             </div>
 
-            {/* Responsive drop-underneath mode bar for mobile & medium tablet when expanded */}
-            {modeBarExpanded && !showMobileMenu && (
-              <div className="lg:hidden border-t border-gray-100 dark:border-gray-700/70 py-1.5">
-                {renderModePills(true)}
+            {/* Responsive smooth drop-underneath mode bar for mobile & medium tablet */}
+            {!showMobileMenu && (
+              <div className="lg:hidden">
+                <GlobalModeSwitcher
+                  options={modeOptions}
+                  activeId={resolvedActiveModeId}
+                  onSelect={handleSelectGlobalMode}
+                  expanded={modeBarExpanded}
+                  onExpandedChange={setModeBarExpanded}
+                  variant="sub-bar"
+                />
               </div>
             )}
 

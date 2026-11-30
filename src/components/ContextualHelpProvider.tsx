@@ -2,14 +2,17 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 const LONG_PRESS_MS = 650;
+const HOVER_DELAY_MS = 450;
 const MOVE_TOLERANCE_PX = 10;
 const TOOLTIP_ID = 'contextual-button-help';
 
 type ActiveHelp = {
   button: HTMLButtonElement;
   text: string;
-  left: number;
+  left?: number;
+  right?: number;
   top: number;
+  align: 'left' | 'center' | 'right';
 };
 
 type TouchTracking = {
@@ -103,6 +106,7 @@ function getIconHelp(button: HTMLButtonElement): string | null {
 }
 
 function getHelpText(button: HTMLButtonElement): string | null {
+  if (button.getAttribute('data-no-tooltip') === 'true') return null;
   const explicit = button.getAttribute('data-contextual-help') || button.getAttribute('title');
   if (explicit) return explicit.trim();
 
@@ -140,10 +144,18 @@ function ensureAccessibleName(button: HTMLButtonElement) {
 export default function ContextualHelpProvider({ children }: { children: ReactNode }) {
   const [active, setActive] = useState<ActiveHelp | null>(null);
   const activeRef = useRef<ActiveHelp | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const suppressedTitlesRef = useRef(new WeakMap<HTMLButtonElement, string>());
   const touchRef = useRef<TouchTracking | null>(null);
   const suppressClickRef = useRef<HTMLButtonElement | null>(null);
   const lastTouchAtRef = useRef(0);
+
+  const clearHoverTimer = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
 
   const restoreNativeTitle = (button: HTMLButtonElement) => {
     const title = suppressedTitlesRef.current.get(button);
@@ -162,6 +174,7 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
   };
 
   const hide = () => {
+    clearHoverTimer();
     const current = activeRef.current;
     activeRef.current = null;
     if (current) restoreNativeTitle(current.button);
@@ -169,6 +182,7 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
   };
 
   const show = (button: HTMLButtonElement) => {
+    clearHoverTimer();
     if (activeRef.current?.button === button) {
       // React can re-apply a title attribute while the same button remains
       // hovered. Keep it suppressed so the browser cannot open a second,
@@ -183,7 +197,7 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
       restoreNativeTitle(previous.button);
     }
 
-    const text = getHelpText(button);
+    const text = getHelpText(button) || suppressedTitlesRef.current.get(button)?.trim() || null;
     if (!text || button.disabled) {
       if (previous) setActive(null);
       return;
@@ -193,22 +207,43 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
     suppressNativeTitle(button);
 
     const rect = button.getBoundingClientRect();
-    // Clamping the tooltip's TOP to the viewport still let its body hang off
-    // the bottom, because the bubble has height. Flip it above the control
-    // when there isn't room below, and only then clamp.
-    const EST_H = 34;   // one line of text + padding; two lines still fit the 12px gutter
+    const EST_H = 38;
     const GAP = 8;
+    const EDGE_GUTTER = 12;
+    const EDGE_SNAP_PX = 140;
     const below = rect.bottom + GAP;
-    const fitsBelow = below + EST_H <= window.innerHeight - 12;
+    const fitsBelow = below + EST_H <= window.innerHeight - EDGE_GUTTER;
     const top = fitsBelow
       ? below
-      : Math.max(12, Math.min(rect.top - GAP - EST_H, window.innerHeight - EST_H - 12));
-    const next = {
-      button,
-      text,
-      left: Math.min(Math.max(rect.left + rect.width / 2, 12), window.innerWidth - 12),
-      top,
-    };
+      : Math.max(EDGE_GUTTER, Math.min(rect.top - GAP - EST_H, window.innerHeight - EST_H - EDGE_GUTTER));
+
+    const centerX = rect.left + rect.width / 2;
+    let next: ActiveHelp;
+    if (centerX > window.innerWidth - EDGE_SNAP_PX) {
+      next = {
+        button,
+        text,
+        right: Math.max(EDGE_GUTTER, window.innerWidth - rect.right),
+        top,
+        align: 'right',
+      };
+    } else if (centerX < EDGE_SNAP_PX) {
+      next = {
+        button,
+        text,
+        left: Math.max(EDGE_GUTTER, rect.left),
+        top,
+        align: 'left',
+      };
+    } else {
+      next = {
+        button,
+        text,
+        left: centerX,
+        top,
+        align: 'center',
+      };
+    }
     activeRef.current = next;
     setActive(next);
   };
@@ -267,12 +302,27 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
     const onPointerOver = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return;
       const button = getButton(event.target);
-      if (button) show(button);
+      if (!button) return;
+      if (activeRef.current?.button === button) return;
+      const text = getHelpText(button);
+      if (!text || button.disabled) return;
+      // Suppress native browser title immediately while waiting for our subtle delay
+      suppressNativeTitle(button);
+      clearHoverTimer();
+      hoverTimerRef.current = window.setTimeout(() => {
+        if (button.isConnected && button.matches(':hover')) {
+          show(button);
+        }
+      }, HOVER_DELAY_MS);
     };
 
     const onPointerOut = (event: PointerEvent) => {
       const button = getButton(event.target);
-      if (button && (!event.relatedTarget || !button.contains(event.relatedTarget as Node))) hide();
+      if (button && (!event.relatedTarget || !button.contains(event.relatedTarget as Node))) {
+        clearHoverTimer();
+        restoreNativeTitle(button);
+        if (activeRef.current?.button === button) hide();
+      }
     };
 
     const onFocusIn = (event: FocusEvent) => {
@@ -280,7 +330,8 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
       // must not bypass the intentional press-and-hold requirement.
       if (Date.now() - lastTouchAtRef.current < 900) return;
       const button = getButton(event.target);
-      if (button) show(button);
+      // Only show tooltip on keyboard focus-visible, never on mouse click focus.
+      if (button && button.matches(':focus-visible')) show(button);
     };
 
     const onFocusOut = (event: FocusEvent) => {
@@ -289,9 +340,9 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
     };
 
     const onPointerDown = (event: PointerEvent) => {
+      hide();
       if (event.pointerType !== 'touch') return;
       lastTouchAtRef.current = Date.now();
-      hide();
       clearTouch();
 
       const button = getButton(event.target);
@@ -379,8 +430,15 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
         <div
           id={TOOLTIP_ID}
           role="tooltip"
-          className="fixed z-[10000] max-w-[min(20rem,calc(100vw-1.5rem))] -translate-x-1/2 rounded-md bg-gray-900 px-2.5 py-1.5 text-center text-xs font-medium text-white shadow-lg dark:bg-gray-700"
-          style={{ left: active.left, top: active.top, pointerEvents: 'none' }}
+          className={`fixed z-[10000] w-max max-w-[min(17rem,calc(100vw-1.5rem))] whitespace-normal rounded-lg border border-white/10 bg-gray-900/95 px-2.5 py-1.5 text-xs font-medium leading-snug text-white shadow-xl backdrop-blur-sm dark:bg-gray-700/95 ${
+            active.align === 'center' ? '-translate-x-1/2 text-center' : 'text-left'
+          }`}
+          style={{
+            left: active.left !== undefined ? active.left : undefined,
+            right: active.right !== undefined ? active.right : undefined,
+            top: active.top,
+            pointerEvents: 'none',
+          }}
         >
           {active.text}
         </div>,
