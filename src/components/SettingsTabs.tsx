@@ -1,6 +1,6 @@
 import { ReactNode, useMemo, useState } from 'react';
 import ScrollableTabStrip from './ScrollableTabStrip';
-import { ArrowLeft, ChevronRight, Settings, Users, Building2, Lock, FileText, ScanLine, Route, Map as MapIcon, FileImage, ClipboardCheck } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Settings, Users, Building2, Lock, FileText, ScanLine, Route, Map as MapIcon, FileImage, ClipboardCheck, Bell } from 'lucide-react';
 
 interface SettingsTab {
   id: string;
@@ -151,6 +151,8 @@ export function getSettingsIcon(tabId: string) {
       return <ClipboardCheck className="w-5 h-5" />;
     case 'management-signature':
       return <FileImage className="w-5 h-5" />;
+    case 'notifications':
+      return <Bell className="w-5 h-5" />;
     case 'security':
       return <Lock className="w-5 h-5" />;
     default:

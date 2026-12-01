@@ -5,10 +5,16 @@ import { supabase, NotificationHistory } from '../lib/supabase';
 interface NotificationsPanelProps {
   userId: string;
   accountId: string;
-  onNotificationClick?: (facilityId: string) => void;
+  onNotificationClick?: (facilityId: string, notification?: NotificationHistory) => void;
+  onOpenSettings?: () => void;
 }
 
-export default function NotificationsPanel({ userId, accountId, onNotificationClick }: NotificationsPanelProps) {
+export default function NotificationsPanel({
+  userId,
+  accountId,
+  onNotificationClick,
+  onOpenSettings,
+}: NotificationsPanelProps) {
   const [notifications, setNotifications] = useState<NotificationHistory[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isOpen, setIsOpen] = useState(false);
@@ -129,8 +135,8 @@ export default function NotificationsPanel({ userId, accountId, onNotificationCl
   const handleNotificationClick = (notification: NotificationHistory) => {
     markAsRead(notification.id);
 
-    if (notification.facility_id && onNotificationClick) {
-      onNotificationClick(notification.facility_id);
+    if (onNotificationClick && (notification.facility_id || notification.metadata?.ldar_alert_type === 'ldar_cert_expiring')) {
+      onNotificationClick(notification.facility_id || '', notification);
       setIsOpen(false);
     }
   };
@@ -179,30 +185,47 @@ export default function NotificationsPanel({ userId, accountId, onNotificationCl
   return (
     <div className="relative" ref={dropdownRef}>
       <button
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="relative p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+        data-no-tooltip="true"
+        className="relative p-2 rounded-lg text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
         aria-label="Notifications"
       >
-        <Bell className="w-5 h-5 text-gray-700 dark:text-gray-300" />
+        <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
         {unreadCount > 0 && (
-          <span className="absolute top-0 right-0 inline-flex items-center justify-center px-1.5 py-0.5 text-xs font-bold leading-none text-white bg-red-500 rounded-full whitespace-nowrap">
+          <span className="absolute top-0.5 right-0.5 inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none text-white bg-red-500 rounded-full whitespace-nowrap">
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
 
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-96 bg-white dark:bg-gray-800 rounded-lg shadow-xl border border-gray-200 dark:border-gray-700 z-50 max-h-[600px] flex flex-col">
-          <div className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700">
+        <div className="absolute right-0 mt-2 w-96 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-200 dark:border-gray-700 z-[80] max-h-[600px] flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between gap-2 p-4 border-b border-gray-200 dark:border-gray-700">
             <h3 className="font-semibold text-gray-900 dark:text-gray-100">Notifications</h3>
-            {unreadCount > 0 && (
-              <button
-                onClick={markAllAsRead}
-                className="text-sm text-blue-500 hover:text-blue-600"
-              >
-                Mark all as read
-              </button>
-            )}
+            <div className="flex items-center gap-3">
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  onClick={markAllAsRead}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  Mark all read
+                </button>
+              )}
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="text-xs font-medium text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
+                >
+                  Settings
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="overflow-y-auto flex-1">

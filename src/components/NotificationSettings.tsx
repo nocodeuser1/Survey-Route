@@ -137,8 +137,8 @@ export default function NotificationSettings({ userId, accountId }: Notification
       )}
 
       <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-          <Bell className="w-5 h-5" />
+        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+          <Bell className="w-5 h-5 text-blue-500" />
           Notification Types
         </h3>
 
@@ -151,7 +151,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
               className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
             />
             <div>
-              <div className="font-medium">SPCC Compliance Reminders</div>
+              <div className="font-medium text-gray-900 dark:text-white">SPCC Compliance Reminders</div>
               <div className="text-sm text-gray-500 dark:text-gray-400">
                 Receive notifications for SPCC plan due dates and recertifications
               </div>
@@ -166,9 +166,9 @@ export default function NotificationSettings({ userId, accountId }: Notification
               className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
             />
             <div>
-              <div className="font-medium">Inspection Due Date Reminders</div>
+              <div className="font-medium text-gray-900 dark:text-white">Inspection &amp; LDAR Compliance Reminders</div>
               <div className="text-sm text-gray-500 dark:text-gray-400">
-                Receive notifications for upcoming facility inspections
+                Annual SPCC inspections, LDAR survey windows, leak repair/confirmation/DOR deadlines, and expiring OGI cameras or certifications
               </div>
             </div>
           </label>
@@ -176,18 +176,18 @@ export default function NotificationSettings({ userId, accountId }: Notification
       </div>
 
       <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-          <Clock className="w-5 h-5" />
-          Reminder Timing
+        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+          <Clock className="w-5 h-5 text-blue-500" />
+          Reminder Schedule
         </h3>
         <p className="text-sm text-gray-600 dark:text-gray-400">
-          Reminder schedules are configured by your company administrator. You will receive notifications based on those settings if enabled above.
+          Automated compliance checks run daily at <strong className="text-gray-900 dark:text-white">7:00 AM CST (8:00 AM CDT)</strong> and deliver in-app and email alerts for any approaching or overdue deadlines enabled above.
         </p>
       </div>
 
       <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-          <Mail className="w-5 h-5" />
+        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+          <Mail className="w-5 h-5 text-blue-500" />
           Delivery Methods
         </h3>
 

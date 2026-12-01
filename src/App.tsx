@@ -19,6 +19,8 @@ import DataBackup from './components/DataBackup';
 import SettingsTabs, { getSettingsIcon } from './components/SettingsTabs';
 import RoutePlanningSettings from './components/RoutePlanningSettings';
 import NavigationSettings from './components/NavigationSettings';
+import NotificationSettings from './components/NotificationSettings';
+import NotificationsPanel from './components/NotificationsPanel';
 import SecuritySettings from './components/SecuritySettings';
 import ProfileModal from './components/ProfileModal';
 import AccountBrandingSettings from './components/AccountBrandingSettings';
@@ -4381,6 +4383,36 @@ function App() {
                 </div>
               </div>
               <div className="flex flex-shrink-0 items-center gap-1 sm:gap-2">
+                {user?.id && currentAccount?.id && (
+                  <NotificationsPanel
+                    userId={user.id}
+                    accountId={currentAccount.id}
+                    onOpenSettings={() => {
+                      setActiveSettingsTab('notifications');
+                      localStorage.setItem('currentView', 'settings');
+                      setCurrentView('settings');
+                    }}
+                    onNotificationClick={(facilityId, notification) => {
+                      const ldarAlertType = notification?.metadata?.ldar_alert_type as string | undefined;
+                      if (ldarAlertType === 'ldar_cert_expiring' && canAccessLdarMode) {
+                        setAiOpenedHub({ hub: 'ldar_overview', tab: 'certifications' });
+                        return;
+                      }
+                      const fac = facilities.find(f => f.id === facilityId);
+                      if (!fac) return;
+                      if (notification?.metadata?.category === 'ldar' && canAccessLdarMode) {
+                        setAiOpenedLdarFacility({
+                          facility: fac,
+                          tab: ldarAlertType?.includes('leak') ? 'leaks' : 'schedule',
+                        });
+                      } else if (notification?.notification_type?.startsWith('spcc_')) {
+                        setAiOpenedSpccPlanFacility(fac);
+                      } else {
+                        setAiOpenedFacility(fac);
+                      }
+                    }}
+                  />
+                )}
                 <button
                   onClick={toggleDarkMode}
                   className="flex items-center justify-center gap-1.5 px-2 sm:px-2.5 py-1.5 text-sm text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
@@ -5535,6 +5567,18 @@ function App() {
                       section: 'compliance' as const,
                       icon: getSettingsIcon('management-signature'),
                       content: <ManagementSignatureSettings />,
+                    },
+                    {
+                      id: 'notifications',
+                      label: 'Notifications',
+                      section: 'compliance' as const,
+                      icon: getSettingsIcon('notifications'),
+                      content: (
+                        <NotificationSettings
+                          userId={user?.id || ''}
+                          accountId={currentAccount.id}
+                        />
+                      ),
                     },
                     // — Administration —
                     ...(accountRole === 'account_admin' ? [{
