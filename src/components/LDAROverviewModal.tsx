@@ -16,10 +16,12 @@ import {
   Activity,
   Route,
   CloudOff,
+  Upload,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import LDARLeakModal from './LDARLeakModal';
 import LDARSurveyModal from './LDARSurveyModal';
+import LDARImportModal from './LDARImportModal';
 import {
   getPendingLdarMediaCount,
   flushLdarMediaQueue,
@@ -157,6 +159,7 @@ export default function LDAROverviewModal({
   const [editingLeak, setEditingLeak] = useState<LDARLeak | null>(null);
   const [leakInitialSection, setLeakInitialSection] = useState<'details' | 'repair' | 'confirm' | 'dor'>('details');
   const [showSurveyModal, setShowSurveyModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -169,7 +172,7 @@ export default function LDAROverviewModal({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !showLeakModal && !showSurveyModal) {
+      if (e.key === 'Escape' && !showLeakModal && !showSurveyModal && !showImportModal) {
         e.preventDefault();
         e.stopImmediatePropagation();
         onClose();
@@ -177,7 +180,7 @@ export default function LDAROverviewModal({
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isOpen, showLeakModal, showSurveyModal, onClose]);
+  }, [isOpen, showLeakModal, showSurveyModal, showImportModal, onClose]);
 
   const loadAll = async () => {
     if (!accountId) return;
@@ -752,6 +755,14 @@ export default function LDAROverviewModal({
                     {pendingOfflineMedia} queued media
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.14] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] text-xs font-semibold transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5 text-teal-500" />
+                  Import LTP
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1985,6 +1996,19 @@ export default function LDAROverviewModal({
           defaultInspectorName={defaultInspectorName}
           facilities={activeFacilities}
           onSaved={() => {
+            void loadAll();
+            onFacilitiesChanged?.();
+          }}
+        />
+      )}
+
+      {showImportModal && (
+        <LDARImportModal
+          isOpen={showImportModal}
+          onClose={() => setShowImportModal(false)}
+          accountId={accountId}
+          facilities={activeFacilities}
+          onImported={() => {
             void loadAll();
             onFacilitiesChanged?.();
           }}

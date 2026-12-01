@@ -43,6 +43,7 @@ import LDARReportsModal from './LDARReportsModal';
 import LDARSurveyModal from './LDARSurveyModal';
 import LDARLeakModal from './LDARLeakModal';
 import LDARBulkActionsModal from './LDARBulkActionsModal';
+import LDARImportModal from './LDARImportModal';
 import { hapticTick } from '../utils/haptics';
 import { isInspectionValid, getFacilityInspectionExpiry, isExternalCompletionCurrent, INSPECTION_COUNTDOWN_DAYS } from '../utils/inspectionUtils';
 import { getSPCCPlanStatus, getSPCCPlanStatusText, formatDayCount, isRecertificationActive } from '../utils/spccStatus';
@@ -1283,6 +1284,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const [showReportTypePicker, setShowReportTypePicker] = useState(false);
   const [showPlansOverview, setShowPlansOverview] = useState(false);
   const [showLdarOverview, setShowLdarOverview] = useState(false);
+  const [showLdarImportModal, setShowLdarImportModal] = useState(false);
   const [ldarOverviewTab, setLdarOverviewTab] = useState<'insights' | 'leaks' | 'dor' | 'calendar' | 'certifications'>('insights');
   const [showLdarReportsModal, setShowLdarReportsModal] = useState(false);
   const [showLdarSurveyModal, setShowLdarSurveyModal] = useState(false);
@@ -6250,6 +6252,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                     {spccMode === 'ldar' && (
                       <>
                         <TouchTooltipButton
+                          id="tb-ldar-import"
+                          tooltip="Import Surveys, Leaks & Equipment from LeakTracker Pro (.xlsx / .csv)"
+                          onClick={() => setShowLdarImportModal(true)}
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-900/20 transition-colors"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span className="hidden md:inline">Import LTP</span>
+                        </TouchTooltipButton>
+                        <TouchTooltipButton
                           id="tb-ldar-leaks"
                           tooltip="Open Fugitive Leaks & Repair Queue"
                           onClick={() => {
@@ -7875,6 +7886,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         isBulkDownloading={isBulkDownloading}
         onBulkDownloadPaths={() => handleBulkLdarDownload('path')}
         onBulkDownloadPlans={() => handleBulkLdarDownload('plan')}
+      />
+
+      {/* LeakTracker Pro Excel / CSV Importer */}
+      <LDARImportModal
+        isOpen={showLdarImportModal}
+        onClose={() => setShowLdarImportModal(false)}
+        accountId={accountId}
+        facilities={facilities}
+        onImported={() => void onFacilitiesChange()}
       />
 
       {/* Quick Log LDAR Survey Modal (Toolbar or Row Action) */}
