@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, FileText, ExternalLink, RefreshCcw, Circle, Loader2, Download } from 'lucide-react';
+import { CheckCircle2, FileText, ExternalLink, RefreshCcw, Circle, Loader2, Download, Trash2 } from 'lucide-react';
 import { supabase, type Facility } from '../lib/supabase';
 import { formatDate } from '../utils/dateUtils';
 import { buildLdarSitePlanFilename, getLdarPlanDocumentDate } from '../utils/ldar';
@@ -37,6 +37,7 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
   const [showReupload, setShowReupload] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const isCompleted = !!facility.ldar_site_plan_completed;
   const hasFile = !!facility.ldar_site_plan_url;
@@ -77,6 +78,52 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
       window.open(fileHref, '_blank', 'noopener,noreferrer');
     } finally {
       setDownloading(false);
+    }
+  };
+
+  // Delete the on-file site plan. Removes the source PDF (and the flattened
+  // walking-path PDF, if any) from storage and clears the facility columns.
+  // A walking path drawn on this plan is cleared too, since it was placed on
+  // a page that no longer exists. The completion flag is left alone — it's
+  // independent of whether a file is attached.
+  const handleDelete = async () => {
+    const pathData = facility.ldar_observation_path_data;
+    const hasPath = !!pathData && ((pathData.stops?.length ?? 0) > 0 || !!pathData.annotated_pdf_url);
+    const ok = window.confirm(
+      `Delete the LDAR site plan for ${facility.name || 'this facility'}?` +
+        (hasPath ? ' The walking path drawn on it will be deleted too.' : '') +
+        ' This cannot be undone.',
+    );
+    if (!ok) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      const toPath = (url: string | null | undefined) =>
+        url ? decodeURIComponent(url.replace(/^.*\/ldar-site-plans\//, '').split('?')[0]) : null;
+      const paths = [toPath(sourceUrl), toPath(annotatedUrl)].filter((p): p is string => !!p);
+      if (paths.length) {
+        const { error: rmErr } = await supabase.storage.from('ldar-site-plans').remove(paths);
+        if (rmErr) console.warn('Could not remove LDAR site plan from storage:', rmErr);
+      }
+      const patch = {
+        ldar_site_plan_url: null,
+        ldar_site_plan_filename: null,
+        ldar_site_plan_uploaded_at: null,
+        ...(pathData ? { ldar_observation_path_data: null } : {}),
+      };
+      const { error: updateError } = await supabase
+        .from('facilities')
+        .update(patch)
+        .eq('id', facility.id);
+      if (updateError) throw updateError;
+      Object.assign(facility, patch);
+      setShowReupload(false);
+      onChange();
+    } catch (err: any) {
+      console.error('Error deleting LDAR site plan:', err);
+      setError(err.message || 'Failed to delete site plan');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -218,7 +265,7 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
         {/* File row — uploaded file display OR upload zone */}
         {hasFile && !showReupload ? (
           <div
-            className={`flex items-start justify-between gap-3 p-3 rounded-lg border ${
+            className={`group flex items-start justify-between gap-3 p-3 rounded-lg border ${
               darkMode ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'
             }`}
           >
@@ -279,6 +326,20 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
               >
                 <RefreshCcw className="w-3 h-3" />
                 Replace
+              </button>
+              {/* Small delete icon — only shows on hover (always visible on
+                  touch screens, which have no hover). */}
+              <button
+                type="button"
+                onClick={handleDelete}
+                disabled={deleting}
+                title="Delete this site plan"
+                aria-label="Delete this site plan"
+                className={`p-1.5 rounded-lg transition-opacity [@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-100 ${
+                  darkMode ? 'text-gray-500 hover:text-red-400 hover:bg-red-900/30' : 'text-gray-400 hover:text-red-600 hover:bg-red-50'
+                }`}
+              >
+                {deleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
