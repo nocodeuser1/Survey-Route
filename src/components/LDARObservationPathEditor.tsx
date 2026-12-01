@@ -1536,6 +1536,24 @@ export default function LDARObservationPathEditor({
   }, [selection, pathData, commitChange]);
 
   // -----------------------------------------------------------
+  // Remove a stop straight from the legend (click its numbered circle in
+  // edit mode). Off-path stops only exist in the legend, so they go
+  // immediately; stops still on the path ask first since the point on
+  // the map goes too. Undo restores either way.
+  // -----------------------------------------------------------
+  const removeLegendItem = useCallback((id: string) => {
+    const stop = pathData.stops.find((s) => s.id === id);
+    if (!stop) return;
+    if (!stop.offPath && !confirm(`Stop ${stop.number} is still on the path. Remove it from the map and the legend?`)) return;
+    commitChange({
+      ...pathData,
+      stops: pathData.stops.filter((s) => s.id !== id),
+    });
+    if (selection && selection.kind === 'stop' && selection.id === id) setSelection(null);
+    if (editingLegendItemId === id) setEditingLegendItemId(null);
+  }, [pathData, commitChange, selection, editingLegendItemId]);
+
+  // -----------------------------------------------------------
   // Reset to AI-generated state (or empty if never generated).
   // -----------------------------------------------------------
   const resetToInitial = useCallback(() => {
@@ -1866,7 +1884,7 @@ export default function LDARObservationPathEditor({
             title={
               selectedStop.offPath
                 ? 'Put this point back on the path'
-                : 'Remove this point from the path — it stays in the legend until you delete it'
+                : 'Remove this point from the path — it stays in the legend until you delete it or click its number in the legend'
             }
             className={`flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
               selectedStop.offPath
@@ -1890,7 +1908,7 @@ export default function LDARObservationPathEditor({
           </button>
           <span className={`hidden lg:inline text-xs ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>
             {selectedStop.offPath
-              ? 'In legend only — use Delete to remove it from the legend'
+              ? 'In legend only — use Delete, or click its number in the legend, to remove it'
               : 'Double-click the circle to edit its number'}
           </span>
         </div>
@@ -2197,6 +2215,7 @@ export default function LDARObservationPathEditor({
                     setHasUnsavedChanges(true);
                   }}
                   onItemEditDone={() => setEditingLegendItemId(null)}
+                  onItemRemove={removeLegendItem}
                 />
               )}
             </svg>
@@ -2393,6 +2412,9 @@ interface LegendProps {
   /** Called when the textarea blurs / Enter is pressed — parent clears
    *  the editingItemId. */
   onItemEditDone: () => void;
+  /** Called when the user clicks an item's numbered circle in edit mode
+   *  to remove that entry from the legend. */
+  onItemRemove: (id: string) => void;
 }
 
 function Legend({
@@ -2413,7 +2435,9 @@ function Legend({
   onItemDoubleClick,
   onItemLabelChange,
   onItemEditDone,
+  onItemRemove,
 }: LegendProps) {
+  const [hoverRemoveId, setHoverRemoveId] = useState<string | null>(null);
   const x = legend.x * imgW;
   const y = legend.y * imgH;
   const w = legend.w * imgW;
@@ -2556,18 +2580,31 @@ function Legend({
         const cy = top + ih / 2;
         const cx = x + itemPadX + circleR;
         const isEditingThis = editingItemId === item.id;
-        // The circle is always pointer-events-none; the label foreignObject
+        // In edit mode the circle is clickable (removes the entry); the label foreignObject
         // becomes interactive in edit mode so double-click can trigger
         // inline text editing. Outside edit mode, the whole group stays
         // inert so it doesn't fight the legend's move/select handlers.
         return (
           <g key={item.id}>
-            <g pointerEvents="none">
+            <g
+              pointerEvents={isEditMode ? 'auto' : 'none'}
+              style={isEditMode ? { cursor: 'pointer' } : undefined}
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerEnter={() => isEditMode && setHoverRemoveId(item.id)}
+              onPointerLeave={() => setHoverRemoveId((cur) => (cur === item.id ? null : cur))}
+              onClick={(e) => {
+                if (!isEditMode) return;
+                e.stopPropagation();
+                setHoverRemoveId(null);
+                onItemRemove(item.id);
+              }}
+            >
+              {isEditMode && <title>Click to remove this item from the legend</title>}
               <circle
                 cx={cx}
                 cy={cy}
                 r={circleR}
-                fill={VISUAL.legendNumberFill}
+                fill={hoverRemoveId === item.id ? '#7f1d1d' : VISUAL.legendNumberFill}
               />
               <text
                 x={cx}
@@ -2578,8 +2615,9 @@ function Legend({
                 fontSize={circleR * 1.05}
                 fontWeight={700}
                 fontFamily="system-ui, -apple-system, sans-serif"
+                pointerEvents="none"
               >
-                {item.number}
+                {hoverRemoveId === item.id ? '\u00d7' : item.number}
               </text>
             </g>
             <foreignObject
