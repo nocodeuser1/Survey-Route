@@ -1549,51 +1549,95 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     const map = mapRef.current;
     if (!mapReady || !map) return;
 
-    baseTileLayersRef.current.forEach(layer => {
+    const prevLayers = baseTileLayersRef.current;
+    const nextLayers: L.TileLayer[] = [];
+
+    if (baseMapLayer === 'satellite') {
+      nextLayers.push(
+        L.tileLayer(
+          'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          {
+            attribution: 'Tiles © Esri — Maxar',
+            maxNativeZoom: 19,
+            maxZoom: 20,
+            zIndex: 1,
+            crossOrigin: 'anonymous',
+          },
+        ),
+        L.tileLayer(
+          'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+          {
+            maxNativeZoom: 19,
+            maxZoom: 20,
+            opacity: 0.9,
+            zIndex: 2,
+            crossOrigin: 'anonymous',
+          },
+        ),
+        L.tileLayer(
+          'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+          {
+            maxNativeZoom: 19,
+            maxZoom: 20,
+            opacity: 0.95,
+            zIndex: 3,
+            crossOrigin: 'anonymous',
+          },
+        ),
+      );
+    } else if (baseMapLayer === 'topo') {
+      nextLayers.push(
+        L.tileLayer(
+          'https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+          {
+            attribution: 'Tiles © Esri — USGS, NOAA',
+            maxNativeZoom: 19,
+            maxZoom: 20,
+            zIndex: 1,
+            crossOrigin: 'anonymous',
+          },
+        ),
+      );
+    } else {
+      const streetLayer = L.tileLayer(
+        'https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+        {
+          attribution: 'Tiles © Esri, OpenStreetMap contributors',
+          maxNativeZoom: 19,
+          maxZoom: 20,
+          zIndex: 1,
+          crossOrigin: 'anonymous',
+          className: 'sr-street-tiles',
+        },
+      );
+      streetLayer.on('tileerror', (event: L.TileErrorEvent) => {
+        const tile = event?.tile as HTMLImageElement | undefined;
+        const coords = event?.coords as { x: number; y: number; z: number } | undefined;
+        if (!tile || !coords || tile.dataset.fallbackTried === '1') return;
+        tile.dataset.fallbackTried = '1';
+        const sub = ['a', 'b', 'c', 'd'][Math.abs(coords.x + coords.y) % 4];
+        tile.src = `https://${sub}.basemaps.cartocdn.com/rastertiles/voyager/${coords.z}/${coords.x}/${coords.y}.png`;
+      });
+      nextLayers.push(streetLayer);
+    }
+
+    // Mount incoming base layers first so Leaflet's zoom-bound layer set is never empty
+    nextLayers.forEach(layer => {
+      layer.addTo(map);
+    });
+
+    // Abort any in-flight tile fetches and remove outgoing base layers cleanly
+    prevLayers.forEach(layer => {
       try {
+        (layer as L.Layer & { _abortLoading?: () => void })._abortLoading?.();
         map.removeLayer(layer);
       } catch {
         // ignore if already removed
       }
     });
-    baseTileLayersRef.current = [];
 
-    const nextLayers: L.Layer[] = [];
-    if (baseMapLayer === 'satellite') {
-      nextLayers.push(
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-          { attribution: 'Tiles © Esri — Maxar', maxZoom: 19 },
-        ),
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 19, opacity: 0.9 },
-        ),
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 19, opacity: 0.95 },
-        ),
-      );
-    } else if (baseMapLayer === 'topo') {
-      nextLayers.push(
-        L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-          attribution: '© OpenTopoMap',
-          maxZoom: 17,
-        }),
-      );
-    } else {
-      nextLayers.push(
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          attribution: '© OpenStreetMap contributors',
-          maxZoom: 19,
-        }),
-      );
-    }
-
-    nextLayers.forEach(layer => {
-      layer.addTo(map);
-    });
     baseTileLayersRef.current = nextLayers;
+    map.invalidateSize({ pan: false, animate: false });
   }, [mapReady, baseMapLayer]);
 
   // 1-Click Sub-Facility Pad Pin Placement on Map Click
@@ -4315,13 +4359,11 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           paddingTop: '0'
         }}
       >
+        {/* IMPORTANT: Keep className on mapContainerRef 100% static so React never
+            overwrites the imperative `.leaflet-container` classes Leaflet adds on mount. */}
         <div
           ref={mapContainerRef}
-          className={`w-full h-full transition-all duration-200 ${
-            baseMapLayer === 'street'
-              ? 'dark:[filter:invert(0.9)_hue-rotate(180deg)_brightness(0.95)_contrast(0.95)]'
-              : ''
-          }`}
+          className="w-full h-full"
           style={{ position: 'relative', zIndex: 0 }}
         />
 

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import test from 'node:test';
 import {
   getCoords,
@@ -249,4 +251,35 @@ test('parent + sub-facility grouping builds count badges, type chips, pad offset
   assert.equal(cvsUnit?.hasExplicitCoords, false);
   assert.notEqual(cvsUnit?.latitude, parent.latitude);
   assert.equal(inferSubFacilityType({ id: 'x', name: 'CVS Header', frequency: 'monthly', method: 'OGI' }), 'Closed Vent System');
+});
+
+test('Base map switcher preserves Leaflet container classes and streams non-blocking tiles', async () => {
+  const root = resolve(import.meta.dirname, '..');
+  const routeMapSource = await readFile(resolve(root, 'src/components/RouteMap.tsx'), 'utf8');
+  const swSource = await readFile(resolve(root, 'public/sw.js'), 'utf8');
+  const cssSource = await readFile(resolve(root, 'src/index.css'), 'utf8');
+
+  // 1. mapContainerRef must keep a static className string so React reconciliation
+  //    never strips `.leaflet-container` when toggling Satellite / Street / Topo.
+  assert.match(
+    routeMapSource,
+    /<div\s+ref=\{mapContainerRef\}\s+className="w-full h-full"/,
+    'mapContainerRef must use a static className so Leaflet container classes survive layer toggles',
+  );
+
+  // 2. All 3 base layers use reliable CORS-enabled ArcGIS HTTP/2 tile services + Carto fallback
+  assert.match(routeMapSource, /services\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery/);
+  assert.match(routeMapSource, /services\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Street_Map/);
+  assert.match(routeMapSource, /services\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Topo_Map/);
+  assert.match(routeMapSource, /basemaps\.cartocdn\.com\/rastertiles\/voyager/);
+  assert.doesNotMatch(routeMapSource, /tile\.opentopomap\.org/);
+
+  // 3. CSS guards tile dimensions and scopes dark-mode filter strictly to street tiles
+  assert.match(cssSource, /\.leaflet-tile-pane img\.leaflet-tile/);
+  assert.match(cssSource, /\.dark \.sr-street-tiles/);
+
+  // 4. Service Worker caches tiles in the background via event.waitUntil without awaiting cacheTile
+  assert.match(swSource, /const TILE_CACHE = 'map-tiles-v2'/);
+  assert.doesNotMatch(swSource, /await cacheTile\(request, response\.clone\(\), cache\)/);
+  assert.match(swSource, /event\.waitUntil\(bgCache\)/);
 });

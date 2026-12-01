@@ -136,6 +136,17 @@ table.sr-measuring td {
   z-index: 10 !important;
 }
 
+/* Keep Leaflet tiles immune to Tailwind Preflight img { max-width: 100% } inside 0x0 tile containers,
+   and apply dark-mode map tinting strictly to street tiles so compliance rings & route lines stay true-color. */
+.leaflet-tile-pane img.leaflet-tile {
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.dark .sr-street-tiles {
+  filter: invert(0.9) hue-rotate(180deg) brightness(0.95) contrast(0.95);
+}
+
 /* Leaflet defaults to 30px controls, which is too small for route work on a
    phone. Keep desktop density while giving touch users a reliable 44px target. */
 @media (pointer: coarse) {

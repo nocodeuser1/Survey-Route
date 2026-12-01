@@ -2,11 +2,12 @@
 
 const BUILD_VERSION = '__SURVEY_ROUTE_BUILD__';
 const SAFE_BUILD_VERSION = BUILD_VERSION.replace(/[^A-Za-z0-9_-]/g, '_');
-const TILE_CACHE = 'map-tiles-v1';
+const TILE_CACHE = 'map-tiles-v2';
 const STATIC_CACHE = 'static-assets-' + SAFE_BUILD_VERSION;
 const APP_SHELL_CACHE = 'app-shell-' + SAFE_BUILD_VERSION;
 const TILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_TILE_CACHE_ENTRIES = 2000;
+let tileWritesSinceTrim = 0;
 
 const APP_SHELL_URLS = ['/favicon.svg', '/manifest.webmanifest', '/icons/icon-192.png'];
 
@@ -17,7 +18,7 @@ const TILE_PATTERNS = [
   /^https?:\/\/tile\.openstreetmap\.org\//,
   /^https?:\/\/[a-c]\.tile\.thunderforest\.com\//,
   /^https?:\/\/mt[0-3]\.google\.com\/vt\//,
-  /^https?:\/\/server\.arcgisonline\.com\/ArcGIS\/rest\/services\//,
+  /^https?:\/\/(?:server|services)\.arcgisonline\.com\/ArcGIS\/rest\/services\//,
   /^https?:\/\/[a-c]\.tile\.opentopomap\.org\//,
 ];
 
@@ -149,7 +150,7 @@ self.addEventListener('fetch', function (event) {
   if (request.method !== 'GET') return;
 
   if (isTileRequest(request.url)) {
-    event.respondWith(handleTileRequest(request));
+    event.respondWith(handleTileRequest(request, event));
     return;
   }
 
@@ -282,7 +283,14 @@ async function handleStaticRequest(request, immutableBuildAsset) {
   return new Response('', { status: 504, statusText: 'Asset unavailable offline' });
 }
 
-async function handleTileRequest(request) {
+function isCacheableTileResponse(response) {
+  if (!response || !response.ok || response.status !== 200) return false;
+  if (response.type !== 'cors' && response.type !== 'basic') return false;
+  var contentType = (response.headers.get('content-type') || '').toLowerCase();
+  return contentType.indexOf('image/') === 0;
+}
+
+async function handleTileRequest(request, event) {
   var cache = await caches.open(TILE_CACHE);
 
   // Try cache first
@@ -296,20 +304,23 @@ async function handleTileRequest(request) {
         return cached;
       }
     } else {
-      // No timestamp, still return it but refresh in background
-      refreshTile(request, cache);
+      // No timestamp, still return it immediately and refresh in background
+      var bgRefresh = refreshTile(request, cache);
+      if (event && event.waitUntil) event.waitUntil(bgRefresh);
       return cached;
     }
   }
 
-  // Cache miss or stale - fetch from network
+  // Cache miss or stale - fetch from network and stream back immediately
+  // without blocking tile rendering on CacheStorage writes or key scans.
   try {
     var response = await fetch(request);
-    if (response.ok) {
-      await cacheTile(request, response.clone(), cache);
+    if (isCacheableTileResponse(response)) {
+      var bgCache = cacheTile(request, response.clone(), cache).catch(function () {});
+      if (event && event.waitUntil) event.waitUntil(bgCache);
     }
     return response;
-  } catch (err) {
+  } catch (_err) {
     // Network failed - return stale cache if available
     if (cached) return cached;
     return new Response('', { status: 408, statusText: 'Tile unavailable offline' });
@@ -328,13 +339,16 @@ async function cacheTile(request, response, cache) {
   });
 
   await cache.put(request, timedResponse);
-  await trimTileCache(cache);
+  tileWritesSinceTrim += 1;
+  if (tileWritesSinceTrim === 1 || tileWritesSinceTrim % 50 === 0) {
+    await trimTileCache(cache);
+  }
 }
 
 async function refreshTile(request, cache) {
   try {
     var response = await fetch(request);
-    if (response.ok) {
+    if (isCacheableTileResponse(response)) {
       await cacheTile(request, response, cache);
     }
   } catch (_e) {
