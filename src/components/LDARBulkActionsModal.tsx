@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Loader2,
   ShieldCheck,
+  ChevronDown,
+  AlertTriangle,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import {
@@ -82,6 +84,7 @@ export default function LDARBulkActionsModal({
   const [regionBasin, setRegionBasin] = useState<string>('');
   const [updateRegulations, setUpdateRegulations] = useState(true);
   const [regulations, setRegulations] = useState<string[]>(['EPA NSPS OOOOb']);
+  const [showAllRegulations, setShowAllRegulations] = useState(false);
   const [bulkLastSurveyDate, setBulkLastSurveyDate] = useState<string>('');
 
   useEffect(() => {
@@ -262,38 +265,50 @@ export default function LDARBulkActionsModal({
     }
   };
 
+  const cardClass = darkMode
+    ? 'rounded-xl border border-white/[0.08] bg-[#111827] p-5 shadow-sm'
+    : 'rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm';
+
+  const inputClass = darkMode
+    ? 'w-full px-3 py-2 rounded-lg border border-white/[0.11] bg-[#182234] focus:bg-[#1E293B] text-slate-100 placeholder:text-slate-500 text-sm focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition-colors'
+    : 'w-full px-3 py-2 rounded-lg border border-slate-300/90 bg-slate-50/70 focus:bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition-colors';
+
+  const labelClass = 'block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5';
+
   return (
     <ModalPortal>
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Bulk LDAR Actions"
-        className="fixed inset-0 z-[1000005] flex items-center justify-center p-4 bg-black/65 backdrop-blur-sm"
+        className="fixed inset-0 z-[1000005] flex items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-md"
         onClick={() => {
           if (!saving) onClose();
         }}
       >
         <div
-          className={`relative w-full max-w-2xl max-h-[90dvh] rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
-            darkMode ? 'bg-gray-900 border-gray-700 text-white' : 'bg-white border-gray-200 text-gray-900'
+          className={`relative w-full max-w-3xl h-[100dvh] sm:h-auto sm:max-h-[90dvh] sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
+            darkMode
+              ? 'bg-[#0B0F17] border-white/[0.09] text-slate-100'
+              : 'bg-slate-50 border-slate-200/90 text-slate-900'
           }`}
           onClick={e => e.stopPropagation()}
         >
-          {/* Header */}
+          {/* Slim Top Header */}
           <div
-            className={`px-5 py-4 border-b flex items-center justify-between gap-3 ${
-              darkMode ? 'bg-gray-800 border-gray-700' : 'bg-teal-50/60 border-gray-200'
+            className={`px-5 py-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-3.5 border-b flex items-center justify-between gap-3 shrink-0 ${
+              darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
             }`}
           >
             <div>
-              <div className="flex items-center gap-2">
-                <Wind className="w-5 h-5 text-teal-600 dark:text-teal-400" />
-                <h2 className="text-lg font-bold">Bulk LDAR Actions</h2>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-300">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Wind className="w-4 h-4 text-teal-500 shrink-0" />
+                <h2 className="text-base font-bold tracking-tight">Bulk LDAR Actions</h2>
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300">
                   {selectedFacilities.length} facilit{selectedFacilities.length === 1 ? 'y' : 'ies'}
                 </span>
               </div>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Log clean surveys or apply monitoring schedules across all selected sites at once
               </p>
             </div>
@@ -301,25 +316,25 @@ export default function LDARBulkActionsModal({
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="p-2 rounded-lg text-gray-500 hover:bg-gray-200/70 dark:text-gray-400 dark:hover:bg-gray-700"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.06] transition-colors"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Mode Tabs */}
+          {/* Underline Mode Tabs */}
           <div
-            className={`px-5 border-b flex gap-2 ${
-              darkMode ? 'bg-gray-800/40 border-gray-700' : 'bg-white border-gray-200'
+            className={`px-5 border-b flex gap-2 shrink-0 ${
+              darkMode ? 'bg-[#0F1623] border-white/[0.07]' : 'bg-white border-slate-200/90'
             }`}
           >
             <button
               type="button"
               onClick={() => setActiveTab('survey')}
-              className={`flex items-center gap-1.5 px-3.5 py-3 text-xs font-semibold border-b-2 transition-colors ${
+              className={`flex items-center gap-2 px-3.5 py-3 text-xs font-semibold border-b-2 transition-colors ${
                 activeTab === 'survey'
-                  ? 'border-teal-600 text-teal-600 dark:border-teal-400 dark:text-teal-400'
-                  : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400'
+                  ? 'border-teal-500 text-teal-600 dark:text-teal-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
               <CheckCircle2 className="w-4 h-4" />
@@ -328,85 +343,97 @@ export default function LDARBulkActionsModal({
             <button
               type="button"
               onClick={() => setActiveTab('schedule')}
-              className={`flex items-center gap-1.5 px-3.5 py-3 text-xs font-semibold border-b-2 transition-colors ${
+              className={`flex items-center gap-2 px-3.5 py-3 text-xs font-semibold border-b-2 transition-colors ${
                 activeTab === 'schedule'
-                  ? 'border-teal-600 text-teal-600 dark:border-teal-400 dark:text-teal-400'
-                  : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400'
+                  ? 'border-teal-500 text-teal-600 dark:text-teal-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
               }`}
             >
               <Calendar className="w-4 h-4" />
-              Configure Schedule & Regulations
+              Configure Schedule &amp; Regulations
             </button>
           </div>
 
           {/* Body */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
             {error && (
-              <div className="rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-                {error}
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
               </div>
             )}
 
             {activeTab === 'survey' ? (
               <div className="space-y-4">
-                <div className="rounded-xl bg-teal-50/70 dark:bg-teal-900/20 border border-teal-200 dark:border-teal-800 p-3 text-xs text-teal-900 dark:text-teal-200">
+                <div
+                  className={`rounded-xl border p-3.5 text-xs ${
+                    darkMode
+                      ? 'bg-teal-500/[0.07] border-teal-500/25 text-slate-200'
+                      : 'bg-teal-50/70 border-teal-200 text-slate-800'
+                  }`}
+                >
                   Records a completed, zero-leak Routine survey for each of the{' '}
-                  <strong>{selectedFacilities.length}</strong> selected sites and automatically rolls each facility&apos;s next due date forward. (For sites where leaks were found, log individually so you can tag the component.)
+                  <strong>{selectedFacilities.length}</strong> selected sites and automatically rolls each facility&apos;s next due date forward.
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Survey Date *
-                    </label>
-                    <input
-                      type="date"
-                      value={surveyDate}
-                      onChange={e => setSurveyDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                    />
+                <section className={`${cardClass} space-y-4`}>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className={labelClass}>Survey Date *</label>
+                      <input
+                        type="date"
+                        value={surveyDate}
+                        onChange={e => setSurveyDate(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass}>Monitoring Method *</label>
+                      <select
+                        value={surveyMethod}
+                        onChange={e => setSurveyMethod(e.target.value as LDARSurveyMethod)}
+                        className={inputClass}
+                      >
+                        {LDAR_SURVEY_METHODS.map(m => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelClass}>Lead Inspector *</label>
+                      <input
+                        type="text"
+                        value={inspectorName}
+                        onChange={e => setInspectorName(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
                   </div>
+
                   <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Monitoring Method *
-                    </label>
-                    <select
-                      value={surveyMethod}
-                      onChange={e => setSurveyMethod(e.target.value as LDARSurveyMethod)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                    >
-                      {LDAR_SURVEY_METHODS.map(m => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Lead Inspector *
-                    </label>
+                    <label className={labelClass}>Batch Survey Notes (Optional)</label>
                     <input
                       type="text"
-                      value={inspectorName}
-                      onChange={e => setInspectorName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
+                      value={surveyNotes}
+                      onChange={e => setSurveyNotes(e.target.value)}
+                      placeholder="e.g. Routine quarterly OGI route — zero fugitive plumes observed"
+                      className={inputClass}
                     />
                   </div>
-                </div>
+                </section>
 
                 {surveyMethod !== 'AVO' && (
-                  <div className="p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/40 space-y-3">
-                    <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-400">
-                      <ShieldCheck className="w-4 h-4" />
-                      Monitoring Instrument & Daily QA
+                  <section className={`${cardClass} space-y-4`}>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100 pb-2 border-b border-slate-100 dark:border-white/[0.06]">
+                      <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                      Monitoring Instrument &amp; Daily QA
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       {equipmentCatalog.length > 0 && (
                         <div>
-                          <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                            Registered Camera
-                          </label>
+                          <label className={labelClass}>Registered Camera</label>
                           <select
                             value={equipmentId}
                             onChange={e => {
@@ -418,7 +445,7 @@ export default function LDARBulkActionsModal({
                                 setCameraSerial(found.serial_number || '');
                               }
                             }}
-                            className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
+                            className={inputClass}
                           >
                             <option value="">Manual Entry</option>
                             {equipmentCatalog.map(eq => (
@@ -430,190 +457,193 @@ export default function LDARBulkActionsModal({
                         </div>
                       )}
                       <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Instrument Model
-                        </label>
+                        <label className={labelClass}>Instrument Model</label>
                         <input
                           type="text"
                           value={cameraModel}
                           onChange={e => setCameraModel(e.target.value)}
                           placeholder="FLIR GF320"
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
+                          className={inputClass}
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Serial Number
-                        </label>
+                        <label className={labelClass}>Serial Number</label>
                         <input
                           type="text"
                           value={cameraSerial}
                           onChange={e => setCameraSerial(e.target.value)}
                           placeholder="Optional"
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
+                          className={inputClass}
                         />
                       </div>
                     </div>
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <label className="inline-flex items-center gap-2.5 text-xs font-medium cursor-pointer text-slate-700 dark:text-slate-200">
                       <input
                         type="checkbox"
                         checked={dailyQaCompleted}
                         onChange={e => setDailyQaCompleted(e.target.checked)}
-                        className="rounded border-gray-300 text-teal-600 focus:ring-teal-500"
+                        className="rounded border-slate-300 dark:border-white/20 text-teal-600 focus:ring-teal-500"
                       />
                       Daily camera calibration / Appendix K verification passed
                     </label>
-                  </div>
+                  </section>
                 )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                    Batch Survey Notes (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={surveyNotes}
-                    onChange={e => setSurveyNotes(e.target.value)}
-                    placeholder="e.g. Routine quarterly OGI route — zero fugitive plumes observed"
-                    className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                  />
-                </div>
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Monitoring Frequency
-                    </label>
-                    <select
-                      value={frequency}
-                      onChange={e => setFrequency(e.target.value as LDARSurveyFrequency)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                    >
-                      {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
-                        <option key={k} value={k}>
-                          {lbl}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Primary Survey Method
-                    </label>
-                    <select
-                      value={primaryMethod}
-                      onChange={e => setPrimaryMethod(e.target.value as LDARSurveyMethod)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                    >
-                      {LDAR_SURVEY_METHODS.map(m => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Facility Classification
-                    </label>
-                    <select
-                      value={facilityType}
-                      onChange={e => setFacilityType(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                    >
-                      <option value="__keep__">(Keep Existing Type)</option>
-                      {LDAR_FACILITY_TYPES.map(ft => (
-                        <option key={ft} value={ft}>
-                          {ft}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Region / Basin (Leave blank to keep existing)
-                    </label>
-                    <input
-                      type="text"
-                      value={regionBasin}
-                      onChange={e => setRegionBasin(e.target.value)}
-                      placeholder="e.g. Anadarko / SCOOP"
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                      Set Baseline Last Survey Date (Optional)
-                    </label>
-                    <input
-                      type="date"
-                      value={bulkLastSurveyDate}
-                      onChange={e => setBulkLastSurveyDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={updateRegulations}
-                      onChange={e => setUpdateRegulations(e.target.checked)}
-                      className="rounded border-gray-300 text-teal-600 focus:ring-teal-500"
-                    />
-                    Apply Applicable Federal & State LDAR Programs to Selected Sites
-                  </label>
-                  {updateRegulations && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {LDAR_REGULATIONS_CATALOG.map(reg => {
-                        const selected = regulations.includes(reg.code);
-                        return (
-                          <button
-                            key={reg.code}
-                            type="button"
-                            onClick={() =>
-                              setRegulations(prev =>
-                                prev.includes(reg.code)
-                                  ? prev.filter(r => r !== reg.code)
-                                  : [...prev, reg.code],
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                              selected
-                                ? 'bg-teal-600 text-white border-teal-600'
-                                : darkMode
-                                  ? 'bg-gray-800 text-gray-300 border-gray-700'
-                                  : 'bg-white text-gray-700 border-gray-300'
-                            }`}
-                          >
-                            {reg.code}
-                          </button>
-                        );
-                      })}
+                <section className={`${cardClass} space-y-4`}>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className={labelClass}>Monitoring Frequency</label>
+                      <select
+                        value={frequency}
+                        onChange={e => setFrequency(e.target.value as LDARSurveyFrequency)}
+                        className={inputClass}
+                      >
+                        {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
+                          <option key={k} value={k}>
+                            {lbl}
+                          </option>
+                        ))}
+                      </select>
                     </div>
+                    <div>
+                      <label className={labelClass}>Primary Survey Method</label>
+                      <select
+                        value={primaryMethod}
+                        onChange={e => setPrimaryMethod(e.target.value as LDARSurveyMethod)}
+                        className={inputClass}
+                      >
+                        {LDAR_SURVEY_METHODS.map(m => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={labelClass}>Facility Classification</label>
+                      <select
+                        value={facilityType}
+                        onChange={e => setFacilityType(e.target.value)}
+                        className={inputClass}
+                      >
+                        <option value="__keep__">(Keep Existing Type)</option>
+                        {LDAR_FACILITY_TYPES.map(ft => (
+                          <option key={ft} value={ft}>
+                            {ft}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className={labelClass}>Region / Basin (Leave blank to keep existing)</label>
+                      <input
+                        type="text"
+                        value={regionBasin}
+                        onChange={e => setRegionBasin(e.target.value)}
+                        placeholder="e.g. Anadarko / SCOOP"
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelClass}>Set Baseline Last Survey Date (Optional)</label>
+                      <input
+                        type="date"
+                        value={bulkLastSurveyDate}
+                        onChange={e => setBulkLastSurveyDate(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                <section className={`${cardClass} space-y-3`}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="inline-flex items-center gap-2.5 text-xs font-semibold cursor-pointer text-slate-800 dark:text-slate-100">
+                      <input
+                        type="checkbox"
+                        checked={updateRegulations}
+                        onChange={e => setUpdateRegulations(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-white/20 text-teal-600 focus:ring-teal-500"
+                      />
+                      Apply Applicable Federal &amp; State LDAR Programs ({regulations.length})
+                    </label>
+                    {updateRegulations && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllRegulations(prev => !prev)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                      >
+                        <span>{showAllRegulations ? 'Done' : 'Edit programs'}</span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${showAllRegulations ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  {updateRegulations && (
+                    !showAllRegulations ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {regulations.map(code => (
+                          <span
+                            key={code}
+                            className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/25"
+                          >
+                            {code}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {LDAR_REGULATIONS_CATALOG.map(reg => {
+                          const selected = regulations.includes(reg.code);
+                          return (
+                            <button
+                              key={reg.code}
+                              type="button"
+                              onClick={() =>
+                                setRegulations(prev =>
+                                  prev.includes(reg.code)
+                                    ? prev.filter(r => r !== reg.code)
+                                    : [...prev, reg.code],
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                                selected
+                                  ? 'bg-teal-600 text-white border-teal-600'
+                                  : darkMode
+                                    ? 'bg-[#182234] text-slate-300 border-white/[0.1] hover:border-white/[0.22]'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {reg.code}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )
                   )}
-                </div>
+                </section>
               </div>
             )}
           </div>
 
           {/* Footer */}
           <div
-            className={`px-5 py-3.5 border-t flex items-center justify-between gap-2 ${
-              darkMode ? 'bg-gray-800/80 border-gray-700' : 'bg-gray-50 border-gray-200'
+            className={`px-5 py-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-3.5 border-t flex items-center justify-between gap-2 shrink-0 ${
+              darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
             }`}
           >
             <button
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-xs font-semibold hover:bg-gray-100 dark:hover:bg-gray-700"
+              className="px-4 py-2 rounded-lg border border-slate-300 dark:border-white/[0.12] text-xs font-semibold hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors"
             >
               Cancel
             </button>
@@ -623,7 +653,7 @@ export default function LDARBulkActionsModal({
               onClick={() =>
                 activeTab === 'survey' ? void handleBulkCleanSurveys() : void handleBulkScheduleApply()
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
             >
               {saving ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

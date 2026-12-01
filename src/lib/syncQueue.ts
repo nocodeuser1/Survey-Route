@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { flushLdarMediaQueue } from './ldarOfflineMedia';
 import {
   getSyncQueue,
   removeSyncQueueEntry,
@@ -205,14 +206,20 @@ function getSupabaseTable(table: SyncQueueEntry['table']): string {
 export function initAutoSync(): () => void {
   const handleOnline = () => {
     processQueue();
+    void flushLdarMediaQueue();
   };
 
   window.addEventListener('online', handleOnline);
+
+  if (navigator.onLine) {
+    void flushLdarMediaQueue();
+  }
 
   // Also try to sync periodically when online (every 30 seconds)
   const interval = setInterval(() => {
     if (navigator.onLine) {
       processQueue();
+      void flushLdarMediaQueue();
     }
   }, 30_000);
 

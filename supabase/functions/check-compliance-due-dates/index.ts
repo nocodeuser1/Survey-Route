@@ -7,6 +7,364 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
 };
 
+type LdarAlertType =
+  | "ldar_leak_overdue"
+  | "ldar_leak_due"
+  | "ldar_survey_due"
+  | "ldar_cert_expiring";
+
+interface LdarAlertItem {
+  dedupeKey: string;
+  ldarAlertType: LdarAlertType;
+  isOverdue: boolean;
+  facilityId: string | null;
+  facilityName: string;
+  teamAssignment: string | null;
+  subject: string;
+  message: string;
+  badgeLabel: string;
+  dueDate: string;
+  daysUntilDue: number;
+  detailRows: Array<{ label: string; value: string; accent?: "danger" | "teal" }>;
+  metadata: Record<string, unknown>;
+}
+
+function diffDaysFromTodayUtc(isoDate: string): number | null {
+  if (!isoDate) return null;
+  const datePart = isoDate.slice(0, 10);
+  const match = datePart.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const targetMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const now = new Date();
+  const todayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((targetMs - todayMs) / 86_400_000);
+}
+
+function formatDueRelative(days: number): string {
+  if (days < 0) {
+    const abs = Math.abs(days);
+    return abs === 1 ? "1 day overdue" : `${abs} days overdue`;
+  }
+  if (days === 0) return "Due today";
+  if (days === 1) return "1 day remaining";
+  return `${days} days remaining`;
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderLdarEmailHtml(alert: LdarAlertItem): string {
+  const badgeBg = alert.isOverdue ? "#fee2e2" : "#ccfbf1";
+  const badgeColor = alert.isOverdue ? "#991b1b" : "#0f766e";
+  const ctaColor = alert.isOverdue ? "#dc2626" : "#0d9488";
+  const rowsHtml = alert.detailRows
+    .map(
+      (r, idx) => `
+      <tr>
+        <td style="${idx < alert.detailRows.length - 1 ? "padding-bottom: 8px; " : ""}color: #6b7280; font-size: 14px;">${escapeHtml(r.label)}</td>
+        <td style="${idx < alert.detailRows.length - 1 ? "padding-bottom: 8px; " : ""}color: ${
+          r.accent === "danger" ? "#dc2626" : r.accent === "teal" ? "#0f766e" : "#111827"
+        }; font-size: 14px; font-weight: ${r.accent ? "600" : "500"}; text-align: right;">${escapeHtml(r.value)}</td>
+      </tr>`
+    )
+    .join("");
+
+  return `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(alert.subject)}</title>
+</head>
+<body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f3f4f6;">
+  <table role="presentation" style="width: 100%; border-collapse: collapse;">
+    <tr>
+      <td align="center" style="padding: 40px 0;">
+        <table role="presentation" style="width: 600px; max-width: 100%; border-collapse: collapse; background-color: #ffffff; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06); overflow: hidden;">
+          <tr>
+            <td style="padding: 32px 40px; background-color: #0f172a; text-align: center;">
+              <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 600;">Survey-Route · LDAR</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 40px;">
+              <div style="margin-bottom: 24px;">
+                <span style="background-color: ${badgeBg}; color: ${badgeColor}; padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">
+                  ${escapeHtml(alert.badgeLabel)}
+                </span>
+              </div>
+              <h2 style="margin: 0 0 16px; color: #111827; font-size: 20px; font-weight: 600; line-height: 1.4;">
+                ${escapeHtml(alert.subject)}
+              </h2>
+              <p style="margin: 0 0 24px; color: #4b5563; font-size: 16px; line-height: 1.6;">
+                ${escapeHtml(alert.message)}
+              </p>
+              <div style="background-color: #f9fafb; border-radius: 8px; padding: 24px; margin-bottom: 32px; border: 1px solid #e5e7eb;">
+                <table style="width: 100%;">${rowsHtml}</table>
+              </div>
+              <a href="https://survey-route.com" style="display: block; width: 100%; background-color: ${ctaColor}; color: #ffffff; text-align: center; padding: 16px 0; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
+                Open LDAR Workspace
+              </a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding: 32px 40px; background-color: #f9fafb; border-top: 1px solid #e5e7eb; text-align: center;">
+              <p style="margin: 0 0 8px; color: #6b7280; font-size: 12px;">
+                You are receiving this LDAR compliance alert based on your Survey-Route notification preferences.
+              </p>
+              <p style="margin: 0; color: #9ca3af; font-size: 12px;">
+                © ${new Date().getFullYear()} Survey-Route. All rights reserved.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+  `;
+}
+
+async function buildLdarAlertsForAccount(
+  supabase: ReturnType<typeof createClient>,
+  accountId: string
+): Promise<LdarAlertItem[]> {
+  const alerts: LdarAlertItem[] = [];
+
+  // 1. Facilities (for LDAR survey due dates + team/name lookup)
+  const { data: facilities, error: facErr } = await supabase
+    .from("facilities")
+    .select("id, name, status, team_assignment, ldar_next_survey_due, ldar_survey_frequency")
+    .eq("account_id", accountId);
+
+  if (facErr) {
+    console.warn(`[LDAR] Skipping LDAR facility check for ${accountId}:`, facErr.message);
+    return alerts;
+  }
+
+  const facilityMap = new Map<
+    string,
+    { id: string; name: string; team_assignment: string | null }
+  >();
+
+  for (const fac of facilities || []) {
+    facilityMap.set(fac.id, {
+      id: fac.id,
+      name: fac.name || "Facility",
+      team_assignment: fac.team_assignment ?? null,
+    });
+
+    if (fac.status === "sold" || fac.ldar_survey_frequency === "exempt" || !fac.ldar_next_survey_due) {
+      continue;
+    }
+    const days = diffDaysFromTodayUtc(fac.ldar_next_survey_due);
+    if (days === null) continue;
+
+    const shouldNotify =
+      [14, 7, 1, 0].includes(days) ||
+      (days < 0 && (Math.abs(days) === 1 || Math.abs(days) % 7 === 0));
+
+    if (!shouldNotify) continue;
+
+    const isOverdue = days < 0;
+    const dueStr = new Date(`${fac.ldar_next_survey_due.slice(0, 10)}T12:00:00Z`).toLocaleDateString();
+    const rel = formatDueRelative(days);
+    alerts.push({
+      dedupeKey: `ldar_survey:${fac.id}:${fac.ldar_next_survey_due.slice(0, 10)}:${days}`,
+      ldarAlertType: "ldar_survey_due",
+      isOverdue,
+      facilityId: fac.id,
+      facilityName: fac.name || "Facility",
+      teamAssignment: fac.team_assignment ?? null,
+      badgeLabel: isOverdue ? "LDAR Survey Overdue" : "LDAR Survey Due",
+      subject: isOverdue
+        ? `LDAR Survey Overdue (${Math.abs(days)}d) - ${fac.name}`
+        : `LDAR Survey Reminder (${rel}) - ${fac.name}`,
+      message: isOverdue
+        ? `The scheduled LDAR survey for ${fac.name} is ${rel} (was due ${dueStr}).`
+        : `The scheduled LDAR survey for ${fac.name} is due on ${dueStr} (${rel}).`,
+      dueDate: fac.ldar_next_survey_due.slice(0, 10),
+      daysUntilDue: days,
+      detailRows: [
+        { label: "Facility", value: fac.name || "Facility" },
+        { label: "Frequency", value: fac.ldar_survey_frequency || "quarterly" },
+        { label: "Survey Due Date", value: dueStr },
+        { label: "Status", value: rel, accent: isOverdue ? "danger" : "teal" },
+      ],
+      metadata: {
+        category: "ldar",
+        ldar_alert_type: "ldar_survey_due",
+        facility_name: fac.name,
+        due_date: fac.ldar_next_survey_due.slice(0, 10),
+        days_until_due: days,
+      },
+    });
+  }
+
+  // 2. Open LDAR Leaks (FAAR, 30d Repair, 15d Confirmation, DOR Shutdown)
+  const { data: openLeaks, error: leaksErr } = await supabase
+    .from("ldar_leaks")
+    .select(
+      "id, facility_id, leak_tag_id, component_type, equipment_unit, status, first_attempt_date, faar_due_date, final_repair_due_date, confirmation_due_date, dor_extended_due_date"
+    )
+    .eq("account_id", accountId)
+    .neq("status", "repaired");
+
+  if (leaksErr) {
+    console.warn(`[LDAR] Skipping LDAR leaks check for ${accountId}:`, leaksErr.message);
+  } else {
+    for (const leak of openLeaks || []) {
+      let stage = "";
+      let dueDate: string | null = null;
+      let reminderDays: number[] = [];
+      let dailyOverdue = false;
+
+      if (leak.status === "dor_approved" && leak.dor_extended_due_date) {
+        stage = "DOR Shutdown Repair";
+        dueDate = leak.dor_extended_due_date;
+        reminderDays = [14, 7, 1, 0];
+      } else if (leak.status === "pending_confirmation" && leak.confirmation_due_date) {
+        stage = "Re-Monitor Confirmation (15d)";
+        dueDate = leak.confirmation_due_date;
+        reminderDays = [3, 1, 0];
+      } else if (!leak.first_attempt_date && leak.faar_due_date) {
+        stage = "First Attempt at Repair (FAAR)";
+        dueDate = leak.faar_due_date;
+        reminderDays = [3, 1, 0];
+        dailyOverdue = true;
+      } else if (leak.final_repair_due_date) {
+        stage = "Final Repair Deadline";
+        dueDate = leak.final_repair_due_date;
+        reminderDays = [5, 3, 1, 0];
+      }
+
+      if (!dueDate) continue;
+      const days = diffDaysFromTodayUtc(dueDate);
+      if (days === null) continue;
+
+      const isOverdue = days < 0;
+      const shouldNotify =
+        reminderDays.includes(days) ||
+        (isOverdue &&
+          (dailyOverdue || Math.abs(days) <= 3 || Math.abs(days) % 7 === 0));
+
+      if (!shouldNotify) continue;
+
+      const facInfo = facilityMap.get(leak.facility_id);
+      const facName = facInfo?.name || "Facility";
+      const dueStr = new Date(`${dueDate.slice(0, 10)}T12:00:00Z`).toLocaleDateString();
+      const rel = formatDueRelative(days);
+      const alertType: LdarAlertType = isOverdue ? "ldar_leak_overdue" : "ldar_leak_due";
+
+      alerts.push({
+        dedupeKey: `ldar_leak:${leak.id}:${stage}:${dueDate.slice(0, 10)}:${days}`,
+        ldarAlertType: alertType,
+        isOverdue,
+        facilityId: leak.facility_id,
+        facilityName: facName,
+        teamAssignment: facInfo?.team_assignment ?? null,
+        badgeLabel: isOverdue ? "LDAR Leak Overdue" : "LDAR Leak Deadline",
+        subject: isOverdue
+          ? `OVERDUE ${stage}: Leak ${leak.leak_tag_id} at ${facName}`
+          : `${stage} (${rel}): Leak ${leak.leak_tag_id} at ${facName}`,
+        message: `Leak ${leak.leak_tag_id} (${leak.component_type}${leak.equipment_unit ? ` · ${leak.equipment_unit}` : ""}) at ${facName} has a ${stage} date of ${dueStr} (${rel}).`,
+        dueDate: dueDate.slice(0, 10),
+        daysUntilDue: days,
+        detailRows: [
+          { label: "Facility", value: facName },
+          { label: "Leak Tag", value: `${leak.leak_tag_id} (${leak.component_type})` },
+          { label: "Milestone", value: stage },
+          { label: "Due Date", value: dueStr },
+          { label: "Status", value: rel, accent: isOverdue ? "danger" : "teal" },
+        ],
+        metadata: {
+          category: "ldar",
+          ldar_alert_type: alertType,
+          facility_name: facName,
+          leak_id: leak.id,
+          leak_tag_id: leak.leak_tag_id,
+          stage,
+          due_date: dueDate.slice(0, 10),
+          days_until_due: days,
+        },
+      });
+    }
+  }
+
+  // 3. OGI Cameras, Calibration Gas & Inspector Certifications
+  const { data: certs, error: certsErr } = await supabase
+    .from("ldar_equipment_certifications")
+    .select("id, item_category, name, model, serial_number, assigned_to, expiration_date, status")
+    .eq("account_id", accountId)
+    .neq("status", "maintenance")
+    .not("expiration_date", "is", null);
+
+  if (certsErr) {
+    console.warn(`[LDAR] Skipping equipment cert check for ${accountId}:`, certsErr.message);
+  } else {
+    for (const cert of certs || []) {
+      if (!cert.expiration_date) continue;
+      const days = diffDaysFromTodayUtc(cert.expiration_date);
+      if (days === null) continue;
+
+      const isOverdue = days < 0;
+      const shouldNotify =
+        [30, 14, 7, 1, 0].includes(days) ||
+        (isOverdue && (Math.abs(days) === 1 || Math.abs(days) % 7 === 0));
+
+      if (!shouldNotify) continue;
+
+      const dueStr = new Date(`${cert.expiration_date.slice(0, 10)}T12:00:00Z`).toLocaleDateString();
+      const rel = formatDueRelative(days);
+      const label = [cert.name, cert.model, cert.serial_number ? `#${cert.serial_number}` : ""]
+        .filter(Boolean)
+        .join(" ");
+
+      alerts.push({
+        dedupeKey: `ldar_cert:${cert.id}:${cert.expiration_date.slice(0, 10)}:${days}`,
+        ldarAlertType: "ldar_cert_expiring",
+        isOverdue,
+        facilityId: null,
+        facilityName: label,
+        teamAssignment: null,
+        badgeLabel: isOverdue ? "LDAR Certification Expired" : "LDAR Certification Expiring",
+        subject: isOverdue
+          ? `Expired LDAR Equipment/Cert: ${label}`
+          : `LDAR Equipment/Cert Expiring (${rel}): ${label}`,
+        message: `${label}${cert.assigned_to ? ` (assigned to ${cert.assigned_to})` : ""} ${
+          isOverdue ? `expired on ${dueStr}` : `expires on ${dueStr}`
+        } (${rel}).`,
+        dueDate: cert.expiration_date.slice(0, 10),
+        daysUntilDue: days,
+        detailRows: [
+          { label: "Item", value: label },
+          { label: "Category", value: cert.item_category || "certification" },
+          ...(cert.assigned_to ? [{ label: "Assigned To", value: cert.assigned_to }] : []),
+          { label: "Expiration Date", value: dueStr },
+          { label: "Status", value: rel, accent: isOverdue ? "danger" : "teal" },
+        ],
+        metadata: {
+          category: "ldar",
+          ldar_alert_type: "ldar_cert_expiring",
+          equipment_id: cert.id,
+          equipment_name: label,
+          due_date: cert.expiration_date.slice(0, 10),
+          days_until_due: days,
+        },
+      });
+    }
+  }
+
+  return alerts;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, {
@@ -24,7 +382,7 @@ Deno.serve(async (req: Request) => {
     }
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
-    console.log("Starting compliance due dates check...");
+    console.log("Starting compliance due dates check (SPCC + LDAR)...");
 
     const { data: accounts, error: accountsError } = await supabase
       .from("accounts")
@@ -44,9 +402,24 @@ Deno.serve(async (req: Request) => {
     }
 
     let totalNotificationsSent = 0;
+    let totalLdarNotificationsSent = 0;
 
     for (const account of accounts) {
       console.log(`Processing account: ${account.account_name} (${account.id})`);
+
+      const { data: preferences, error: prefsError } = await supabase
+        .from("notification_preferences")
+        .select("*")
+        .eq("account_id", account.id);
+
+      if (prefsError) {
+        console.error(`Error getting preferences for ${account.id}:`, prefsError);
+        continue;
+      }
+
+      if (!preferences || preferences.length === 0) {
+        continue;
+      }
 
       // Fetch Company Notification Settings
       const { data: companySettings } = await supabase
@@ -60,158 +433,121 @@ Deno.serve(async (req: Request) => {
       const spccRenewalReminders = companySettings?.spcc_plan_renewal_reminders || [90, 60, 30, 15, 1];
       const inspectionReminders = companySettings?.spcc_annual_inspection_reminders || [30, 14, 7, 1];
 
-      // Determine max lookahead days
       const maxLookahead = Math.max(
         ...spccCreationReminders,
         ...spccRenewalReminders,
         ...inspectionReminders
       );
 
+      // --- Part 1: SPCC Plans & Annual Inspections (existing behavior preserved) ---
       const { data: upcomingDue, error: upcomingError } = await supabase.rpc(
         "get_upcoming_due_facilities",
         {
           p_account_id: account.id,
-          p_days_ahead: maxLookahead + 1, // Add buffer
+          p_days_ahead: maxLookahead + 1,
           p_notification_type: null,
         }
       );
 
       if (upcomingError) {
         console.error(`Error getting upcoming facilities for ${account.id}:`, upcomingError);
-        continue;
-      }
+      } else if (upcomingDue && upcomingDue.length > 0) {
+        console.log(`Found ${upcomingDue.length} facilities with upcoming SPCC/inspection due dates`);
 
-      if (!upcomingDue || upcomingDue.length === 0) {
-        console.log(`No upcoming due facilities for account ${account.id}`);
-        continue;
-      }
-
-      console.log(`Found ${upcomingDue.length} facilities with upcoming due dates`);
-
-      const { data: preferences, error: prefsError } = await supabase
-        .from("notification_preferences")
-        .select("*")
-        .eq("account_id", account.id);
-
-      if (prefsError) {
-        console.error(`Error getting preferences for ${account.id}:`, prefsError);
-        continue;
-      }
-
-      for (const facility of upcomingDue) {
-        // Determine which reminder schedule to use
-        let reminderDays: number[] = [];
-        if (facility.notification_type === "spcc") {
-          if (facility.status === "initial_due") reminderDays = spccCreationReminders;
-          else if (facility.status === "renewal_due") reminderDays = spccRenewalReminders;
-          else if (facility.status === "overdue") reminderDays = [1, 7, 14, 30]; // Default overdue reminders
-        } else {
-          reminderDays = inspectionReminders;
-        }
-
-        // Check if today matches any reminder day
-        const shouldSendReminder = reminderDays.includes(facility.days_until_due);
-
-        // Also send if overdue (every 7 days or just once? Let's stick to the check above for now, or add explicit overdue handling)
-        // For now, we rely on the exact match of days_until_due. 
-        // Note: days_until_due is positive for future, negative for past.
-        // If overdue, days_until_due is negative. The arrays above are positive.
-        // So we need to handle overdue separately or assume the user wants reminders *before* the due date.
-        // The requirement says "reminders 1 Day, 15 Days...". These are "before".
-        // So we only send if days_until_due > 0 and matches.
-
-        if (!shouldSendReminder) continue;
-
-        for (const pref of preferences || []) {
-          const shouldNotify =
-            (facility.notification_type === "spcc" && pref.receive_spcc_reminders) ||
-            (facility.notification_type === "inspection" && pref.receive_inspection_reminders);
-
-          if (!shouldNotify) continue;
-
-          if (pref.notify_for_team_only) {
-            const { data: userTeam } = await supabase
-              .from("account_users")
-              .select("team_assignment")
-              .eq("user_id", pref.user_id)
-              .eq("account_id", account.id)
-              .maybeSingle();
-
-            const { data: facilityData } = await supabase
-              .from("facilities")
-              .select("team_assignment")
-              .eq("id", facility.facility_id)
-              .maybeSingle();
-
-            if (userTeam?.team_assignment !== facilityData?.team_assignment) {
-              continue;
-            }
-          }
-
-          let subject = "";
-          let message = "";
-          let emailHtml = "";
-
-          const daysText = facility.days_until_due === 1 ? "1 day" : `${facility.days_until_due} days`;
-          const dueDateStr = new Date(facility.due_date).toLocaleDateString();
-
+        for (const facility of upcomingDue) {
+          let reminderDays: number[] = [];
           if (facility.notification_type === "spcc") {
-            if (facility.status === "initial_due") {
-              subject = `Action Required: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
-              message = `The initial SPCC plan for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
-            } else if (facility.status === "renewal_due") {
-              subject = `Renewal Reminder: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
-              message = `The SPCC plan renewal for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
-            }
-          } else if (facility.notification_type === "inspection") {
-            subject = `Inspection Reminder: Due in ${daysText} - ${facility.facility_name}`;
-            message = `An annual inspection for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+            if (facility.status === "initial_due") reminderDays = spccCreationReminders;
+            else if (facility.status === "renewal_due") reminderDays = spccRenewalReminders;
+            else if (facility.status === "overdue") reminderDays = [1, 7, 14, 30];
+          } else {
+            reminderDays = inspectionReminders;
           }
 
-          // Generate HTML Email
-          emailHtml = `
+          const shouldSendReminder = reminderDays.includes(facility.days_until_due);
+          if (!shouldSendReminder) continue;
+
+          for (const pref of preferences) {
+            const shouldNotify =
+              (facility.notification_type === "spcc" && pref.receive_spcc_reminders) ||
+              (facility.notification_type === "inspection" && pref.receive_inspection_reminders);
+
+            if (!shouldNotify) continue;
+
+            if (pref.notify_for_team_only) {
+              const { data: userTeam } = await supabase
+                .from("account_users")
+                .select("team_assignment")
+                .eq("user_id", pref.user_id)
+                .eq("account_id", account.id)
+                .maybeSingle();
+
+              const { data: facilityData } = await supabase
+                .from("facilities")
+                .select("team_assignment")
+                .eq("id", facility.facility_id)
+                .maybeSingle();
+
+              if (userTeam?.team_assignment !== facilityData?.team_assignment) {
+                continue;
+              }
+            }
+
+            let subject = "";
+            let message = "";
+
+            const daysText = facility.days_until_due === 1 ? "1 day" : `${facility.days_until_due} days`;
+            const dueDateStr = new Date(facility.due_date).toLocaleDateString();
+
+            if (facility.notification_type === "spcc") {
+              if (facility.status === "initial_due") {
+                subject = `Action Required: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
+                message = `The initial SPCC plan for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+              } else if (facility.status === "renewal_due") {
+                subject = `Renewal Reminder: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
+                message = `The SPCC plan renewal for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+              }
+            } else if (facility.notification_type === "inspection") {
+              subject = `Inspection Reminder: Due in ${daysText} - ${facility.facility_name}`;
+              message = `An annual inspection for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+            }
+
+            const emailHtml = `
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${subject}</title>
+  <title>${escapeHtml(subject)}</title>
 </head>
 <body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f3f4f6;">
   <table role="presentation" style="width: 100%; border-collapse: collapse;">
     <tr>
       <td align="center" style="padding: 40px 0;">
         <table role="presentation" style="width: 600px; max-width: 100%; border-collapse: collapse; background-color: #ffffff; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06); overflow: hidden;">
-          
-          <!-- Header -->
           <tr>
             <td style="padding: 32px 40px; background-color: #1e293b; text-align: center;">
               <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 600;">Survey-Route</h1>
             </td>
           </tr>
-
-          <!-- Content -->
           <tr>
             <td style="padding: 40px;">
               <div style="margin-bottom: 24px;">
-                <span style="background-color: ${facility.notification_type === 'spcc' ? '#fee2e2' : '#dbeafe'}; color: ${facility.notification_type === 'spcc' ? '#991b1b' : '#1e40af'}; padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">
-                  ${facility.notification_type === 'spcc' ? 'Compliance Alert' : 'Inspection Reminder'}
+                <span style="background-color: ${facility.notification_type === "spcc" ? "#fee2e2" : "#dbeafe"}; color: ${facility.notification_type === "spcc" ? "#991b1b" : "#1e40af"}; padding: 4px 12px; border-radius: 9999px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em;">
+                  ${facility.notification_type === "spcc" ? "Compliance Alert" : "Inspection Reminder"}
                 </span>
               </div>
-              
               <h2 style="margin: 0 0 16px; color: #111827; font-size: 20px; font-weight: 600; line-height: 1.4;">
-                ${subject}
+                ${escapeHtml(subject)}
               </h2>
-              
               <p style="margin: 0 0 24px; color: #4b5563; font-size: 16px; line-height: 1.6;">
-                ${message}
+                ${escapeHtml(message)}
               </p>
-
               <div style="background-color: #f9fafb; border-radius: 8px; padding: 24px; margin-bottom: 32px; border: 1px solid #e5e7eb;">
                 <table style="width: 100%;">
                   <tr>
                     <td style="padding-bottom: 8px; color: #6b7280; font-size: 14px;">Facility</td>
-                    <td style="padding-bottom: 8px; color: #111827; font-size: 14px; font-weight: 500; text-align: right;">${facility.facility_name}</td>
+                    <td style="padding-bottom: 8px; color: #111827; font-size: 14px; font-weight: 500; text-align: right;">${escapeHtml(facility.facility_name)}</td>
                   </tr>
                   <tr>
                     <td style="padding-bottom: 8px; color: #6b7280; font-size: 14px;">Due Date</td>
@@ -223,14 +559,11 @@ Deno.serve(async (req: Request) => {
                   </tr>
                 </table>
               </div>
-
-              <a href="https://app.survey-route.com" style="display: block; width: 100%; background-color: #2563eb; color: #ffffff; text-align: center; padding: 16px 0; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
+              <a href="https://survey-route.com" style="display: block; width: 100%; background-color: #2563eb; color: #ffffff; text-align: center; padding: 16px 0; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
                 View Facility Details
               </a>
             </td>
           </tr>
-
-          <!-- Footer -->
           <tr>
             <td style="padding: 32px 40px; background-color: #f9fafb; border-top: 1px solid #e5e7eb; text-align: center;">
               <p style="margin: 0 0 8px; color: #6b7280; font-size: 12px;">
@@ -247,88 +580,208 @@ Deno.serve(async (req: Request) => {
   </table>
 </body>
 </html>
-          `;
+            `;
 
-          if (pref.in_app_enabled) {
-            await supabase.from("notification_history").insert({
-              account_id: account.id,
-              user_id: pref.user_id,
-              facility_id: facility.facility_id,
-              notification_type:
-                facility.notification_type === "spcc"
-                  ? facility.status === "initial_due"
-                    ? "spcc_initial_due"
-                    : facility.status === "renewal_due"
-                      ? "spcc_renewal_due"
-                      : "spcc_overdue"
-                  : facility.status === "overdue"
-                    ? "inspection_overdue"
-                    : "inspection_due",
-              subject,
-              message,
-              sent_at: new Date().toISOString(),
-              metadata: {
-                facility_name: facility.facility_name,
-                due_date: facility.due_date,
-                days_until_due: facility.days_until_due,
-                status: facility.status,
-              },
-            });
-
-            totalNotificationsSent++;
-          }
-
-          if (pref.email_enabled && !pref.email_unsubscribed) {
-            const { data: userData } = await supabase.auth.admin.getUserById(pref.user_id);
-
-            if (userData?.user?.email) {
-              console.log(`Sending email to ${userData.user.email}: ${subject}`);
-
-              const res = await fetch("https://api.resend.com/emails", {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "Authorization": `Bearer ${RESEND_API_KEY}`,
+            if (pref.in_app_enabled) {
+              await supabase.from("notification_history").insert({
+                account_id: account.id,
+                user_id: pref.user_id,
+                facility_id: facility.facility_id,
+                notification_type:
+                  facility.notification_type === "spcc"
+                    ? facility.status === "initial_due"
+                      ? "spcc_initial_due"
+                      : facility.status === "renewal_due"
+                        ? "spcc_renewal_due"
+                        : "spcc_overdue"
+                    : facility.status === "overdue"
+                      ? "inspection_overdue"
+                      : "inspection_due",
+                subject,
+                message,
+                sent_at: new Date().toISOString(),
+                metadata: {
+                  facility_name: facility.facility_name,
+                  due_date: facility.due_date,
+                  days_until_due: facility.days_until_due,
+                  status: facility.status,
                 },
-                body: JSON.stringify({
-                  from: "Survey-Route <notifications@mail.survey-route.com>",
-                  to: [userData.user.email],
-                  subject: subject,
-                  html: emailHtml,
-                }),
               });
 
-              if (!res.ok) {
-                const err = await res.json();
-                console.error("Failed to send email via Resend:", err);
-              } else {
-                totalNotificationsSent++;
+              totalNotificationsSent++;
+            }
+
+            if (pref.email_enabled && !pref.email_unsubscribed) {
+              const { data: userData } = await supabase.auth.admin.getUserById(pref.user_id);
+
+              if (userData?.user?.email) {
+                console.log(`Sending email to ${userData.user.email}: ${subject}`);
+
+                const res = await fetch("https://api.resend.com/emails", {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${RESEND_API_KEY}`,
+                  },
+                  body: JSON.stringify({
+                    from: "Survey-Route <notifications@mail.survey-route.com>",
+                    to: [userData.user.email],
+                    subject: subject,
+                    html: emailHtml,
+                  }),
+                });
+
+                if (!res.ok) {
+                  const err = await res.json();
+                  console.error("Failed to send email via Resend:", err);
+                } else {
+                  totalNotificationsSent++;
+                }
               }
             }
-          }
 
-          if (facility.notification_type === "spcc") {
-            await supabase
-              .from("spcc_compliance_tracking")
-              .update({ notification_sent_at: new Date().toISOString() })
-              .eq("facility_id", facility.facility_id);
-          } else if (facility.notification_type === "inspection") {
-            await supabase
-              .from("facilities")
-              .update({ inspection_due_notification_sent_at: new Date().toISOString() })
-              .eq("id", facility.facility_id);
+            if (facility.notification_type === "spcc") {
+              await supabase
+                .from("spcc_compliance_tracking")
+                .update({ notification_sent_at: new Date().toISOString() })
+                .eq("facility_id", facility.facility_id);
+            } else if (facility.notification_type === "inspection") {
+              await supabase
+                .from("facilities")
+                .update({ inspection_due_notification_sent_at: new Date().toISOString() })
+                .eq("id", facility.facility_id);
+            }
+          }
+        }
+      }
+
+      // --- Part 2: Automated LDAR Deadlines (Leaks, Surveys, Camera/Operator Certs) ---
+      const ldarAlerts = await buildLdarAlertsForAccount(supabase, account.id);
+      if (ldarAlerts.length > 0) {
+        console.log(`Found ${ldarAlerts.length} LDAR alerts for account ${account.id}`);
+
+        // Fetch last 24h notification_history for deduplication
+        const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const { data: recentHistory } = await supabase
+          .from("notification_history")
+          .select("user_id, metadata")
+          .eq("account_id", account.id)
+          .gte("sent_at", since24h);
+
+        const sentDedupeSet = new Set<string>();
+        for (const row of recentHistory || []) {
+          const dk = (row.metadata as Record<string, unknown> | null)?.dedupe_key;
+          if (typeof dk === "string" && row.user_id) {
+            sentDedupeSet.add(`${row.user_id}|${dk}`);
+          }
+        }
+
+        // Pre-fetch team assignments for team-scoped users
+        const teamUsersNeeded = preferences.filter(p => p.notify_for_team_only).map(p => p.user_id);
+        const userTeamMap = new Map<string, string | null>();
+        if (teamUsersNeeded.length > 0) {
+          const { data: teamRows } = await supabase
+            .from("account_users")
+            .select("user_id, team_assignment")
+            .eq("account_id", account.id)
+            .in("user_id", teamUsersNeeded);
+          for (const tr of teamRows || []) {
+            userTeamMap.set(tr.user_id, tr.team_assignment ?? null);
+          }
+        }
+
+        // Cache user email lookups per account
+        const userEmailCache = new Map<string, string | null>();
+
+        for (const alert of ldarAlerts) {
+          const emailHtml = renderLdarEmailHtml(alert);
+
+          for (const pref of preferences) {
+            if (!pref.receive_inspection_reminders && !pref.receive_spcc_reminders) {
+              continue;
+            }
+            if (pref.notify_for_team_only && alert.facilityId) {
+              const userTeam = userTeamMap.get(pref.user_id) ?? null;
+              if (userTeam !== alert.teamAssignment) {
+                continue;
+              }
+            }
+
+            const dedupePair = `${pref.user_id}|${alert.dedupeKey}`;
+            if (sentDedupeSet.has(dedupePair)) {
+              continue;
+            }
+            sentDedupeSet.add(dedupePair);
+
+            if (pref.in_app_enabled) {
+              const { error: insErr } = await supabase.from("notification_history").insert({
+                account_id: account.id,
+                user_id: pref.user_id,
+                facility_id: alert.facilityId,
+                notification_type: alert.isOverdue ? "inspection_overdue" : "inspection_due",
+                subject: alert.subject,
+                message: alert.message,
+                sent_at: new Date().toISOString(),
+                metadata: {
+                  ...alert.metadata,
+                  dedupe_key: alert.dedupeKey,
+                },
+              });
+              if (insErr) {
+                console.error("[LDAR] Failed to insert notification_history:", insErr.message);
+              } else {
+                totalNotificationsSent++;
+                totalLdarNotificationsSent++;
+              }
+            }
+
+            if (pref.email_enabled && !pref.email_unsubscribed) {
+              let email = userEmailCache.get(pref.user_id);
+              if (email === undefined) {
+                const { data: userData } = await supabase.auth.admin.getUserById(pref.user_id);
+                email = userData?.user?.email ?? null;
+                userEmailCache.set(pref.user_id, email);
+              }
+
+              if (email) {
+                console.log(`[LDAR] Sending email to ${email}: ${alert.subject}`);
+                const res = await fetch("https://api.resend.com/emails", {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${RESEND_API_KEY}`,
+                  },
+                  body: JSON.stringify({
+                    from: "Survey-Route <notifications@mail.survey-route.com>",
+                    to: [email],
+                    subject: alert.subject,
+                    html: emailHtml,
+                  }),
+                });
+                if (!res.ok) {
+                  const err = await res.json();
+                  console.error("[LDAR] Failed to send email via Resend:", err);
+                } else {
+                  totalNotificationsSent++;
+                  totalLdarNotificationsSent++;
+                }
+              }
+            }
           }
         }
       }
     }
 
-    console.log(`Completed. Total notifications sent: ${totalNotificationsSent}`);
+    console.log(
+      `Completed. Total notifications sent: ${totalNotificationsSent} (LDAR: ${totalLdarNotificationsSent})`
+    );
 
     return new Response(
       JSON.stringify({
         success: true,
         accountsProcessed: accounts.length,
         notificationsSent: totalNotificationsSent,
+        ldarNotificationsSent: totalLdarNotificationsSent,
         message: "Compliance check completed successfully",
       }),
       {
@@ -340,7 +793,7 @@ Deno.serve(async (req: Request) => {
     console.error("Error checking compliance due dates:", error);
 
     return new Response(
-      JSON.stringify({ error: error.message }),
+      JSON.stringify({ error: error instanceof Error ? error.message : String(error) }),
       {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },

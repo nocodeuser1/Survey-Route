@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Bell, X, Check, ExternalLink, Clock, AlertTriangle } from 'lucide-react';
+import { Bell, X, Check, ExternalLink, Clock, AlertTriangle, Flame, Wind, ShieldAlert } from 'lucide-react';
 import { supabase, NotificationHistory } from '../lib/supabase';
 
 interface NotificationsPanelProps {
@@ -135,8 +135,22 @@ export default function NotificationsPanel({ userId, accountId, onNotificationCl
     }
   };
 
-  const getNotificationIcon = (type: string) => {
-    switch (type) {
+  const getNotificationIcon = (notification: NotificationHistory) => {
+    const ldarType = notification.metadata?.ldar_alert_type as string | undefined;
+    if (ldarType === 'ldar_leak_overdue') {
+      return <Flame className="w-5 h-5 text-red-500" />;
+    }
+    if (ldarType === 'ldar_leak_due') {
+      return <Flame className="w-5 h-5 text-amber-500" />;
+    }
+    if (ldarType === 'ldar_survey_due') {
+      return <Wind className="w-5 h-5 text-teal-500" />;
+    }
+    if (ldarType === 'ldar_cert_expiring') {
+      return <ShieldAlert className="w-5 h-5 text-amber-500" />;
+    }
+
+    switch (notification.notification_type) {
       case 'spcc_overdue':
       case 'inspection_overdue':
         return <AlertTriangle className="w-5 h-5 text-red-500" />;
@@ -212,7 +226,7 @@ export default function NotificationsPanel({ userId, accountId, onNotificationCl
                   >
                     <div className="flex gap-3">
                       <div className="flex-shrink-0 mt-1">
-                        {getNotificationIcon(notification.notification_type)}
+                        {getNotificationIcon(notification)}
                       </div>
 
                       <div className="flex-1 min-w-0">

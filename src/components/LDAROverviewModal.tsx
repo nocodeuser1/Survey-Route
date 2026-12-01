@@ -15,10 +15,16 @@ import {
   Trash2,
   Activity,
   Route,
+  CloudOff,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import LDARLeakModal from './LDARLeakModal';
 import LDARSurveyModal from './LDARSurveyModal';
+import {
+  getPendingLdarMediaCount,
+  flushLdarMediaQueue,
+  onLdarMediaQueueChange,
+} from '../lib/ldarOfflineMedia';
 import {
   supabase,
   type Facility,
@@ -80,6 +86,24 @@ export default function LDAROverviewModal({
   const [accountBranding, setAccountBranding] = useState<{ company_name?: string; logo_url?: string }>({});
   const [loading, setLoading] = useState(true);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingOfflineMedia, setPendingOfflineMedia] = useState(0);
+  const [syncingOfflineMedia, setSyncingOfflineMedia] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !accountId) return;
+    let active = true;
+    const refreshCount = () => {
+      void getPendingLdarMediaCount(accountId).then(cnt => {
+        if (active) setPendingOfflineMedia(cnt);
+      });
+    };
+    refreshCount();
+    const unsub = onLdarMediaQueueChange(refreshCount);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [isOpen, accountId]);
 
   // Global Portfolio Filters (Insights)
   const [regionFilter, setRegionFilter] = useState<string>('all');
@@ -537,6 +561,40 @@ export default function LDAROverviewModal({
     calendarCells.push(`${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
   }
 
+  const cardClass = darkMode
+    ? 'rounded-xl border border-white/[0.08] bg-[#111827] p-5 shadow-sm'
+    : 'rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm';
+
+  const inputClass = darkMode
+    ? 'px-3 py-2 rounded-lg border border-white/[0.11] bg-[#182234] focus:bg-[#1E293B] text-slate-100 placeholder:text-slate-500 text-xs focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition-colors'
+    : 'px-3 py-2 rounded-lg border border-slate-300/90 bg-slate-50/70 focus:bg-white text-slate-900 placeholder:text-slate-400 text-xs focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition-colors';
+
+  const navItems = [
+    { id: 'insights' as const, label: 'Insights Dashboard', icon: Activity, badge: null, alertCount: 0 },
+    {
+      id: 'leaks' as const,
+      label: 'Leaks Queue',
+      icon: Flame,
+      badge: kpis.openLeaksCount,
+      alertCount: 0,
+    },
+    {
+      id: 'dor' as const,
+      label: 'Delay of Repair',
+      icon: Clock,
+      badge: kpis.dorCount,
+      alertCount: kpis.pendingDorCount,
+    },
+    { id: 'calendar' as const, label: 'Schedule Calendar', icon: CalendarIcon, badge: null, alertCount: 0 },
+    {
+      id: 'certifications' as const,
+      label: 'Cameras & Certs',
+      icon: ShieldCheck,
+      badge: equipment.length,
+      alertCount: 0,
+    },
+  ];
+
   return (
     <>
       <ModalPortal>
@@ -544,44 +602,83 @@ export default function LDAROverviewModal({
           role="dialog"
           aria-modal="true"
           aria-label="LDAR Insights and Operations Hub"
-          className="fixed inset-0 z-[10000] flex items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm"
+          className="fixed inset-0 z-[10000] flex items-center justify-center p-0 sm:p-3 lg:p-4 bg-slate-950/75 backdrop-blur-md"
           onClick={onClose}
         >
           <div
-            className={`relative w-full max-w-6xl h-[100dvh] sm:h-[92dvh] sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
-              darkMode ? 'bg-gray-900 border-gray-700 text-white' : 'bg-white border-gray-200 text-gray-900'
+            className={`relative w-full max-w-[1560px] h-[100dvh] sm:h-[calc(100dvh-1.5rem)] lg:h-[calc(100dvh-2rem)] sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
+              darkMode
+                ? 'bg-[#0B0F17] border-white/[0.09] text-slate-100'
+                : 'bg-slate-50 border-slate-200/90 text-slate-900'
             }`}
             onClick={e => e.stopPropagation()}
           >
-            {/* Header */}
+            {/* Slim Top Workspace Header */}
             <div
-              className={`px-4 sm:px-6 py-3.5 pt-[max(0.875rem,env(safe-area-inset-top))] sm:pt-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                darkMode ? 'bg-gray-800 border-gray-700' : 'bg-gray-50 border-gray-200'
+              className={`px-4 sm:px-6 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0 ${
+                darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
               }`}
             >
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  title="Close hub"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <div className="h-4 w-px bg-slate-200 dark:bg-white/[0.1] hidden sm:block shrink-0" />
                 {accountBranding.logo_url ? (
                   <img
                     src={accountBranding.logo_url}
                     alt="Account Logo"
-                    className="h-9 max-w-[130px] object-contain"
+                    className="h-7 max-w-[110px] object-contain shrink-0"
                   />
                 ) : (
-                  <div className="w-10 h-10 rounded-xl bg-teal-600 text-white flex items-center justify-center">
-                    <Wind className="w-5 h-5" />
+                  <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
+                    <Wind className="w-4 h-4" />
                   </div>
                 )}
-                <div>
-                  <h2 className="text-xl font-bold flex items-center gap-2">
-                    LDAR Insights & Compliance Hub
-                  </h2>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Portfolio-wide OGI / AVO schedule windows, 4-stage leak tracking, DOR governance & Appendix K QA
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-sm sm:text-base font-bold tracking-tight truncate">
+                      LDAR Operations &amp; Compliance Hub
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                      {kpis.totalSites} Sites
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                    Portfolio OGI / AVO schedule windows, 4-stage leak tracking, DOR governance &amp; Appendix K QA
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {pendingOfflineMedia > 0 && (
+                  <button
+                    type="button"
+                    disabled={syncingOfflineMedia}
+                    onClick={async () => {
+                      setSyncingOfflineMedia(true);
+                      try {
+                        const res = await flushLdarMediaQueue();
+                        if (res.uploaded > 0) void loadAll();
+                      } finally {
+                        setSyncingOfflineMedia(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 text-xs font-semibold transition-colors disabled:opacity-60"
+                  >
+                    {syncingOfflineMedia ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudOff className="w-3.5 h-3.5" />
+                    )}
+                    {pendingOfflineMedia} queued media
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -589,7 +686,7 @@ export default function LDAROverviewModal({
                     setLeakInitialSection('details');
                     setShowLeakModal(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 text-xs font-semibold transition-colors"
                 >
                   <Flame className="w-3.5 h-3.5" />
                   Tag Leak
@@ -597,97 +694,199 @@ export default function LDAROverviewModal({
                 <button
                   type="button"
                   onClick={() => setShowSurveyModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Log Survey
                 </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="p-2 rounded-lg text-gray-500 hover:bg-gray-200/70 dark:text-gray-400 dark:hover:bg-gray-700"
-                >
-                  <X className="w-5 h-5" />
-                </button>
               </div>
             </div>
 
-            {/* Sub-Navigation Bar */}
-            <div
-              className={`px-6 border-b flex items-center gap-1 overflow-x-auto ${
-                darkMode ? 'bg-gray-800/50 border-gray-700' : 'bg-white border-gray-200'
-              }`}
-            >
-              {(
-                [
-                  { id: 'insights', label: 'Insights Dashboard', icon: Activity },
-                  { id: 'leaks', label: `Leaks Queue (${kpis.openLeaksCount})`, icon: Flame },
-                  {
-                    id: 'dor',
-                    label: `Delay of Repair (${kpis.dorCount})`,
-                    icon: Clock,
-                    alertCount: kpis.pendingDorCount,
-                  },
-                  { id: 'calendar', label: 'Schedule Calendar', icon: CalendarIcon },
-                  { id: 'certifications', label: `Cameras & Certs (${equipment.length})`, icon: ShieldCheck },
-                ] as const
-              ).map(tab => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center gap-1.5 px-4 py-3 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
-                      active
-                        ? 'border-teal-600 text-teal-600 dark:border-teal-400 dark:text-teal-400'
-                        : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    {tab.label}
-                    {'alertCount' in tab && tab.alertCount > 0 && (
-                      <span className="ml-1 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-bold">
-                        {tab.alertCount} pending
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            {/* Master-Detail Body */}
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+              {/* Mobile Nav & Filters */}
+              <div
+                className={`lg:hidden border-b shrink-0 ${
+                  darkMode ? 'bg-[#0F1623] border-white/[0.07]' : 'bg-white border-slate-200/90'
+                }`}
+              >
+                <div className="px-4 flex items-center gap-1 overflow-x-auto">
+                  {navItems.map(tab => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
+                          active
+                            ? 'border-teal-500 text-teal-600 dark:text-teal-400'
+                            : 'border-transparent text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{tab.label}</span>
+                        {tab.badge !== null && tab.badge > 0 && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-200/80 text-slate-700 dark:bg-white/[0.08] dark:text-slate-300">
+                            {tab.badge}
+                          </span>
+                        )}
+                        {tab.alertCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500 text-white">
+                            {tab.alertCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-            {/* Body */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6">
-              {actionError && (
-                <div className="mb-4 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
-                  <span>{actionError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setActionError(null)}
-                    className="text-red-500 hover:text-red-700 font-semibold"
-                  >
-                    Dismiss
-                  </button>
+              {/* Desktop Left Vertical Navigation Rail */}
+              <aside
+                className={`hidden lg:flex lg:w-64 xl:w-72 shrink-0 border-r flex-col justify-between overflow-y-auto p-4 gap-5 ${
+                  darkMode ? 'bg-[#0F1623] border-white/[0.08]' : 'bg-white/80 border-slate-200/90'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Operations Views
+                  </div>
+                  {navItems.map(tab => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors ${
+                          active
+                            ? darkMode
+                              ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
+                              : 'bg-teal-50 text-teal-700 border border-teal-200'
+                            : 'border border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{tab.label}</span>
+                        </span>
+                        <span className="flex items-center gap-1 shrink-0">
+                          {tab.alertCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold">
+                              {tab.alertCount} pending
+                            </span>
+                          )}
+                          {tab.badge !== null && tab.alertCount === 0 && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                active
+                                  ? 'bg-teal-500/20 text-teal-700 dark:text-teal-200'
+                                  : 'bg-slate-200/80 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
+                              }`}
+                            >
+                              {tab.badge}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-              {loading ? (
-                <div className="py-20 flex flex-col items-center justify-center text-gray-500">
-                  <Loader2 className="w-8 h-8 animate-spin text-teal-600 mb-2" />
-                  <span className="text-sm">Loading LDAR portfolio insights...</span>
+
+                {/* Portfolio Scope Filters */}
+                <div
+                  className={`rounded-xl border p-3.5 space-y-3 ${
+                    darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      Portfolio Scope
+                    </span>
+                    {(regionFilter !== 'all' || regFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRegionFilter('all');
+                          setRegFilter('all');
+                        }}
+                        className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Region / County
+                    </label>
+                    <select
+                      value={regionFilter}
+                      onChange={e => setRegionFilter(e.target.value)}
+                      className={`${inputClass} w-full`}
+                    >
+                      <option value="all">All Regions ({activeFacilities.length})</option>
+                      {availableRegions.map(r => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Regulation Program
+                    </label>
+                    <select
+                      value={regFilter}
+                      onChange={e => setRegFilter(e.target.value)}
+                      className={`${inputClass} w-full`}
+                    >
+                      <option value="all">All Programs</option>
+                      {LDAR_REGULATIONS_CATALOG.map(r => (
+                        <option key={r.code} value={r.code}>
+                          {r.code}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              ) : activeTab === 'insights' ? (
-                <div className="space-y-6">
-                  {/* Global Filter Bar */}
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                        Region / County:
-                      </span>
+              </aside>
+
+              {/* Main Content Canvas */}
+              <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-7 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6">
+                {actionError && (
+                  <div className="mb-5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      {actionError}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActionError(null)}
+                      className="text-rose-500 hover:text-rose-400 font-semibold"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
+                {loading ? (
+                  <div className="py-24 flex flex-col items-center justify-center text-slate-500">
+                    <Loader2 className="w-8 h-8 animate-spin text-teal-600 mb-2.5" />
+                    <span className="text-sm font-medium">Loading LDAR portfolio telemetry...</span>
+                  </div>
+                ) : activeTab === 'insights' ? (
+                  <div className="space-y-6 max-w-6xl mx-auto">
+                    {/* Mobile Scope Filters */}
+                    <div className="flex lg:hidden flex-wrap items-center gap-2">
                       <select
                         value={regionFilter}
                         onChange={e => setRegionFilter(e.target.value)}
-                        className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs font-medium"
+                        className={`${inputClass} flex-1 min-w-[140px]`}
                       >
                         <option value="all">All Regions ({activeFacilities.length})</option>
                         {availableRegions.map(r => (
@@ -696,17 +895,12 @@ export default function LDAROverviewModal({
                           </option>
                         ))}
                       </select>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">
-                        Regulation:
-                      </span>
                       <select
                         value={regFilter}
                         onChange={e => setRegFilter(e.target.value)}
-                        className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs font-medium"
+                        className={`${inputClass} flex-1 min-w-[140px]`}
                       >
-                        <option value="all">All Federal & State Programs</option>
+                        <option value="all">All Programs</option>
                         {LDAR_REGULATIONS_CATALOG.map(r => (
                           <option key={r.code} value={r.code}>
                             {r.code}
@@ -714,863 +908,972 @@ export default function LDAROverviewModal({
                         ))}
                       </select>
                     </div>
-                  </div>
 
-                  {/* Top 5 KPI Summary Cards */}
-                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-                    <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800">
-                      <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                        Active LDAR Facilities
-                      </span>
-                      <div className="text-2xl font-bold mt-1">{kpis.totalSites}</div>
-                      <span className="text-[11px] text-teal-600 dark:text-teal-400">
-                        {scopedSurveys.length} surveys logged
-                      </span>
+                    {/* Top 5 KPI Summary Cards */}
+                    <div className="grid grid-cols-2 xl:grid-cols-5 gap-3.5">
+                      <div className={cardClass}>
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Active LDAR Sites
+                        </span>
+                        <div className="text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1.5">
+                          {kpis.totalSites}
+                        </div>
+                        <span className="text-xs text-teal-600 dark:text-teal-400 font-medium mt-1 block">
+                          {scopedSurveys.length} surveys logged
+                        </span>
+                      </div>
+
+                      <div className={cardClass}>
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Overdue / Due &lt; 30d
+                        </span>
+                        <div className="text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1.5">
+                          {kpis.counts.overdue}{' '}
+                          <span className="text-slate-400 dark:text-slate-500 font-normal">/</span>{' '}
+                          <span className="text-amber-600 dark:text-amber-400">{kpis.counts.due_soon_30}</span>
+                        </div>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 mt-1 block">
+                          {kpis.counts.pending_initial} awaiting initial
+                        </span>
+                      </div>
+
+                      <div className={cardClass}>
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Open Fugitive Leaks
+                        </span>
+                        <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-1.5">
+                          {kpis.openLeaksCount}
+                        </div>
+                        <span className="text-xs text-purple-600 dark:text-purple-400 font-medium mt-1 block">
+                          {kpis.dorCount} on Delay of Repair
+                        </span>
+                      </div>
+
+                      <div className={cardClass}>
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          On-Time Repair SLA
+                        </span>
+                        <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1.5">
+                          {kpis.repairCompliancePct}%
+                        </div>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 mt-1 block">
+                          {kpis.leakStages.repaired} confirmed closed
+                        </span>
+                      </div>
+
+                      <div className={`${cardClass} col-span-2 xl:col-span-1`}>
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Fugitive Emissions
+                        </span>
+                        <div className="text-2xl font-bold text-teal-600 dark:text-teal-400 mt-1.5">
+                          {kpis.totalScfh} <span className="text-sm font-semibold">scfh</span>
+                        </div>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 mt-1 block">
+                          {kpis.totalMtCo2e} MT CO2e/yr (Subpart W)
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="p-4 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/40 dark:bg-red-900/15">
-                      <span className="text-xs font-medium text-red-700 dark:text-red-300">
-                        Overdue / Due &lt; 30d
-                      </span>
-                      <div className="text-2xl font-bold text-red-600 dark:text-red-400 mt-1">
-                        {kpis.counts.overdue} / {kpis.counts.due_soon_30}
-                      </div>
-                      <span className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {kpis.counts.pending_initial} awaiting initial survey
-                      </span>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/40 dark:bg-amber-900/15">
-                      <span className="text-xs font-medium text-amber-800 dark:text-amber-300">
-                        Open Fugitive Leaks
-                      </span>
-                      <div className="text-2xl font-bold text-amber-700 dark:text-amber-400 mt-1">
-                        {kpis.openLeaksCount}
-                      </div>
-                      <span className="text-[11px] text-purple-600 dark:text-purple-400">
-                        {kpis.dorCount} on Delay of Repair
-                      </span>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-900/15">
-                      <span className="text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                        On-Time Repair Rate
-                      </span>
-                      <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">
-                        {kpis.repairCompliancePct}%
-                      </div>
-                      <span className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {kpis.leakStages.repaired} confirmed closed
-                      </span>
-                    </div>
-
-                    <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 col-span-2 lg:col-span-1">
-                      <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                        Fugitive Emission Rate
-                      </span>
-                      <div className="text-xl font-bold text-teal-600 dark:text-teal-400 mt-1">
-                        {kpis.totalScfh} scfh
-                      </div>
-                      <span className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {kpis.totalMtCo2e} MT CO2e/yr (Subpart W)
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Three Analytics Panels (Schedule Windows, Leak Lifecycle Funnel, Component Breakdown) */}
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                    {/* Panel 1: Survey Schedule Windows */}
-                    <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-sm font-bold">Survey Schedule Compliance</h3>
-                        {scheduleDrillFilter !== 'all' && (
-                          <button
-                            type="button"
-                            onClick={() => setScheduleDrillFilter('all')}
-                            className="text-xs text-blue-600 dark:text-blue-400 hover:underline"
-                          >
-                            Clear filter
-                          </button>
-                        )}
-                      </div>
-                      <div className="space-y-2">
-                        {(
-                          [
-                            { key: 'overdue', label: 'Overdue', count: kpis.counts.overdue, color: 'bg-red-500' },
-                            {
-                              key: 'due_soon_30',
-                              label: '< 30 Days Remaining',
-                              count: kpis.counts.due_soon_30,
-                              color: 'bg-amber-500',
-                            },
-                            {
-                              key: 'due_60',
-                              label: '30–60 Days Remaining',
-                              count: kpis.counts.due_60,
-                              color: 'bg-blue-500',
-                            },
-                            {
-                              key: 'current',
-                              label: '> 60 Days / Current',
-                              count: kpis.counts.current,
-                              color: 'bg-emerald-500',
-                            },
-                            {
-                              key: 'pending_initial',
-                              label: 'Initial Survey Needed',
-                              count: kpis.counts.pending_initial,
-                              color: 'bg-orange-500',
-                            },
-                            { key: 'exempt', label: 'Exempt', count: kpis.counts.exempt, color: 'bg-gray-400' },
-                          ] as const
-                        ).map(row => {
-                          const pct = kpis.totalSites > 0 ? Math.round((row.count / kpis.totalSites) * 100) : 0;
-                          const selected = scheduleDrillFilter === row.key;
-                          return (
+                    {/* Three Analytics Panels */}
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                      {/* Panel 1: Survey Schedule Windows */}
+                      <section className={`${cardClass} space-y-3`}>
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Survey Schedule Compliance
+                          </h3>
+                          {scheduleDrillFilter !== 'all' && (
                             <button
-                              key={row.key}
                               type="button"
-                              onClick={() =>
-                                setScheduleDrillFilter(selected ? 'all' : row.key)
-                              }
-                              className={`w-full text-left p-2 rounded-lg border transition-all ${
-                                selected
-                                  ? 'border-teal-500 bg-teal-50/50 dark:bg-teal-900/20'
-                                  : 'border-transparent hover:bg-gray-50 dark:hover:bg-gray-700/40'
+                              onClick={() => setScheduleDrillFilter('all')}
+                              className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                            >
+                              Clear filter
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-1.5">
+                          {(
+                            [
+                              { key: 'overdue', label: 'Overdue', count: kpis.counts.overdue, color: 'bg-rose-500' },
+                              {
+                                key: 'due_soon_30',
+                                label: '< 30 Days Remaining',
+                                count: kpis.counts.due_soon_30,
+                                color: 'bg-amber-500',
+                              },
+                              {
+                                key: 'due_60',
+                                label: '30–60 Days Remaining',
+                                count: kpis.counts.due_60,
+                                color: 'bg-sky-500',
+                              },
+                              {
+                                key: 'current',
+                                label: '> 60 Days / Current',
+                                count: kpis.counts.current,
+                                color: 'bg-emerald-500',
+                              },
+                              {
+                                key: 'pending_initial',
+                                label: 'Initial Survey Needed',
+                                count: kpis.counts.pending_initial,
+                                color: 'bg-orange-500',
+                              },
+                              { key: 'exempt', label: 'Exempt', count: kpis.counts.exempt, color: 'bg-slate-400' },
+                            ] as const
+                          ).map(row => {
+                            const pct = kpis.totalSites > 0 ? Math.round((row.count / kpis.totalSites) * 100) : 0;
+                            const selected = scheduleDrillFilter === row.key;
+                            return (
+                              <button
+                                key={row.key}
+                                type="button"
+                                onClick={() => setScheduleDrillFilter(selected ? 'all' : row.key)}
+                                className={`w-full text-left p-2 rounded-lg border transition-all ${
+                                  selected
+                                    ? 'border-teal-500/40 bg-teal-500/10'
+                                    : 'border-transparent hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between text-xs mb-1">
+                                  <span className="font-medium text-slate-700 dark:text-slate-200">{row.label}</span>
+                                  <span className="font-bold text-slate-900 dark:text-slate-100">
+                                    {row.count} ({pct}%)
+                                  </span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-slate-100 dark:bg-[#182234] overflow-hidden">
+                                  <div className={`h-full ${row.color}`} style={{ width: `${pct}%` }} />
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+
+                      {/* Panel 2: Leak & Repair 4-Stage Status */}
+                      <section className={`${cardClass} space-y-3`}>
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Leak &amp; Repair Lifecycle Stages
+                          </h3>
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500">Click to inspect</span>
+                        </div>
+                        <div className="space-y-2">
+                          {[
+                            {
+                              label: 'Initial Attempt Needed (FAAR)',
+                              count: kpis.leakStages.detected,
+                              tone: 'bg-rose-500',
+                              filter: 'detected' as const,
+                              tab: 'leaks' as const,
+                            },
+                            {
+                              label: 'Repair Needed (Rework)',
+                              count: kpis.leakStages.repair_attempted,
+                              tone: 'bg-orange-500',
+                              filter: 'repair_attempted' as const,
+                              tab: 'leaks' as const,
+                            },
+                            {
+                              label: 'Confirmation Needed (Re-Monitor)',
+                              count: kpis.leakStages.pending_confirmation,
+                              tone: 'bg-sky-500',
+                              filter: 'pending_confirmation' as const,
+                              tab: 'leaks' as const,
+                            },
+                            {
+                              label: 'Delay of Repair (DOR)',
+                              count: kpis.leakStages.dor,
+                              tone: 'bg-purple-500',
+                              filter: 'dor' as const,
+                              tab: 'dor' as const,
+                            },
+                            {
+                              label: 'Confirmed Repaired (Closed)',
+                              count: kpis.leakStages.repaired,
+                              tone: 'bg-emerald-500',
+                              filter: 'repaired' as const,
+                              tab: 'leaks' as const,
+                            },
+                          ].map(item => (
+                            <button
+                              key={item.label}
+                              type="button"
+                              onClick={() => {
+                                if (item.tab === 'dor') {
+                                  setActiveTab('dor');
+                                } else {
+                                  setLeakQueueFilter(item.filter);
+                                  setActiveTab('leaks');
+                                }
+                              }}
+                              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg border text-xs transition-colors text-left ${
+                                darkMode
+                                  ? 'bg-[#182234]/60 border-white/[0.06] hover:border-teal-500/40'
+                                  : 'bg-slate-50 border-slate-200/80 hover:border-teal-500/50'
                               }`}
                             >
-                              <div className="flex items-center justify-between text-xs mb-1">
-                                <span className="font-medium">{row.label}</span>
-                                <span className="font-bold">
-                                  {row.count} ({pct}%)
+                              <div className="flex items-center gap-2.5">
+                                <span className={`w-2.5 h-2.5 rounded-full ${item.tone}`} />
+                                <span className="font-medium text-slate-700 dark:text-slate-200">{item.label}</span>
+                              </div>
+                              <span className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                                {item.count}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+
+                      {/* Panel 3: Leaking Components Breakdown */}
+                      <section className={`${cardClass} space-y-3`}>
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          Open Leaks by Component Type
+                        </h3>
+                        {kpis.componentBreakdown.length === 0 ? (
+                          <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                            <CheckCircle2 className="w-7 h-7 text-emerald-500 mx-auto mb-2" />
+                            No active fugitive component leaks across filtered sites.
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5 pt-1">
+                            {kpis.componentBreakdown.map(([comp, cnt]) => {
+                              const pct =
+                                kpis.openLeaksCount > 0 ? Math.round((cnt / kpis.openLeaksCount) * 100) : 0;
+                              return (
+                                <div key={comp}>
+                                  <div className="flex justify-between text-xs mb-1">
+                                    <span className="font-medium text-slate-700 dark:text-slate-200">{comp}</span>
+                                    <span className="font-bold text-slate-900 dark:text-slate-100">
+                                      {cnt} ({pct}%)
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 rounded-full bg-slate-100 dark:bg-[#182234] overflow-hidden">
+                                    <div className="h-full bg-amber-500" style={{ width: `${pct}%` }} />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    </div>
+
+                    {/* Interactive Facility Schedule Table */}
+                    <section
+                      className={`rounded-xl border overflow-hidden shadow-sm ${
+                        darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
+                      }`}
+                    >
+                      <div
+                        className={`px-5 py-3.5 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          darkMode ? 'border-white/[0.07]' : 'border-slate-200/80'
+                        }`}
+                      >
+                        <div>
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Facility Compliance Windows ({drilledFacilities.length})
+                          </h3>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            Click any facility to open its LDAR schedule, survey history &amp; leak tags
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {onCreateLdarRoute && drilledFacilities.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ids = drilledFacilities.map(d => d.facility.id);
+                                onClose();
+                                onCreateLdarRoute(ids);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
+                              title="Generate an optimized LDAR route from the currently filtered facilities"
+                            >
+                              <Route className="w-3.5 h-3.5" />
+                              Build Route ({drilledFacilities.length})
+                            </button>
+                          )}
+                          <input
+                            type="text"
+                            value={facilityDrillSearch}
+                            onChange={e => setFacilityDrillSearch(e.target.value)}
+                            placeholder="Search facility, county, or ID..."
+                            className={`${inputClass} sm:w-64`}
+                          />
+                        </div>
+                      </div>
+                      <div
+                        className={`max-h-96 overflow-y-auto divide-y ${
+                          darkMode ? 'divide-white/[0.06]' : 'divide-slate-100'
+                        }`}
+                      >
+                        {(showAllDrilledFacilities ? drilledFacilities : drilledFacilities.slice(0, 60)).map(
+                          ({ facility, compliance }) => (
+                            <button
+                              key={facility.id}
+                              type="button"
+                              onClick={() => {
+                                if (onOpenFacilityLdar) {
+                                  onClose();
+                                  onOpenFacilityLdar(facility);
+                                }
+                              }}
+                              className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-white/[0.03] transition-colors"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {facility.name}
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
+                                  {LDAR_FREQUENCY_LABELS[compliance.frequency]} · {compliance.method}
+                                  {compliance.lastSurveyDate
+                                    ? ` · Last: ${formatDate(compliance.lastSurveyDate)}`
+                                    : ' · No survey yet'}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {compliance.openLeaksCount > 0 && (
+                                  <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                                    {compliance.openLeaksCount} leak{compliance.openLeaksCount === 1 ? '' : 's'}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-2.5 py-0.5 rounded-md text-xs font-semibold ${
+                                    compliance.status === 'overdue'
+                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                      : compliance.status === 'due_soon_30' || compliance.status === 'pending_initial'
+                                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                        : compliance.status === 'due_60'
+                                          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                          : compliance.status === 'exempt'
+                                            ? 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                                            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {compliance.label}
                                 </span>
                               </div>
-                              <div className="h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden">
-                                <div className={`h-full ${row.color}`} style={{ width: `${pct}%` }} />
+                            </button>
+                          ),
+                        )}
+                      </div>
+                      {drilledFacilities.length > 60 && (
+                        <div
+                          className={`px-4 py-2.5 border-t text-center ${
+                            darkMode ? 'border-white/[0.07] bg-[#182234]/40' : 'border-slate-200/80 bg-slate-50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setShowAllDrilledFacilities(v => !v)}
+                            className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                          >
+                            {showAllDrilledFacilities
+                              ? 'Show first 60 facilities'
+                              : `Show all ${drilledFacilities.length} facilities`}
+                          </button>
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                ) : activeTab === 'leaks' ? (
+                  <div className="space-y-4 max-w-6xl mx-auto">
+                    <div
+                      className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                        darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90 shadow-sm'
+                      }`}
+                    >
+                      <div className="flex flex-wrap gap-1">
+                        {(
+                          [
+                            { id: 'open', label: 'All Open' },
+                            { id: 'detected', label: 'Initial Attempt Due' },
+                            { id: 'repair_attempted', label: 'Repair Needed' },
+                            { id: 'pending_confirmation', label: 'Confirmation Due' },
+                            { id: 'dor', label: 'On DOR' },
+                            { id: 'repaired', label: 'Confirmed Closed' },
+                          ] as const
+                        ).map(pill => (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setLeakQueueFilter(pill.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                              leakQueueFilter === pill.id
+                                ? 'bg-teal-600 text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.05]'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={leakSearch}
+                        onChange={e => setLeakSearch(e.target.value)}
+                        placeholder="Search tag, component, or facility..."
+                        className={`${inputClass} sm:w-64`}
+                      />
+                    </div>
+
+                    {filteredMasterLeaks.length === 0 ? (
+                      <div className={`${cardClass} py-16 text-center`}>
+                        <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          No leaks match this filter
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {filteredMasterLeaks.map(leak => {
+                          const fac = facilityMap.get(leak.facility_id);
+                          const meta = getLeakStatusMeta(leak.status);
+                          const dl = getNextActionDeadlineForLeak(leak);
+                          return (
+                            <div
+                              key={leak.id}
+                              className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm ${
+                                darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
+                              }`}
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                    {leak.leak_tag_id}
+                                  </span>
+                                  {fac && onOpenFacilityLdar ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        onClose();
+                                        onOpenFacilityLdar(fac);
+                                      }}
+                                      className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                                    >
+                                      {fac.name}
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs font-semibold text-teal-600 dark:text-teal-400">
+                                      {fac?.name || 'Facility'}
+                                    </span>
+                                  )}
+                                  <span className={`px-2 py-0.5 rounded-md text-xs font-semibold ${meta.badgeClass}`}>
+                                    {meta.label}
+                                  </span>
+                                  {dl.dueDate && (
+                                    <span
+                                      className={`text-xs font-semibold ${
+                                        dl.isOverdue
+                                          ? 'text-rose-600 dark:text-rose-400'
+                                          : 'text-slate-600 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {dl.label}: {formatDate(dl.dueDate)}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  {leak.component_type}
+                                  {leak.component_size ? ` (${leak.component_size})` : ''}
+                                  {leak.equipment_unit ? ` · ${leak.equipment_unit}` : ''}
+                                  {leak.location_description ? ` · ${leak.location_description}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {leak.status === 'pending_confirmation' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingLeak(leak);
+                                      setLeakInitialSection('confirm');
+                                      setShowLeakModal(true);
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
+                                  >
+                                    Verify Closed
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingLeak(leak);
+                                    setLeakInitialSection(
+                                      leak.status === 'pending_confirmation' ? 'confirm' : 'repair',
+                                    );
+                                    setShowLeakModal(true);
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-semibold transition-colors"
+                                >
+                                  Manage Leak
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : activeTab === 'dor' ? (
+                  <div className="space-y-4 max-w-6xl mx-auto">
+                    <div
+                      className={`p-4 rounded-xl border ${
+                        darkMode
+                          ? 'border-purple-500/30 bg-purple-500/[0.07]'
+                          : 'border-purple-200 bg-purple-50/70'
+                      }`}
+                    >
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Delay of Repair (DOR) Governance Queue
+                      </h3>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                        Pending DOR submissions retain their original repair deadline until approved by an administrator.
+                      </p>
+                    </div>
+
+                    {scopedLeaks.filter(l => l.dor_status !== 'none').length === 0 ? (
+                      <div className={`${cardClass} py-16 text-center`}>
+                        <Clock className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          No active or historical Delay of Repair records
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {scopedLeaks
+                          .filter(l => l.dor_status !== 'none')
+                          .map(leak => {
+                            const fac = facilityMap.get(leak.facility_id);
+                            return (
+                              <div
+                                key={leak.id}
+                                className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm ${
+                                  darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
+                                }`}
+                              >
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                      {leak.leak_tag_id}
+                                    </span>
+                                    <span className="text-xs font-semibold text-teal-600 dark:text-teal-400">
+                                      {fac?.name}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md text-xs font-semibold ${
+                                        leak.dor_status === 'pending'
+                                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                          : leak.dor_status === 'approved'
+                                            ? 'bg-purple-500/15 text-purple-800 dark:text-purple-300'
+                                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                      }`}
+                                    >
+                                      DOR {leak.dor_status.toUpperCase()}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                                    Reason: <strong>{leak.dor_reason_code || 'Unspecified'}</strong>
+                                    {leak.dor_extended_due_date
+                                      ? ` · Extended Deadline: ${formatDate(leak.dor_extended_due_date)}`
+                                      : ''}
+                                    {leak.dor_parts_order_number ? ` · PO#: ${leak.dor_parts_order_number}` : ''}
+                                  </p>
+                                  {leak.dor_justification && (
+                                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                                      {leak.dor_justification}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {canApproveDor && leak.dor_status === 'pending' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickDorDecision(leak, 'approved')}
+                                        className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
+                                      >
+                                        Approve
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickDorDecision(leak, 'denied')}
+                                        className="px-3 py-1.5 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-xs font-semibold transition-colors"
+                                      >
+                                        Deny
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingLeak(leak);
+                                      setLeakInitialSection('dor');
+                                      setShowLeakModal(true);
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] hover:bg-slate-100 dark:hover:bg-white/[0.05] text-xs font-semibold transition-colors"
+                                  >
+                                    Inspect
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
+                ) : activeTab === 'calendar' ? (
+                  <div className="space-y-4 max-w-6xl mx-auto">
+                    <section className={`${cardClass} space-y-4`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setCalendarMonth(new Date(year, monthIdx - 1, 1))}
+                            className="p-2 rounded-lg border border-slate-300 dark:border-white/[0.12] hover:bg-slate-100 dark:hover:bg-white/[0.05]"
+                            aria-label="Previous month"
+                          >
+                            <ChevronLeft className="w-4 h-4" />
+                          </button>
+                          <h3 className="text-base font-bold min-w-[150px] text-center text-slate-900 dark:text-slate-100">
+                            {calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => setCalendarMonth(new Date(year, monthIdx + 1, 1))}
+                            className="p-2 rounded-lg border border-slate-300 dark:border-white/[0.12] hover:bg-slate-100 dark:hover:bg-white/[0.05]"
+                            aria-label="Next month"
+                          >
+                            <ChevronRight className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const [ty, tm] = todayIso.split('-').map(Number);
+                              setCalendarMonth(new Date(ty, tm - 1, 1));
+                              setSelectedCalendarIso(todayIso);
+                            }}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-xs font-semibold hover:bg-slate-100 dark:hover:bg-white/[0.05]"
+                          >
+                            Today
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-3 text-xs flex-wrap text-slate-600 dark:text-slate-300">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-teal-600" /> Survey Due
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" /> Completed
+                          </span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Leak Deadline
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
+                          <div key={d} className="py-1">
+                            {d}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+                        {calendarCells.map((iso, idx) => {
+                          if (!iso) {
+                            return (
+                              <div
+                                key={`empty-${idx}`}
+                                className="h-14 sm:h-24 rounded-xl bg-slate-50/50 dark:bg-[#0F1623]/60"
+                              />
+                            );
+                          }
+                          const evs = calendarEventsByIso.get(iso) || [];
+                          const isSelected = selectedCalendarIso === iso;
+                          const isToday = iso === todayIso;
+                          return (
+                            <button
+                              key={iso}
+                              type="button"
+                              onClick={() => setSelectedCalendarIso(isSelected ? null : iso)}
+                              className={`h-14 sm:h-24 p-1.5 sm:p-2 rounded-xl border text-left flex flex-col justify-between sm:justify-start overflow-hidden transition-colors ${
+                                isSelected
+                                  ? 'border-teal-500 ring-2 ring-teal-500/25 bg-teal-500/[0.08]'
+                                  : isToday
+                                    ? 'border-teal-500/60 bg-slate-50 dark:bg-[#182234]/70'
+                                    : darkMode
+                                      ? 'border-white/[0.08] bg-[#182234]/40 hover:border-white/[0.2]'
+                                      : 'border-slate-200/90 bg-slate-50/40 hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between w-full">
+                                <span
+                                  className={`text-xs font-bold ${
+                                    isToday ? 'text-teal-600 dark:text-teal-400' : 'text-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  {Number(iso.slice(8, 10))}
+                                </span>
+                                {evs.length > 0 && (
+                                  <span className="sm:hidden px-1 rounded-full bg-teal-600 text-white text-[10px] font-bold">
+                                    {evs.length}
+                                  </span>
+                                )}
+                              </div>
+                              {evs.length > 0 && (
+                                <div className="flex sm:hidden items-center gap-0.5">
+                                  {evs.slice(0, 4).map((ev, i) => (
+                                    <span key={i} className={`w-2 h-2 rounded-full ${ev.tone}`} />
+                                  ))}
+                                </div>
+                              )}
+                              <div className="hidden sm:block mt-1 space-y-0.5 overflow-hidden">
+                                {evs.slice(0, 2).map((ev, i) => (
+                                  <div
+                                    key={i}
+                                    className={`px-1.5 py-0.5 rounded text-[10px] text-white truncate ${ev.tone}`}
+                                  >
+                                    {ev.title}
+                                  </div>
+                                ))}
+                                {evs.length > 2 && (
+                                  <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
+                                    +{evs.length - 2} more
+                                  </div>
+                                )}
                               </div>
                             </button>
                           );
                         })}
                       </div>
-                    </div>
+                    </section>
 
-                    {/* Panel 2: Leak & Repair 4-Stage Status */}
-                    <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-sm font-bold">Leak & Repair Lifecycle Stages</h3>
-                        <span className="text-[11px] text-gray-400">Click to inspect</span>
-                      </div>
-                      <div className="space-y-2">
-                        {(
-                          [
-                            { label: 'Initial Attempt Needed (FAAR)', count: kpis.leakStages.detected, tone: 'bg-red-500', filter: 'detected' as const, tab: 'leaks' as const },
-                            { label: 'Repair Needed (Rework)', count: kpis.leakStages.repair_attempted, tone: 'bg-orange-500', filter: 'repair_attempted' as const, tab: 'leaks' as const },
-                            { label: 'Confirmation Needed (Re-Monitor)', count: kpis.leakStages.pending_confirmation, tone: 'bg-blue-500', filter: 'pending_confirmation' as const, tab: 'leaks' as const },
-                            { label: 'Delay of Repair (DOR)', count: kpis.leakStages.dor, tone: 'bg-purple-500', filter: 'dor' as const, tab: 'dor' as const },
-                            { label: 'Confirmed Repaired (Closed)', count: kpis.leakStages.repaired, tone: 'bg-emerald-500', filter: 'repaired' as const, tab: 'leaks' as const },
-                          ]
-                        ).map(item => (
-                          <button
-                            key={item.label}
-                            type="button"
-                            onClick={() => {
-                              if (item.tab === 'dor') {
-                                setActiveTab('dor');
-                              } else {
-                                setLeakQueueFilter(item.filter);
-                                setActiveTab('leaks');
-                              }
-                            }}
-                            className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-gray-50 hover:bg-gray-100 dark:bg-gray-700/50 dark:hover:bg-gray-700 text-xs transition-colors text-left"
-                          >
-                            <div className="flex items-center gap-2">
-                              <span className={`w-2.5 h-2.5 rounded-full ${item.tone}`} />
-                              <span className="font-medium">{item.label}</span>
-                            </div>
-                            <span className="font-bold text-sm">{item.count}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Panel 3: Leaking Components Breakdown */}
-                    <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 space-y-3">
-                      <h3 className="text-sm font-bold">Open Leaks by Component Type</h3>
-                      {kpis.componentBreakdown.length === 0 ? (
-                        <div className="py-10 text-center text-xs text-gray-500 dark:text-gray-400">
-                          <CheckCircle2 className="w-7 h-7 text-emerald-500 mx-auto mb-1.5" />
-                          No active fugitive component leaks across filtered sites.
-                        </div>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {kpis.componentBreakdown.map(([comp, cnt]) => {
-                            const pct =
-                              kpis.openLeaksCount > 0
-                                ? Math.round((cnt / kpis.openLeaksCount) * 100)
-                                : 0;
-                            return (
-                              <div key={comp}>
-                                <div className="flex justify-between text-xs mb-1">
-                                  <span className="font-medium">{comp}</span>
-                                  <span className="font-bold">
-                                    {cnt} ({pct}%)
-                                  </span>
-                                </div>
-                                <div className="h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden">
-                                  <div className="h-full bg-amber-500" style={{ width: `${pct}%` }} />
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Interactive Facility Schedule Table */}
-                  <div className="rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
-                    <div className="px-4 py-3 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-bold">
-                          Facility Compliance Windows ({drilledFacilities.length})
-                        </h3>
-                        <span className="text-xs text-gray-500 dark:text-gray-400">
-                          Click any site to open LDAR schedule, surveys & leaks
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {onCreateLdarRoute && drilledFacilities.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const ids = drilledFacilities.map(d => d.facility.id);
-                              onClose();
-                              onCreateLdarRoute(ids);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
-                            title="Generate an optimized LDAR route from the currently filtered facilities"
-                          >
-                            <Route className="w-3.5 h-3.5" />
-                            Build Route ({drilledFacilities.length})
-                          </button>
-                        )}
-                        <input
-                          type="text"
-                          value={facilityDrillSearch}
-                          onChange={e => setFacilityDrillSearch(e.target.value)}
-                          placeholder="Search facility, county, or ID..."
-                          className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 text-xs sm:w-64"
-                        />
-                      </div>
-                    </div>
-                    <div className="max-h-80 overflow-y-auto divide-y divide-gray-200 dark:divide-gray-700">
-                      {(showAllDrilledFacilities ? drilledFacilities : drilledFacilities.slice(0, 60)).map(({ facility, compliance }) => (
-                        <button
-                          key={facility.id}
-                          type="button"
-                          onClick={() => {
-                            if (onOpenFacilityLdar) {
-                              onClose();
-                              onOpenFacilityLdar(facility);
-                            }
-                          }}
-                          className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-gray-50 dark:hover:bg-gray-800/60"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold truncate">{facility.name}</div>
-                            <div className="text-xs text-gray-500 dark:text-gray-400">
-                              {LDAR_FREQUENCY_LABELS[compliance.frequency]} · {compliance.method}
-                              {compliance.lastSurveyDate
-                                ? ` · Last: ${formatDate(compliance.lastSurveyDate)}`
-                                : ' · No survey yet'}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            {compliance.openLeaksCount > 0 && (
-                              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300">
-                                {compliance.openLeaksCount} leak{compliance.openLeaksCount === 1 ? '' : 's'}
-                              </span>
-                            )}
-                            <span
-                              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                                compliance.status === 'overdue'
-                                  ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
-                                  : compliance.status === 'due_soon_30' || compliance.status === 'pending_initial'
-                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
-                                    : compliance.status === 'due_60'
-                                      ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
-                                      : compliance.status === 'exempt'
-                                        ? 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
-                                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                              }`}
+                    {selectedCalendarIso && (
+                      <section className={`${cardClass} space-y-2.5`}>
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Events on {formatDate(selectedCalendarIso)}
+                        </h4>
+                        {(calendarEventsByIso.get(selectedCalendarIso) || []).length === 0 ? (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            No scheduled deadlines or completed surveys on this date.
+                          </p>
+                        ) : (
+                          (calendarEventsByIso.get(selectedCalendarIso) || []).map((ev, i) => (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => {
+                                if (ev.leak) {
+                                  setEditingLeak(ev.leak);
+                                  setLeakInitialSection(
+                                    ev.leak.status === 'pending_confirmation' ? 'confirm' : 'repair',
+                                  );
+                                  setShowLeakModal(true);
+                                } else if (ev.facilityId && onOpenFacilityLdar) {
+                                  const targetFac = facilityMap.get(ev.facilityId);
+                                  if (targetFac) {
+                                    onClose();
+                                    onOpenFacilityLdar(targetFac);
+                                  }
+                                }
+                              }}
+                              className="w-full flex items-center justify-between text-xs py-2 px-3 rounded-lg hover:bg-slate-100 dark:hover:bg-white/[0.05] text-left transition-colors"
                             >
-                              {compliance.label}
-                            </span>
-                          </div>
-                        </button>
-                      ))}
+                              <span className="font-semibold text-teal-600 dark:text-teal-400 hover:underline">
+                                {ev.title}
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-300">{ev.subtitle}</span>
+                            </button>
+                          ))
+                        )}
+                      </section>
+                    )}
+                  </div>
+                ) : (
+                  /* Tab 5: Cameras & Certifications */
+                  <div className="space-y-4 max-w-6xl mx-auto">
+                    <div className={`${cardClass} flex items-center justify-between gap-3 flex-wrap`}>
+                      <div>
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          OGI Cameras, Method 21 Analyzers &amp; Operator Certifications
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Track FLIR / OGI camera calibration dates, Appendix K daily verification checks, and technician qualifications.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddEquip(v => !v)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Register Camera / Cert
+                      </button>
                     </div>
-                    {drilledFacilities.length > 60 && (
-                      <div className="px-4 py-2 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 text-center">
+
+                    {showAddEquip && (
+                      <div className={`${cardClass} grid grid-cols-1 sm:grid-cols-3 gap-4 items-end`}>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                            Category
+                          </label>
+                          <select
+                            value={eqCategory}
+                            onChange={e => setEqCategory(e.target.value as any)}
+                            className={`${inputClass} w-full`}
+                          >
+                            <option value="ogi_camera">OGI Thermal Camera</option>
+                            <option value="method21_analyzer">Method 21 FID / TVA Analyzer</option>
+                            <option value="cal_gas">Calibration Gas Cylinder</option>
+                            <option value="inspector_cert">Inspector Appendix K / OGI Cert</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                            Name / Identifier *
+                          </label>
+                          <input
+                            type="text"
+                            value={eqName}
+                            onChange={e => setEqName(e.target.value)}
+                            placeholder="e.g. FLIR GF320 Unit #1"
+                            className={`${inputClass} w-full`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                            Model
+                          </label>
+                          <input
+                            type="text"
+                            value={eqModel}
+                            onChange={e => setEqModel(e.target.value)}
+                            placeholder="FLIR GF320"
+                            className={`${inputClass} w-full`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                            Serial / Cert #
+                          </label>
+                          <input
+                            type="text"
+                            value={eqSerial}
+                            onChange={e => setEqSerial(e.target.value)}
+                            placeholder="SN-64501982"
+                            className={`${inputClass} w-full`}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
+                            Assigned Tech / Expiration
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="text"
+                              value={eqAssignedTo}
+                              onChange={e => setEqAssignedTo(e.target.value)}
+                              placeholder="Tech name"
+                              className={`${inputClass} w-1/2`}
+                            />
+                            <input
+                              type="date"
+                              value={eqExpDate}
+                              onChange={e => setEqExpDate(e.target.value)}
+                              className={`${inputClass} w-1/2`}
+                            />
+                          </div>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => setShowAllDrilledFacilities(v => !v)}
-                          className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                          disabled={savingEquip}
+                          onClick={handleAddEquipment}
+                          className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
                         >
-                          {showAllDrilledFacilities
-                            ? 'Show first 60 facilities'
-                            : `Show all ${drilledFacilities.length} facilities`}
+                          {savingEquip ? 'Saving...' : 'Save Record'}
                         </button>
                       </div>
                     )}
-                  </div>
-                </div>
-              ) : activeTab === 'leaks' ? (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap gap-1.5">
-                      {(
-                        [
-                          { id: 'open', label: 'All Open' },
-                          { id: 'detected', label: 'Initial Attempt Due' },
-                          { id: 'repair_attempted', label: 'Repair Needed' },
-                          { id: 'pending_confirmation', label: 'Confirmation Due' },
-                          { id: 'dor', label: 'On DOR' },
-                          { id: 'repaired', label: 'Confirmed Closed' },
-                        ] as const
-                      ).map(pill => (
-                        <button
-                          key={pill.id}
-                          type="button"
-                          onClick={() => setLeakQueueFilter(pill.id)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                            leakQueueFilter === pill.id
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
-                          }`}
-                        >
-                          {pill.label}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      type="text"
-                      value={leakSearch}
-                      onChange={e => setLeakSearch(e.target.value)}
-                      placeholder="Search tag, component, or facility..."
-                      className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs w-64"
-                    />
-                  </div>
 
-                  {filteredMasterLeaks.length === 0 ? (
-                    <div className="py-16 text-center rounded-xl border border-dashed border-gray-300 dark:border-gray-700">
-                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
-                      <p className="text-sm font-semibold">No leaks match this filter</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {filteredMasterLeaks.map(leak => {
-                        const fac = facilityMap.get(leak.facility_id);
-                        const meta = getLeakStatusMeta(leak.status);
-                        const dl = getNextActionDeadlineForLeak(leak);
-                        return (
-                          <div
-                            key={leak.id}
-                            className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                          >
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-sm font-bold">{leak.leak_tag_id}</span>
-                                {fac && onOpenFacilityLdar ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onClose();
-                                      onOpenFacilityLdar(fac);
-                                    }}
-                                    className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                                  >
-                                    {fac.name}
-                                  </button>
-                                ) : (
-                                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                                    {fac?.name || 'Facility'}
-                                  </span>
-                                )}
-                                <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${meta.badgeClass}`}>
-                                  {meta.label}
-                                </span>
-                                {dl.dueDate && (
-                                  <span
-                                    className={`text-xs font-semibold ${
-                                      dl.isOverdue ? 'text-red-600 dark:text-red-400' : 'text-gray-600 dark:text-gray-300'
-                                    }`}
-                                  >
-                                    {dl.label}: {formatDate(dl.dueDate)}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-gray-500 dark:text-gray-400">
-                                {leak.component_type}
-                                {leak.component_size ? ` (${leak.component_size})` : ''}
-                                {leak.equipment_unit ? ` · ${leak.equipment_unit}` : ''}
-                                {leak.location_description ? ` · ${leak.location_description}` : ''}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {leak.status === 'pending_confirmation' && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingLeak(leak);
-                                    setLeakInitialSection('confirm');
-                                    setShowLeakModal(true);
-                                  }}
-                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                                >
-                                  Verify Closed
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingLeak(leak);
-                                  setLeakInitialSection(
-                                    leak.status === 'pending_confirmation' ? 'confirm' : 'repair',
-                                  );
-                                  setShowLeakModal(true);
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                              >
-                                Manage Leak
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ) : activeTab === 'dor' ? (
-                <div className="space-y-5">
-                  <div className="p-4 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/40 dark:bg-purple-900/15">
-                    <h3 className="text-sm font-bold text-purple-900 dark:text-purple-100">
-                      Delay of Repair (DOR) Governance Queue
-                    </h3>
-                    <p className="text-xs text-purple-700 dark:text-purple-300 mt-0.5">
-                      Pending DOR submissions retain their original 30-day repair deadline until approved by an administrator.
-                    </p>
-                  </div>
-
-                  {scopedLeaks.filter(l => l.dor_status !== 'none').length === 0 ? (
-                    <div className="py-16 text-center rounded-xl border border-dashed border-gray-300 dark:border-gray-700">
-                      <Clock className="w-8 h-8 text-gray-400 mx-auto mb-2" />
-                      <p className="text-sm font-semibold">No active or historical Delay of Repair records</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {scopedLeaks
-                        .filter(l => l.dor_status !== 'none')
-                        .map(leak => {
-                          const fac = facilityMap.get(leak.facility_id);
+                    {equipment.length === 0 ? (
+                      <div className={`${cardClass} py-16 text-center`}>
+                        <ShieldCheck className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          No OGI cameras or certifications registered yet
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                          Registered cameras appear automatically in the LDAR Survey workspace dropdown.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                        {equipment.map(item => {
+                          const daysLeft = diffDaysFromToday(item.expiration_date);
+                          const qaToday = item.daily_qa_verified_date === todayIso;
                           return (
                             <div
-                              key={leak.id}
-                              className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                              key={item.id}
+                              className={`${cardClass} flex items-start justify-between gap-3`}
                             >
                               <div className="space-y-1">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-sm font-bold">{leak.leak_tag_id}</span>
-                                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                                    {fac?.name}
+                                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                    {item.name}
                                   </span>
-                                  <span
-                                    className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                      leak.dor_status === 'pending'
-                                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
-                                        : leak.dor_status === 'approved'
-                                          ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300'
-                                          : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
-                                    }`}
-                                  >
-                                    DOR {leak.dor_status.toUpperCase()}
+                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-[#182234] dark:text-slate-300">
+                                    {item.item_category.replace('_', ' ').toUpperCase()}
                                   </span>
+                                  {daysLeft !== null && daysLeft < 30 && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                                      <AlertTriangle className="w-3 h-3" />
+                                      {daysLeft < 0 ? 'Expired' : `Expires in ${daysLeft}d`}
+                                    </span>
+                                  )}
                                 </div>
-                                <p className="text-xs text-gray-600 dark:text-gray-300">
-                                  Reason: <strong>{leak.dor_reason_code || 'Unspecified'}</strong>
-                                  {leak.dor_extended_due_date
-                                    ? ` · Extended Deadline: ${formatDate(leak.dor_extended_due_date)}`
-                                    : ''}
-                                  {leak.dor_parts_order_number
-                                    ? ` · PO#: ${leak.dor_parts_order_number}`
-                                    : ''}
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  {item.model ? `${item.model} · ` : ''}
+                                  {item.serial_number ? `SN: ${item.serial_number} · ` : ''}
+                                  {item.assigned_to ? `Assigned: ${item.assigned_to}` : ''}
                                 </p>
-                                {leak.dor_justification && (
-                                  <p className="text-xs text-gray-500 dark:text-gray-400">
-                                    {leak.dor_justification}
+                                {item.expiration_date && (
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Cert Expiration: {formatDate(item.expiration_date)}
                                   </p>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                {canApproveDor && leak.dor_status === 'pending' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickDorDecision(leak, 'approved')}
-                                      className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold"
-                                    >
-                                      Approve
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickDorDecision(leak, 'denied')}
-                                      className="px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-700 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/20 text-xs font-semibold"
-                                    >
-                                      Deny
-                                    </button>
-                                  </>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {(item.item_category === 'ogi_camera' ||
+                                  item.item_category === 'method21_analyzer') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleVerifyDailyQa(item.id)}
+                                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
+                                      qaToday
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-teal-600 text-white hover:bg-teal-500'
+                                    }`}
+                                  >
+                                    {qaToday ? 'QA Verified Today' : 'Mark Daily QA'}
+                                  </button>
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setEditingLeak(leak);
-                                    setLeakInitialSection('dor');
-                                    setShowLeakModal(true);
-                                  }}
-                                  className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-xs font-semibold"
+                                  onClick={() => handleDeleteEquipment(item.id)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 transition-colors"
                                 >
-                                  Inspect
+                                  <Trash2 className="w-4 h-4" />
                                 </button>
                               </div>
                             </div>
                           );
                         })}
-                    </div>
-                  )}
-                </div>
-              ) : activeTab === 'calendar' ? (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCalendarMonth(new Date(year, monthIdx - 1, 1))}
-                        className="p-2 rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800"
-                        aria-label="Previous month"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                      <h3 className="text-base font-bold min-w-[150px] text-center">
-                        {calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setCalendarMonth(new Date(year, monthIdx + 1, 1))}
-                        className="p-2 rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800"
-                        aria-label="Next month"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const [ty, tm] = todayIso.split('-').map(Number);
-                          setCalendarMonth(new Date(ty, tm - 1, 1));
-                          setSelectedCalendarIso(todayIso);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-xs font-semibold hover:bg-gray-100 dark:hover:bg-gray-800"
-                      >
-                        Today
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-3 text-xs flex-wrap">
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-full bg-teal-600" /> Survey Due
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" /> Completed
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Leak Deadline
-                      </span>
-                    </div>
+                      </div>
+                    )}
                   </div>
-
-                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center text-xs font-semibold text-gray-500">
-                    {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => (
-                      <div key={d} className="py-1">
-                        {d}
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
-                    {calendarCells.map((iso, idx) => {
-                      if (!iso) {
-                        return <div key={`empty-${idx}`} className="h-14 sm:h-24 rounded-lg bg-gray-50/40 dark:bg-gray-800/20" />;
-                      }
-                      const evs = calendarEventsByIso.get(iso) || [];
-                      const isSelected = selectedCalendarIso === iso;
-                      const isToday = iso === todayIso;
-                      return (
-                        <button
-                          key={iso}
-                          type="button"
-                          onClick={() => setSelectedCalendarIso(isSelected ? null : iso)}
-                          className={`h-14 sm:h-24 p-1 sm:p-1.5 rounded-xl border text-left flex flex-col justify-between sm:justify-start overflow-hidden transition-colors ${
-                            isSelected
-                              ? 'border-teal-500 ring-2 ring-teal-500/30 bg-teal-50/30 dark:bg-teal-900/15'
-                              : isToday
-                                ? 'border-blue-400 dark:border-blue-500'
-                                : 'border-gray-200 dark:border-gray-700 hover:border-gray-400'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between w-full">
-                            <span className={`text-xs font-bold ${isToday ? 'text-blue-600 dark:text-blue-400' : ''}`}>
-                              {Number(iso.slice(8, 10))}
-                            </span>
-                            {evs.length > 0 && (
-                              <span className="sm:hidden px-1 rounded-full bg-teal-600 text-white text-[10px] font-bold">
-                                {evs.length}
-                              </span>
-                            )}
-                          </div>
-                          {/* Mobile compact event dots */}
-                          {evs.length > 0 && (
-                            <div className="flex sm:hidden items-center gap-0.5">
-                              {evs.slice(0, 4).map((ev, i) => (
-                                <span key={i} className={`w-2 h-2 rounded-full ${ev.tone}`} />
-                              ))}
-                            </div>
-                          )}
-                          {/* Desktop event pills */}
-                          <div className="hidden sm:block mt-1 space-y-0.5 overflow-hidden">
-                            {evs.slice(0, 2).map((ev, i) => (
-                              <div
-                                key={i}
-                                className={`px-1.5 py-0.5 rounded text-[10px] text-white truncate ${ev.tone}`}
-                              >
-                                {ev.title}
-                              </div>
-                            ))}
-                            {evs.length > 2 && (
-                              <div className="text-[10px] text-gray-500 dark:text-gray-400 font-semibold">
-                                +{evs.length - 2} more
-                              </div>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {selectedCalendarIso && (
-                    <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 space-y-2">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500">
-                        Events on {formatDate(selectedCalendarIso)}
-                      </h4>
-                      {(calendarEventsByIso.get(selectedCalendarIso) || []).length === 0 ? (
-                        <p className="text-xs text-gray-500">No scheduled deadlines or completed surveys on this date.</p>
-                      ) : (
-                        (calendarEventsByIso.get(selectedCalendarIso) || []).map((ev, i) => (
-                          <button
-                            key={i}
-                            type="button"
-                            onClick={() => {
-                              if (ev.leak) {
-                                setEditingLeak(ev.leak);
-                                setLeakInitialSection(
-                                  ev.leak.status === 'pending_confirmation' ? 'confirm' : 'repair',
-                                );
-                                setShowLeakModal(true);
-                              } else if (ev.facilityId && onOpenFacilityLdar) {
-                                const targetFac = facilityMap.get(ev.facilityId);
-                                if (targetFac) {
-                                  onClose();
-                                  onOpenFacilityLdar(targetFac);
-                                }
-                              }
-                            }}
-                            className="w-full flex items-center justify-between text-xs py-1.5 px-2 rounded-lg hover:bg-gray-200/70 dark:hover:bg-gray-700/60 text-left transition-colors"
-                          >
-                            <span className="font-semibold text-teal-700 dark:text-teal-300 hover:underline">
-                              {ev.title}
-                            </span>
-                            <span className="text-gray-500 dark:text-gray-300">{ev.subtitle}</span>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                /* Tab 5: Cameras & Certifications */
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-sm font-bold">
-                        OGI Cameras, Method 21 Analyzers & Operator Certifications
-                      </h3>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">
-                        Track FLIR / OGI camera calibration dates, Appendix K daily verification checks, and technician qualifications.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddEquip(v => !v)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Register Camera / Cert
-                    </button>
-                  </div>
-
-                  {showAddEquip && (
-                    <div className="p-4 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/40 dark:bg-teal-900/15 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">Category</label>
-                        <select
-                          value={eqCategory}
-                          onChange={e => setEqCategory(e.target.value as any)}
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                        >
-                          <option value="ogi_camera">OGI Thermal Camera</option>
-                          <option value="method21_analyzer">Method 21 FID / TVA Analyzer</option>
-                          <option value="cal_gas">Calibration Gas Cylinder</option>
-                          <option value="inspector_cert">Inspector Appendix K / OGI Cert</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">Name / Identifier *</label>
-                        <input
-                          type="text"
-                          value={eqName}
-                          onChange={e => setEqName(e.target.value)}
-                          placeholder="e.g. FLIR GF320 Unit #1"
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">Model</label>
-                        <input
-                          type="text"
-                          value={eqModel}
-                          onChange={e => setEqModel(e.target.value)}
-                          placeholder="FLIR GF320"
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">Serial / Cert #</label>
-                        <input
-                          type="text"
-                          value={eqSerial}
-                          onChange={e => setEqSerial(e.target.value)}
-                          placeholder="SN-64501982"
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold mb-1">Assigned Tech / Expiration</label>
-                        <div className="flex gap-1.5">
-                          <input
-                            type="text"
-                            value={eqAssignedTo}
-                            onChange={e => setEqAssignedTo(e.target.value)}
-                            placeholder="Tech name"
-                            className="w-1/2 px-2.5 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                          />
-                          <input
-                            type="date"
-                            value={eqExpDate}
-                            onChange={e => setEqExpDate(e.target.value)}
-                            className="w-1/2 px-2.5 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                          />
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={savingEquip}
-                        onClick={handleAddEquipment}
-                        className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                      >
-                        {savingEquip ? 'Saving...' : 'Save Record'}
-                      </button>
-                    </div>
-                  )}
-
-                  {equipment.length === 0 ? (
-                    <div className="py-16 text-center rounded-xl border border-dashed border-gray-300 dark:border-gray-700">
-                      <ShieldCheck className="w-8 h-8 text-gray-400 mx-auto mb-2" />
-                      <p className="text-sm font-semibold">No OGI cameras or certifications registered yet</p>
-                      <p className="text-xs text-gray-500 mt-1">
-                        Registered cameras appear automatically in the LDAR Survey modal dropdown.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {equipment.map(item => {
-                        const daysLeft = diffDaysFromToday(item.expiration_date);
-                        const qaToday = item.daily_qa_verified_date === todayIso;
-                        return (
-                          <div
-                            key={item.id}
-                            className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 flex items-start justify-between gap-3"
-                          >
-                            <div className="space-y-1">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="text-sm font-bold">{item.name}</span>
-                                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 dark:bg-gray-800">
-                                  {item.item_category.replace('_', ' ').toUpperCase()}
-                                </span>
-                                {daysLeft !== null && daysLeft < 30 && (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300">
-                                    <AlertTriangle className="w-3 h-3" />
-                                    {daysLeft < 0 ? 'Expired' : `Expires in ${daysLeft}d`}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-gray-500 dark:text-gray-400">
-                                {item.model ? `${item.model} · ` : ''}
-                                {item.serial_number ? `SN: ${item.serial_number} · ` : ''}
-                                {item.assigned_to ? `Assigned: ${item.assigned_to}` : ''}
-                              </p>
-                              {item.expiration_date && (
-                                <p className="text-xs text-gray-500">
-                                  Cert Expiration: {formatDate(item.expiration_date)}
-                                </p>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {(item.item_category === 'ogi_camera' ||
-                                item.item_category === 'method21_analyzer') && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleVerifyDailyQa(item.id)}
-                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${
-                                    qaToday
-                                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                                      : 'bg-teal-600 text-white hover:bg-teal-700'
-                                  }`}
-                                >
-                                  {qaToday ? 'QA Verified Today' : 'Mark Daily QA'}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteEquipment(item.id)}
-                                className="p-1.5 rounded-lg text-gray-400 hover:text-red-600"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
         </div>

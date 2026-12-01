@@ -14,6 +14,9 @@ import {
   AlertTriangle,
   Trash2,
   Building2,
+  ChevronDown,
+  ChevronRight,
+  SlidersHorizontal,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import LDARSitePlanSection from './LDARSitePlanSection';
@@ -116,6 +119,7 @@ export default function LDARFacilityDetailModal({
   );
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleSavedToast, setScheduleSavedToast] = useState(false);
+  const [showAllRegulations, setShowAllRegulations] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   // Inventory state
@@ -325,17 +329,47 @@ export default function LDARFacilityDetailModal({
 
   const statusBadgeTone =
     compliance.status === 'overdue'
-      ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
       : compliance.status === 'due_soon_30' || compliance.status === 'pending_initial'
-        ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
+        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
         : compliance.status === 'due_60'
-          ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+          ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
           : compliance.status === 'exempt'
-            ? 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
-            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300';
+            ? 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
 
   const publishedWalkingPathUrl =
     facility.ldar_observation_path_data?.annotated_pdf_url || facility.ldar_site_plan_url || null;
+
+  const cardClass = darkMode
+    ? 'rounded-xl border border-white/[0.08] bg-[#111827] p-5 sm:p-6 shadow-sm'
+    : 'rounded-xl border border-slate-200/90 bg-white p-5 sm:p-6 shadow-sm';
+
+  const inputClass = darkMode
+    ? 'w-full px-3 py-2 rounded-lg border border-white/[0.11] bg-[#182234] focus:bg-[#1E293B] text-slate-100 placeholder:text-slate-500 text-sm focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition-colors'
+    : 'w-full px-3 py-2 rounded-lg border border-slate-300/90 bg-slate-50/70 focus:bg-white text-slate-900 placeholder:text-slate-400 text-sm focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/20 transition-colors';
+
+  const labelClass = 'block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5';
+
+  const navItems = [
+    { id: 'schedule' as const, label: 'Schedule & Rules', icon: Calendar, badge: null, alert: false },
+    { id: 'surveys' as const, label: 'Surveys', icon: ShieldCheck, badge: surveys.length, alert: false },
+    {
+      id: 'leaks' as const,
+      label: 'Leaks & Repairs',
+      icon: Flame,
+      badge: openLeaks.length > 0 ? openLeaks.length : leaks.length > 0 ? leaks.length : null,
+      alert: openLeaks.length > 0,
+    },
+    { id: 'site_plan' as const, label: 'Site Plan & Path', icon: Navigation, badge: null, alert: false },
+    {
+      id: 'inventory' as const,
+      label: 'Equipment & Units',
+      icon: Cpu,
+      badge: equipmentUnits.length > 0 ? equipmentUnits.length : null,
+      alert: false,
+    },
+  ];
 
   return (
     <>
@@ -344,63 +378,78 @@ export default function LDARFacilityDetailModal({
           role="dialog"
           aria-modal="true"
           aria-label={`LDAR Details for ${facility.name}`}
-          className="fixed inset-0 z-[1000000] flex items-center justify-center p-0 md:p-4 bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-[1000000] flex items-center justify-center p-0 sm:p-3 lg:p-5 bg-slate-950/75 backdrop-blur-md"
           onClick={onClose}
         >
           <div
-            className={`relative w-full max-w-5xl h-[100dvh] md:h-[90dvh] md:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
-              darkMode ? 'bg-gray-900 border-gray-700 text-white' : 'bg-white border-gray-200 text-gray-900'
+            className={`relative w-full max-w-[1480px] h-[100dvh] sm:h-[calc(100dvh-1.5rem)] lg:h-[calc(100dvh-2.5rem)] sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
+              darkMode
+                ? 'bg-[#0B0F17] border-white/[0.09] text-slate-100'
+                : 'bg-slate-50 border-slate-200/90 text-slate-900'
             }`}
             onClick={e => e.stopPropagation()}
           >
-            {/* Header */}
+            {/* Slim Top Workspace Bar */}
             <div
-              className={`px-5 py-3.5 pt-[max(0.875rem,env(safe-area-inset-top))] md:pt-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                darkMode ? 'bg-gray-800/80 border-gray-700' : 'bg-gray-50 border-gray-200'
+              className={`px-4 sm:px-6 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0 ${
+                darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
               }`}
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="w-8 h-8 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
-                    <Wind className="w-4 h-4" />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  title="Close facility workspace"
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+                <div className="h-4 w-px bg-slate-200 dark:bg-white/[0.1] hidden sm:block shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                    <span>LDAR Facilities</span>
+                    <ChevronRight className="w-3 h-3 shrink-0 opacity-60" />
+                    <span className="truncate">{facility.county || 'Site Workspace'}</span>
+                    {facility.camino_facility_id && (
+                      <>
+                        <ChevronRight className="w-3 h-3 shrink-0 opacity-60" />
+                        <span className="truncate">
+                          {facilityIdLabel.short}: {facility.camino_facility_id}
+                        </span>
+                      </>
+                    )}
                   </div>
-                  <h2 className="text-lg font-bold truncate">{facility.name}</h2>
-                  <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${statusBadgeTone}`}>
-                    {compliance.label}
-                  </span>
-                  {openLeaks.length > 0 && (
-                    <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-600 text-white">
-                      {openLeaks.length} Open Leak{openLeaks.length === 1 ? '' : 's'}
+                  <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                    <Wind className="w-4 h-4 text-teal-500 shrink-0" />
+                    <h2 className="text-sm sm:text-base font-bold tracking-tight truncate">
+                      {facility.name}
+                    </h2>
+                    <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${statusBadgeTone}`}>
+                      {compliance.label}
                     </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400 mt-1 flex-wrap">
-                  {facility.camino_facility_id && (
-                    <span>
-                      {facilityIdLabel.short}: <strong>{facility.camino_facility_id}</strong>
-                    </span>
-                  )}
-                  {facility.county && <span>County: {facility.county}</span>}
-                  <span>
-                    Schedule: <strong>{LDAR_FREQUENCY_LABELS[frequency]}</strong> ({primaryMethod})
-                  </span>
-                  {onOpenGeneralFacilityModal && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenGeneralFacilityModal(facility);
-                      }}
-                      className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline font-medium"
-                    >
-                      <Building2 className="w-3.5 h-3.5" />
-                      All Facility Tabs
-                    </button>
-                  )}
+                    {openLeaks.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-600 text-white">
+                        {openLeaks.length} Open Leak{openLeaks.length === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                {onOpenGeneralFacilityModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenGeneralFacilityModal(facility);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors"
+                  >
+                    <Building2 className="w-3.5 h-3.5" />
+                    All Facility Tabs
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -408,7 +457,7 @@ export default function LDARFacilityDetailModal({
                     setLeakInitialSection('details');
                     setShowLeakModal(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 text-xs font-semibold transition-colors"
                 >
                   <Flame className="w-3.5 h-3.5" />
                   Tag Leak
@@ -419,766 +468,987 @@ export default function LDARFacilityDetailModal({
                     setEditingSurvey(null);
                     setShowSurveyModal(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Log Survey
                 </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="p-2 rounded-lg text-gray-500 hover:bg-gray-200/70 dark:text-gray-400 dark:hover:bg-gray-700"
-                >
-                  <X className="w-5 h-5" />
-                </button>
               </div>
             </div>
 
-            {/* Navigation Tabs */}
-            <div
-              className={`px-5 border-b flex items-center gap-1 overflow-x-auto ${
-                darkMode ? 'bg-gray-800/40 border-gray-700' : 'bg-white border-gray-200'
-              }`}
-            >
-              {(
-                [
-                  { id: 'schedule', label: 'Schedule & Regulations', icon: Calendar },
-                  { id: 'surveys', label: `Surveys (${surveys.length})`, icon: ShieldCheck },
-                  {
-                    id: 'leaks',
-                    label: `Leaks & Repairs (${openLeaks.length} open)`,
-                    icon: Flame,
-                  },
-                  { id: 'site_plan', label: 'Site Plan & Walking Path', icon: Navigation },
-                  { id: 'inventory', label: 'Equipment & Components', icon: Cpu },
-                ] as const
-              ).map(tab => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`flex items-center gap-1.5 px-3.5 py-3 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
-                      active
-                        ? 'border-teal-600 text-teal-600 dark:border-teal-400 dark:text-teal-400'
-                        : 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Content Area */}
-            <div className="flex-1 overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:pb-5">
-              {saveError && (
-                <div className="mb-4 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
-                  <span>{saveError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSaveError(null)}
-                    className="text-red-500 hover:text-red-700 font-semibold"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              )}
-              {activeTab === 'schedule' && (
-                <div className="space-y-5">
-                  {/* Compliance Window Banner */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div className="p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/50">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 block">
-                        Last Routine Survey
-                      </span>
-                      <span className="text-sm font-bold mt-1 block">
-                        {compliance.lastSurveyDate ? formatDate(compliance.lastSurveyDate) : 'None Logged'}
-                      </span>
-                    </div>
-                    <div className="p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/50">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 block">
-                        Earliest Window Open
-                      </span>
-                      <span className="text-sm font-bold mt-1 block">
-                        {compliance.windowStartDate ? formatDate(compliance.windowStartDate) : 'Open Now'}
-                      </span>
-                    </div>
-                    <div className="p-3.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/50">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 block">
-                        Regulatory Hard Due Date
-                      </span>
-                      <span className="text-sm font-bold mt-1 block">
-                        {compliance.nextDueDate ? formatDate(compliance.nextDueDate) : 'Set Below'}
-                      </span>
-                    </div>
-                    <div className="p-3.5 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/50 dark:bg-teal-900/20">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-teal-700 dark:text-teal-300 block">
-                        Strictest Leak Timeline
-                      </span>
-                      <span className="text-sm font-bold text-teal-800 dark:text-teal-200 mt-1 block">
-                        {strictestRules.faarDays}d FAAR · {strictestRules.finalRepairDays}d Repair
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Schedule Configuration Form */}
-                  <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-4">
-                    <h3 className="text-sm font-bold">Facility LDAR Monitoring Configuration</h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Monitoring Frequency
-                        </label>
-                        <select
-                          value={frequency}
-                          onChange={e => handleFrequencyChange(e.target.value as LDARSurveyFrequency)}
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
+            {/* Master-Detail Workspace Body */}
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+              {/* Mobile Horizontal Nav Strip */}
+              <div
+                className={`lg:hidden px-4 border-b flex items-center gap-1 overflow-x-auto shrink-0 ${
+                  darkMode ? 'bg-[#0F1623] border-white/[0.07]' : 'bg-white border-slate-200/90'
+                }`}
+              >
+                {navItems.map(tab => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`flex items-center gap-1.5 px-3 py-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition-colors ${
+                        active
+                          ? 'border-teal-500 text-teal-600 dark:text-teal-400'
+                          : 'border-transparent text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{tab.label}</span>
+                      {tab.badge !== null && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            tab.alert
+                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                              : 'bg-slate-200/80 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
+                          }`}
                         >
-                          {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
-                            <option key={k} value={k}>
-                              {lbl}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Primary Survey Method
-                        </label>
-                        <select
-                          value={primaryMethod}
-                          onChange={e => setPrimaryMethod(e.target.value as LDARSurveyMethod)}
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                        >
-                          {LDAR_SURVEY_METHODS.map(m => (
-                            <option key={m} value={m}>
-                              {m}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Facility Classification
-                        </label>
-                        <select
-                          value={facilityType}
-                          onChange={e => setFacilityType(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                        >
-                          {LDAR_FACILITY_TYPES.map(ft => (
-                            <option key={ft} value={ft}>
-                              {ft}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Region / Basin
-                        </label>
-                        <input
-                          type="text"
-                          value={regionBasin}
-                          onChange={e => setRegionBasin(e.target.value)}
-                          placeholder="e.g. Anadarko / SCOOP"
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Last Survey Date
-                        </label>
-                        <input
-                          type="date"
-                          value={lastSurveyDate}
-                          onChange={e => handleLastSurveyDateChange(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Next Survey Hard Due
-                        </label>
-                        <input
-                          type="date"
-                          value={nextSurveyDue}
-                          onChange={e => setNextSurveyDue(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                          Planned Shutdown (FSD)
-                        </label>
-                        <input
-                          type="date"
-                          value={plannedShutdownDate}
-                          onChange={e => setPlannedShutdownDate(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1.5">
-                        Applicable Federal & State LDAR Programs (Multi-Select)
-                      </label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {LDAR_REGULATIONS_CATALOG.map(reg => {
-                          const selected = regulations.includes(reg.code);
-                          return (
-                            <button
-                              key={reg.code}
-                              type="button"
-                              onClick={() =>
-                                setRegulations(prev =>
-                                  prev.includes(reg.code)
-                                    ? prev.filter(r => r !== reg.code)
-                                    : [...prev, reg.code],
-                                )
-                              }
-                              title={reg.label}
-                              className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
-                                selected
-                                  ? 'bg-teal-600 text-white border-teal-600'
-                                  : darkMode
-                                    ? 'bg-gray-800 text-gray-300 border-gray-700 hover:border-gray-500'
-                                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
-                              }`}
-                            >
-                              {reg.code}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-3 pt-1">
-                      {scheduleSavedToast && (
-                        <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                          <CheckCircle2 className="w-4 h-4" />
-                          Saved!
+                          {tab.badge}
                         </span>
                       )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Left Vertical Workspace Rail */}
+              <aside
+                className={`hidden lg:flex lg:w-64 xl:w-72 shrink-0 border-r flex-col justify-between overflow-y-auto p-4 gap-5 ${
+                  darkMode ? 'bg-[#0F1623] border-white/[0.08]' : 'bg-white/80 border-slate-200/90'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Facility LDAR Views
+                  </div>
+                  {navItems.map(tab => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold transition-colors ${
+                          active
+                            ? darkMode
+                              ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
+                              : 'bg-teal-50 text-teal-700 border border-teal-200'
+                            : 'border border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{tab.label}</span>
+                        </span>
+                        {tab.badge !== null && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                              tab.alert
+                                ? 'bg-rose-500/20 text-rose-600 dark:text-rose-300'
+                                : active
+                                  ? 'bg-teal-500/20 text-teal-700 dark:text-teal-200'
+                                  : 'bg-slate-200/80 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
+                            }`}
+                          >
+                            {tab.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Pinned Compliance Posture Card */}
+                <div
+                  className={`rounded-xl border p-3.5 space-y-2.5 text-xs ${
+                    darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
+                  }`}
+                >
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 block">
+                    Compliance Posture
+                  </span>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Cadence</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 text-right">
+                        {LDAR_FREQUENCY_LABELS[frequency]}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Method</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {primaryMethod}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Last Survey</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {compliance.lastSurveyDate ? formatDate(compliance.lastSurveyDate) : 'None'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-500 dark:text-slate-400">Hard Due</span>
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {compliance.nextDueDate ? formatDate(compliance.nextDueDate) : 'Unset'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-white/[0.06]">
+                      <span className="text-slate-500 dark:text-slate-400">Leak SLA</span>
+                      <span className="font-semibold text-teal-600 dark:text-teal-400">
+                        {strictestRules.faarDays}d / {strictestRules.finalRepairDays}d
+                      </span>
+                    </div>
+                  </div>
+                  {publishedWalkingPathUrl && (
+                    <a
+                      href={publishedWalkingPathUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-teal-500/30 bg-teal-500/10 text-teal-700 dark:text-teal-300 text-[11px] font-semibold hover:bg-teal-500/20 transition-colors mt-1"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Walking Path PDF
+                    </a>
+                  )}
+                </div>
+              </aside>
+
+              {/* Main Content Canvas */}
+              <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-8 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6">
+                <div className="max-w-5xl mx-auto space-y-5">
+                  {saveError && (
+                    <div className="rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        {saveError}
+                      </span>
                       <button
                         type="button"
-                        disabled={savingSchedule}
-                        onClick={handleSaveSchedule}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
+                        onClick={() => setSaveError(null)}
+                        className="text-rose-500 hover:text-rose-400 font-semibold"
                       >
-                        {savingSchedule && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        Save Schedule & Rules
+                        Dismiss
                       </button>
                     </div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {activeTab === 'surveys' && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold">LDAR Survey & Monitoring History</h3>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingSurvey(null);
-                        setShowSurveyModal(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      New Survey
-                    </button>
-                  </div>
+                  {activeTab === 'schedule' && (
+                    <div className="space-y-5">
+                      {/* Compliance Window KPI Strip */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                        <div
+                          className={`p-4 rounded-xl border ${
+                            darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90 shadow-sm'
+                          }`}
+                        >
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                            Last Routine Survey
+                          </span>
+                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 block">
+                            {compliance.lastSurveyDate ? formatDate(compliance.lastSurveyDate) : 'None Logged'}
+                          </span>
+                        </div>
+                        <div
+                          className={`p-4 rounded-xl border ${
+                            darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90 shadow-sm'
+                          }`}
+                        >
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                            Earliest Window Open
+                          </span>
+                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 block">
+                            {compliance.windowStartDate ? formatDate(compliance.windowStartDate) : 'Open Now'}
+                          </span>
+                        </div>
+                        <div
+                          className={`p-4 rounded-xl border ${
+                            darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90 shadow-sm'
+                          }`}
+                        >
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                            Regulatory Hard Due
+                          </span>
+                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 block">
+                            {compliance.nextDueDate ? formatDate(compliance.nextDueDate) : 'Set Below'}
+                          </span>
+                        </div>
+                        <div
+                          className={`p-4 rounded-xl border ${
+                            darkMode
+                              ? 'bg-teal-500/[0.08] border-teal-500/25'
+                              : 'bg-teal-50/70 border-teal-200 shadow-sm'
+                          }`}
+                        >
+                          <span className="text-[11px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-300 block">
+                            Strictest Leak SLA
+                          </span>
+                          <span className="text-sm font-bold text-teal-800 dark:text-teal-200 mt-1 block">
+                            {strictestRules.faarDays}d FAAR · {strictestRules.finalRepairDays}d Repair
+                          </span>
+                        </div>
+                      </div>
 
-                  {loadingRecords ? (
-                    <div className="py-12 text-center text-sm text-gray-500">Loading surveys...</div>
-                  ) : surveys.length === 0 ? (
-                    <div className="py-12 text-center rounded-xl border border-dashed border-gray-300 dark:border-gray-700">
-                      <Wind className="w-8 h-8 text-gray-400 mx-auto mb-2" />
-                      <p className="text-sm font-semibold">No LDAR surveys recorded yet</p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                        Click "Log Survey" to record an OGI, Appendix K, AVO, or Method 21 inspection.
-                      </p>
-                    </div>
-                  ) : (
-                    surveys.map(surv => (
-                      <div
-                        key={surv.id}
-                        className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-teal-400 transition-colors"
-                      >
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-bold">{formatDate(surv.survey_date)}</span>
-                            <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-300">
-                              {surv.survey_method} · {surv.survey_reason}
-                            </span>
-                            {surv.status === 'draft' ? (
-                              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-                                Draft
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
-                                Completed
-                              </span>
-                            )}
-                            {surv.leaks_found_count > 0 ? (
-                              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300">
-                                {surv.leaks_found_count} leak{surv.leaks_found_count === 1 ? '' : 's'} found
-                              </span>
-                            ) : (
-                              <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                                Zero leaks (Clean)
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-gray-500 dark:text-gray-400">
-                            Inspector: <strong>{surv.inspector_name}</strong>
-                            {surv.camera_model ? ` · Instrument: ${surv.camera_model}` : ''}
-                            {surv.temp_start_f != null ? ` · Temp: ${surv.temp_start_f}°F` : ''}
-                            {surv.wind_speed_avg_mph != null
-                              ? ` · Wind: ${surv.wind_speed_avg_mph} mph ${surv.wind_direction || ''}`
-                              : ''}
-                            {surv.sky_conditions ? ` (${surv.sky_conditions})` : ''}
+                      {/* Schedule Configuration Card */}
+                      <section className={cardClass}>
+                        <div className="mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Facility LDAR Monitoring Configuration
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Set routine survey cadence, primary instrument method, basin metadata, and planned shutdown date.
                           </p>
-                          {surv.notes && (
-                            <p className="text-xs text-gray-600 dark:text-gray-300">{surv.notes}</p>
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <div>
+                              <label className={labelClass}>Monitoring Frequency</label>
+                              <select
+                                value={frequency}
+                                onChange={e => handleFrequencyChange(e.target.value as LDARSurveyFrequency)}
+                                className={inputClass}
+                              >
+                                {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
+                                  <option key={k} value={k}>
+                                    {lbl}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className={labelClass}>Primary Survey Method</label>
+                              <select
+                                value={primaryMethod}
+                                onChange={e => setPrimaryMethod(e.target.value as LDARSurveyMethod)}
+                                className={inputClass}
+                              >
+                                {LDAR_SURVEY_METHODS.map(m => (
+                                  <option key={m} value={m}>
+                                    {m}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className={labelClass}>Facility Classification</label>
+                              <select
+                                value={facilityType}
+                                onChange={e => setFacilityType(e.target.value)}
+                                className={inputClass}
+                              >
+                                {LDAR_FACILITY_TYPES.map(ft => (
+                                  <option key={ft} value={ft}>
+                                    {ft}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                            <div>
+                              <label className={labelClass}>Region / Basin</label>
+                              <input
+                                type="text"
+                                value={regionBasin}
+                                onChange={e => setRegionBasin(e.target.value)}
+                                placeholder="e.g. Anadarko / SCOOP"
+                                className={inputClass}
+                              />
+                            </div>
+                            <div>
+                              <label className={labelClass}>Last Survey Date</label>
+                              <input
+                                type="date"
+                                value={lastSurveyDate}
+                                onChange={e => handleLastSurveyDateChange(e.target.value)}
+                                className={inputClass}
+                              />
+                            </div>
+                            <div>
+                              <label className={labelClass}>Next Survey Hard Due</label>
+                              <input
+                                type="date"
+                                value={nextSurveyDue}
+                                onChange={e => setNextSurveyDue(e.target.value)}
+                                className={inputClass}
+                              />
+                            </div>
+                            <div>
+                              <label className={labelClass}>Planned Shutdown (FSD)</label>
+                              <input
+                                type="date"
+                                value={plannedShutdownDate}
+                                onChange={e => setPlannedShutdownDate(e.target.value)}
+                                className={inputClass}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Applicable Programs Card with Progressive Disclosure */}
+                      <section className={cardClass}>
+                        <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
+                          <div>
+                            <h3 className="text-sm font-semibold flex items-center gap-2 text-slate-900 dark:text-slate-100">
+                              <SlidersHorizontal className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                              Applicable Federal &amp; State LDAR Programs ({regulations.length})
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              Strictest repair SLA ({strictestRules.governingRule}) automatically governs tagged leaks at this site.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowAllRegulations(prev => !prev)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+                          >
+                            <span>{showAllRegulations ? 'Done editing' : 'Edit programs'}</span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 transition-transform ${showAllRegulations ? 'rotate-180' : ''}`}
+                            />
+                          </button>
+                        </div>
+
+                        {!showAllRegulations ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {regulations.map(code => {
+                              const reg = LDAR_REGULATIONS_CATALOG.find(r => r.code === code);
+                              return (
+                                <span
+                                  key={code}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-teal-500/12 text-teal-700 dark:text-teal-300 border border-teal-500/25"
+                                >
+                                  {code}
+                                  {reg ? ` (${reg.faarDays}d/${reg.finalRepairDays}d)` : ''}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {LDAR_REGULATIONS_CATALOG.map(reg => {
+                              const selected = regulations.includes(reg.code);
+                              return (
+                                <button
+                                  key={reg.code}
+                                  type="button"
+                                  onClick={() =>
+                                    setRegulations(prev =>
+                                      prev.includes(reg.code)
+                                        ? prev.filter(r => r !== reg.code)
+                                        : [...prev, reg.code],
+                                    )
+                                  }
+                                  title={reg.label}
+                                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium border transition-colors ${
+                                    selected
+                                      ? 'bg-teal-600 text-white border-teal-600'
+                                      : darkMode
+                                        ? 'bg-[#182234] text-slate-300 border-white/[0.1] hover:border-white/[0.22]'
+                                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {reg.code} ({reg.faarDays}d/{reg.finalRepairDays}d)
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-3 pt-4 mt-4 border-t border-slate-100 dark:border-white/[0.06]">
+                          {scheduleSavedToast && (
+                            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                              <CheckCircle2 className="w-4 h-4" />
+                              Saved!
+                            </span>
                           )}
+                          <button
+                            type="button"
+                            disabled={savingSchedule}
+                            onClick={handleSaveSchedule}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                          >
+                            {savingSchedule && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            Save Schedule &amp; Rules
+                          </button>
+                        </div>
+                      </section>
+                    </div>
+                  )}
+
+                  {activeTab === 'surveys' && (
+                    <section className={cardClass}>
+                      <div className="flex items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
+                        <div>
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            LDAR Survey &amp; Monitoring History
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Complete audit log of OGI, Appendix K, Method 21, and AVO inspections at this site.
+                          </p>
                         </div>
                         <button
                           type="button"
                           onClick={() => {
-                            setEditingSurvey(surv);
+                            setEditingSurvey(null);
                             setShowSurveyModal(true);
                           }}
-                          className="px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-xs font-semibold hover:bg-gray-100 dark:hover:bg-gray-800 self-start sm:self-center"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
                         >
-                          View / Edit
+                          <Plus className="w-3.5 h-3.5" />
+                          New Survey
                         </button>
                       </div>
-                    ))
-                  )}
-                </div>
-              )}
 
-              {activeTab === 'leaks' && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1.5">
-                      {(
-                        [
-                          { id: 'open', label: `Open (${openLeaks.length})` },
-                          { id: 'dor', label: 'Delay of Repair (DOR)' },
-                          { id: 'all', label: `All History (${leaks.length})` },
-                        ] as const
-                      ).map(f => (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setLeakFilter(f.id)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                            leakFilter === f.id
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300'
+                      {loadingRecords ? (
+                        <div className="py-12 text-center text-sm text-slate-500">Loading surveys...</div>
+                      ) : surveys.length === 0 ? (
+                        <div className="py-12 text-center rounded-xl border border-dashed border-slate-200 dark:border-white/[0.1]">
+                          <Wind className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            No LDAR surveys recorded yet
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            Click &ldquo;Log Survey&rdquo; to record an OGI, Appendix K, AVO, or Method 21 inspection.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {surveys.map(surv => (
+                            <div
+                              key={surv.id}
+                              className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                                darkMode
+                                  ? 'border-white/[0.08] bg-[#182234]/50 hover:border-teal-500/40'
+                                  : 'border-slate-200/90 bg-slate-50/60 hover:border-teal-500/50'
+                              }`}
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                    {formatDate(surv.survey_date)}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                                    {surv.survey_method} · {surv.survey_reason}
+                                  </span>
+                                  {surv.status === 'draft' ? (
+                                    <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300">
+                                      Draft
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                      Completed
+                                    </span>
+                                  )}
+                                  {surv.leaks_found_count > 0 ? (
+                                    <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                                      {surv.leaks_found_count} leak{surv.leaks_found_count === 1 ? '' : 's'} found
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
+                                      Zero leaks (Clean)
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  Inspector: <strong className="text-slate-700 dark:text-slate-200">{surv.inspector_name}</strong>
+                                  {surv.camera_model ? ` · Instrument: ${surv.camera_model}` : ''}
+                                  {surv.temp_start_f != null ? ` · Temp: ${surv.temp_start_f}°F` : ''}
+                                  {surv.wind_speed_avg_mph != null
+                                    ? ` · Wind: ${surv.wind_speed_avg_mph} mph ${surv.wind_direction || ''}`
+                                    : ''}
+                                  {surv.sky_conditions ? ` (${surv.sky_conditions})` : ''}
+                                </p>
+                                {surv.notes && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300">{surv.notes}</p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSurvey(surv);
+                                  setShowSurveyModal(true);
+                                }}
+                                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-xs font-semibold hover:bg-slate-100 dark:hover:bg-white/[0.05] self-start sm:self-center shrink-0 transition-colors"
+                              >
+                                Open Survey
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {activeTab === 'leaks' && (
+                    <section className={cardClass}>
+                      <div className="flex items-center justify-between gap-3 flex-wrap mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
+                        <div
+                          className={`inline-flex rounded-lg p-1 border ${
+                            darkMode ? 'bg-[#182234] border-white/[0.08]' : 'bg-slate-100 border-slate-200/80'
                           }`}
                         >
-                          {f.label}
-                        </button>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingLeak(null);
-                        setLeakInitialSection('details');
-                        setShowLeakModal(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Tag New Leak
-                    </button>
-                  </div>
-
-                  {filteredLeaks.length === 0 ? (
-                    <div className="py-12 text-center rounded-xl border border-dashed border-gray-300 dark:border-gray-700">
-                      <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
-                      <p className="text-sm font-semibold">
-                        {leakFilter === 'open' ? 'Zero open leaks at this facility' : 'No matching leak records'}
-                      </p>
-                    </div>
-                  ) : (
-                    filteredLeaks.map(leak => {
-                      const meta = getLeakStatusMeta(leak.status);
-                      const nextDeadline = getNextActionDeadlineForLeak(leak);
-                      return (
-                        <div
-                          key={leak.id}
-                          className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          {(
+                            [
+                              { id: 'open', label: `Open (${openLeaks.length})` },
+                              { id: 'dor', label: 'Delay of Repair' },
+                              { id: 'all', label: `All History (${leaks.length})` },
+                            ] as const
+                          ).map(f => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => setLeakFilter(f.id)}
+                              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                                leakFilter === f.id
+                                  ? 'bg-teal-600 text-white shadow-sm'
+                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingLeak(null);
+                            setLeakInitialSection('details');
+                            setShowLeakModal(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold shadow-sm transition-colors"
                         >
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-sm font-bold">{leak.leak_tag_id}</span>
-                              <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${meta.badgeClass}`}>
-                                {meta.label}
-                              </span>
-                              <span className="text-xs font-medium text-gray-600 dark:text-gray-300">
-                                {leak.component_type}
-                                {leak.component_subtype ? ` (${leak.component_subtype})` : ''}
-                                {leak.component_size ? ` · ${leak.component_size}` : ''}
-                              </span>
-                              {nextDeadline.dueDate && (
-                                <span
-                                  className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                                    nextDeadline.isOverdue
-                                      ? 'text-red-600 dark:text-red-400'
-                                      : 'text-gray-600 dark:text-gray-300'
-                                  }`}
-                                >
-                                  {nextDeadline.isOverdue && <AlertTriangle className="w-3.5 h-3.5" />}
-                                  {nextDeadline.label}: {formatDate(nextDeadline.dueDate)}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-xs text-gray-500 dark:text-gray-400">
-                              Detected {formatDate(leak.detected_at)} via {leak.detection_method}
-                              {leak.equipment_unit ? ` · Unit: ${leak.equipment_unit}` : ''}
-                              {leak.location_description ? ` · ${leak.location_description}` : ''}
-                              {leak.estimated_co2e_mt_yr != null
-                                ? ` · Est. ${leak.estimated_co2e_mt_yr} MT CO2e/yr`
-                                : ''}
+                          <Plus className="w-3.5 h-3.5" />
+                          Tag New Leak
+                        </button>
+                      </div>
+
+                      {filteredLeaks.length === 0 ? (
+                        <div className="py-12 text-center rounded-xl border border-dashed border-slate-200 dark:border-white/[0.1]">
+                          <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            {leakFilter === 'open' ? 'Zero open leaks at this facility' : 'No matching leak records'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {filteredLeaks.map(leak => {
+                            const meta = getLeakStatusMeta(leak.status);
+                            const nextDeadline = getNextActionDeadlineForLeak(leak);
+                            return (
+                              <div
+                                key={leak.id}
+                                className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                                  darkMode
+                                    ? 'border-white/[0.08] bg-[#182234]/50'
+                                    : 'border-slate-200/90 bg-slate-50/60'
+                                }`}
+                              >
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                                      {leak.leak_tag_id}
+                                    </span>
+                                    <span className={`px-2 py-0.5 rounded-md text-xs font-semibold ${meta.badgeClass}`}>
+                                      {meta.label}
+                                    </span>
+                                    <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                                      {leak.component_type}
+                                      {leak.component_subtype ? ` (${leak.component_subtype})` : ''}
+                                      {leak.component_size ? ` · ${leak.component_size}` : ''}
+                                    </span>
+                                    {nextDeadline.dueDate && (
+                                      <span
+                                        className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                          nextDeadline.isOverdue
+                                            ? 'text-rose-600 dark:text-rose-400'
+                                            : 'text-slate-600 dark:text-slate-300'
+                                        }`}
+                                      >
+                                        {nextDeadline.isOverdue && <AlertTriangle className="w-3.5 h-3.5" />}
+                                        {nextDeadline.label}: {formatDate(nextDeadline.dueDate)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    Detected {formatDate(leak.detected_at)} via {leak.detection_method}
+                                    {leak.equipment_unit ? ` · Unit: ${leak.equipment_unit}` : ''}
+                                    {leak.location_description ? ` · ${leak.location_description}` : ''}
+                                    {leak.estimated_co2e_mt_yr != null
+                                      ? ` · Est. ${leak.estimated_co2e_mt_yr} MT CO2e/yr`
+                                      : ''}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {leak.status !== 'repaired' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingLeak(leak);
+                                          setLeakInitialSection('repair');
+                                          setShowLeakModal(true);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#182234] hover:bg-slate-50 dark:hover:bg-[#1E293B] text-xs font-semibold transition-colors"
+                                      >
+                                        Repair
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingLeak(leak);
+                                          setLeakInitialSection('confirm');
+                                          setShowLeakModal(true);
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
+                                      >
+                                        Confirm
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingLeak(leak);
+                                      setLeakInitialSection('details');
+                                      setShowLeakModal(true);
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-xs font-semibold hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors"
+                                  >
+                                    Open Tag
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {activeTab === 'site_plan' && (
+                    <div className="space-y-5">
+                      {publishedWalkingPathUrl && (
+                        <div
+                          className={`p-4 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
+                            darkMode
+                              ? 'border-teal-500/30 bg-teal-500/[0.07]'
+                              : 'border-teal-200 bg-teal-50/70'
+                          }`}
+                        >
+                          <div>
+                            <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              Field OGI Walking Path Ready
+                            </h4>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                              Open the annotated site plan PDF to follow the designated wellhead-to-combustor observation sequence.
                             </p>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {leak.status !== 'repaired' && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingLeak(leak);
-                                    setLeakInitialSection('repair');
-                                    setShowLeakModal(true);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                                >
-                                  Repair
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingLeak(leak);
-                                    setLeakInitialSection('confirm');
-                                    setShowLeakModal(true);
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                                >
-                                  Confirm
-                                </button>
-                              </>
-                            )}
+                          <a
+                            href={publishedWalkingPathUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Open Walking Path PDF
+                          </a>
+                        </div>
+                      )}
+
+                      <div
+                        className={`grid gap-6 items-start ${
+                          isAgencyAdmin ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'
+                        }`}
+                      >
+                        <LDARSitePlanSection
+                          facility={facility}
+                          darkMode={darkMode}
+                          onChange={() => {
+                            setRenderBump(n => n + 1);
+                            onFacilityUpdated();
+                          }}
+                        />
+                        <LDARObservationPathSection
+                          facility={facility}
+                          darkMode={darkMode}
+                          onChange={() => {
+                            setRenderBump(n => n + 1);
+                            onFacilityUpdated();
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {activeTab === 'inventory' && (
+                    <div className="space-y-5">
+                      {/* Sub-Facilities */}
+                      <section className={cardClass}>
+                        <div className="mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Sub-Facilities (Split Monitoring Frequencies)
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Partition a site when equipment groups have distinct schedules (e.g. Compression on Monthly OGI while Wellheads are Quarterly OGI).
+                          </p>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={newSubName}
+                              onChange={e => setNewSubName(e.target.value)}
+                              placeholder="Sub-facility name (e.g. Compressor Skid)"
+                              className={`${inputClass} flex-1 min-w-[180px] !py-1.5 !text-xs`}
+                            />
+                            <select
+                              value={newSubFreq}
+                              onChange={e => setNewSubFreq(e.target.value as LDARSurveyFrequency)}
+                              className={`${inputClass} !w-auto !py-1.5 !text-xs`}
+                            >
+                              {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
+                                <option key={k} value={k}>
+                                  {lbl}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={newSubMethod}
+                              onChange={e => setNewSubMethod(e.target.value as LDARSurveyMethod)}
+                              className={`${inputClass} !w-auto !py-1.5 !text-xs`}
+                            >
+                              {LDAR_SURVEY_METHODS.map(m => (
+                                <option key={m} value={m}>
+                                  {m}
+                                </option>
+                              ))}
+                            </select>
                             <button
                               type="button"
                               onClick={() => {
-                                setEditingLeak(leak);
-                                setLeakInitialSection('details');
-                                setShowLeakModal(true);
+                                if (!newSubName.trim()) return;
+                                setSubFacilities(prev => [
+                                  ...prev,
+                                  {
+                                    id: crypto.randomUUID(),
+                                    name: newSubName.trim(),
+                                    frequency: newSubFreq,
+                                    method: newSubMethod,
+                                  },
+                                ]);
+                                setNewSubName('');
                               }}
-                              className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 text-xs font-semibold hover:bg-gray-100 dark:hover:bg-gray-800"
+                              className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
                             >
-                              Details
+                              Add
                             </button>
                           </div>
+
+                          {subFacilities.length > 0 && (
+                            <div className="space-y-1.5">
+                              {subFacilities.map(sf => (
+                                <div
+                                  key={sf.id}
+                                  className={`flex items-center justify-between px-3.5 py-2.5 rounded-lg border text-xs ${
+                                    darkMode
+                                      ? 'bg-[#182234]/60 border-white/[0.08]'
+                                      : 'bg-slate-50 border-slate-200/80'
+                                  }`}
+                                >
+                                  <span>
+                                    <strong className="text-slate-900 dark:text-slate-100">{sf.name}</strong> ·{' '}
+                                    {LDAR_FREQUENCY_LABELS[sf.frequency]} ({sf.method})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSubFacilities(prev => prev.filter(x => x.id !== sf.id))}
+                                    className="text-rose-500 hover:text-rose-400"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
+                      </section>
 
-              {activeTab === 'site_plan' && (
-                <div className="space-y-5">
-                  {publishedWalkingPathUrl && (
-                    <div className="p-4 rounded-xl border border-purple-200 dark:border-purple-800 bg-purple-50/50 dark:bg-purple-900/20 flex items-center justify-between gap-3 flex-wrap">
-                      <div>
-                        <h4 className="text-sm font-bold text-purple-900 dark:text-purple-100">
-                          Field OGI Walking Path Ready
-                        </h4>
-                        <p className="text-xs text-purple-700 dark:text-purple-300">
-                          Open the annotated site plan PDF to follow the designated wellhead-to-combustor observation sequence.
-                        </p>
-                      </div>
-                      <a
-                        href={publishedWalkingPathUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Open Walking Path PDF
-                      </a>
-                    </div>
-                  )}
+                      {/* Process Units */}
+                      <section className={cardClass}>
+                        <div className="mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
+                          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            Equipment &amp; Process Units
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Tag vessels, separators, tanks, and compressors for one-click selection during leak tagging.
+                          </p>
+                        </div>
 
-                  <div
-                    className={`grid gap-6 items-start ${
-                      isAgencyAdmin ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
-                    }`}
-                  >
-                    <LDARSitePlanSection
-                      facility={facility}
-                      darkMode={darkMode}
-                      onChange={() => {
-                        setRenderBump(n => n + 1);
-                        onFacilityUpdated();
-                      }}
-                    />
-                    <LDARObservationPathSection
-                      facility={facility}
-                      darkMode={darkMode}
-                      onChange={() => {
-                        setRenderBump(n => n + 1);
-                        onFacilityUpdated();
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {activeTab === 'inventory' && (
-                <div className="space-y-5">
-                  {/* Sub-Facilities */}
-                  <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-3">
-                    <h3 className="text-sm font-bold">
-                      Sub-Facilities (Split Monitoring Frequencies)
-                    </h3>
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      Partition a site when equipment groups have distinct schedules (e.g. Compression on Monthly OGI while Wellheads are Quarterly OGI).
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="text"
-                        value={newSubName}
-                        onChange={e => setNewSubName(e.target.value)}
-                        placeholder="Sub-facility name (e.g. Compressor Skid)"
-                        className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                      />
-                      <select
-                        value={newSubFreq}
-                        onChange={e => setNewSubFreq(e.target.value as LDARSurveyFrequency)}
-                        className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                      >
-                        {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
-                          <option key={k} value={k}>
-                            {lbl}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={newSubMethod}
-                        onChange={e => setNewSubMethod(e.target.value as LDARSurveyMethod)}
-                        className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                      >
-                        {LDAR_SURVEY_METHODS.map(m => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!newSubName.trim()) return;
-                          setSubFacilities(prev => [
-                            ...prev,
-                            {
-                              id: crypto.randomUUID(),
-                              name: newSubName.trim(),
-                              frequency: newSubFreq,
-                              method: newSubMethod,
-                            },
-                          ]);
-                          setNewSubName('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold"
-                      >
-                        Add
-                      </button>
-                    </div>
-                    {subFacilities.length > 0 && (
-                      <div className="space-y-1.5">
-                        {subFacilities.map(sf => (
-                          <div
-                            key={sf.id}
-                            className="flex items-center justify-between px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-800 text-xs"
-                          >
-                            <span>
-                              <strong>{sf.name}</strong> · {LDAR_FREQUENCY_LABELS[sf.frequency]} ({sf.method})
-                            </span>
+                        <div className="space-y-3">
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="text"
+                              value={newUnitTag}
+                              onChange={e => setNewUnitTag(e.target.value)}
+                              placeholder="Unit Tag / Name (e.g. SEP-101, Oil Tank #2)"
+                              className={`${inputClass} flex-1 min-w-[180px] !py-1.5 !text-xs`}
+                            />
+                            <select
+                              value={newUnitType}
+                              onChange={e => setNewUnitType(e.target.value)}
+                              className={`${inputClass} !w-auto !py-1.5 !text-xs`}
+                            >
+                              {[
+                                'Wellhead',
+                                'Separator',
+                                'Heater Treater',
+                                'Oil Storage Tank',
+                                'Produced Water Tank',
+                                'Flare / Combustor',
+                                'Compressor',
+                                'VRU',
+                                'Dehydrator',
+                              ].map(t => (
+                                <option key={t} value={t}>
+                                  {t}
+                                </option>
+                              ))}
+                            </select>
                             <button
                               type="button"
-                              onClick={() => setSubFacilities(prev => prev.filter(x => x.id !== sf.id))}
-                              className="text-red-500 hover:text-red-700"
+                              onClick={() => {
+                                if (!newUnitTag.trim()) return;
+                                setEquipmentUnits(prev => [
+                                  ...prev,
+                                  {
+                                    id: crypto.randomUUID(),
+                                    unit_tag: newUnitTag.trim(),
+                                    equipment_type: newUnitType,
+                                    operating_status: 'active',
+                                  },
+                                ]);
+                                setNewUnitTag('');
+                              }}
+                              className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              Add Unit
                             </button>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
 
-                  {/* Process Units */}
-                  <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-3">
-                    <h3 className="text-sm font-bold">Equipment & Process Units</h3>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        type="text"
-                        value={newUnitTag}
-                        onChange={e => setNewUnitTag(e.target.value)}
-                        placeholder="Unit Tag / Name (e.g. SEP-101, Oil Tank #2)"
-                        className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                      />
-                      <select
-                        value={newUnitType}
-                        onChange={e => setNewUnitType(e.target.value)}
-                        className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-xs"
-                      >
-                        {[
-                          'Wellhead',
-                          'Separator',
-                          'Heater Treater',
-                          'Oil Storage Tank',
-                          'Produced Water Tank',
-                          'Flare / Combustor',
-                          'Compressor',
-                          'VRU',
-                          'Dehydrator',
-                        ].map(t => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!newUnitTag.trim()) return;
-                          setEquipmentUnits(prev => [
-                            ...prev,
-                            {
-                              id: crypto.randomUUID(),
-                              unit_tag: newUnitTag.trim(),
-                              equipment_type: newUnitType,
-                              operating_status: 'active',
-                            },
-                          ]);
-                          setNewUnitTag('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                      >
-                        Add Unit
-                      </button>
-                    </div>
-                    {equipmentUnits.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {equipmentUnits.map(u => (
-                          <div
-                            key={u.id}
-                            className="flex items-center justify-between px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 text-xs"
-                          >
-                            <span>
-                              <strong>{u.unit_tag}</strong> · {u.equipment_type}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setEquipmentUnits(prev => prev.filter(x => x.id !== u.id))}
-                              className="text-red-500 hover:text-red-700"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Subpart W Fugitive Component Counts */}
-                  <div className="p-4 rounded-xl border border-gray-200 dark:border-gray-700 space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <h3 className="text-sm font-bold">
-                        Estimated Fugitive Component Population (EPA Subpart W Baseline)
-                      </h3>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                          hasSavedCounts
-                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
-                            : 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300'
-                        }`}
-                      >
-                        {hasSavedCounts ? 'Saved Site Inventory' : 'Default Wellpad Estimate (Unsaved)'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {(
-                        [
-                          ['valves', 'Valves'],
-                          ['connectors', 'Connectors'],
-                          ['flanges', 'Flanges'],
-                          ['thief_hatches', 'Thief Hatches'],
-                          ['prvs', 'PRVs / Relief'],
-                          ['pneumatics', 'Pneumatic Devices'],
-                          ['pumps_compressors', 'Pumps / Compressors'],
-                          ['open_ended_lines', 'Open-Ended Lines'],
-                        ] as const
-                      ).map(([key, label]) => (
-                        <div key={key}>
-                          <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                            {label}
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={componentCounts[key]}
-                            onChange={e =>
-                              setComponentCounts(prev => ({
-                                ...prev,
-                                [key]: Math.max(0, Number(e.target.value) || 0),
-                              }))
-                            }
-                            className="w-full px-3 py-1.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm"
-                          />
+                          {equipmentUnits.length > 0 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {equipmentUnits.map(u => (
+                                <div
+                                  key={u.id}
+                                  className={`flex items-center justify-between px-3.5 py-2.5 rounded-lg border text-xs ${
+                                    darkMode
+                                      ? 'bg-[#182234]/60 border-white/[0.08]'
+                                      : 'bg-slate-50 border-slate-200/80'
+                                  }`}
+                                >
+                                  <span>
+                                    <strong className="text-slate-900 dark:text-slate-100">{u.unit_tag}</strong> ·{' '}
+                                    {u.equipment_type}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEquipmentUnits(prev => prev.filter(x => x.id !== u.id))}
+                                    className="text-rose-500 hover:text-rose-400"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      ))}
-                    </div>
+                      </section>
 
-                    <div className="flex items-center justify-end gap-3 pt-1">
-                      {inventorySavedToast && (
-                        <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                          <CheckCircle2 className="w-4 h-4" />
-                          Inventory saved!
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        disabled={savingInventory}
-                        onClick={handleSaveInventory}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
-                      >
-                        {savingInventory && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        Save Inventory & Component Counts
-                      </button>
+                      {/* Subpart W Fugitive Component Counts */}
+                      <section className={cardClass}>
+                        <div className="flex items-center justify-between gap-2 flex-wrap mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
+                          <div>
+                            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              Estimated Fugitive Component Population (EPA Subpart W Baseline)
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              Component population counts used for annual Subpart W GHG emissions reporting.
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold ${
+                              hasSavedCounts
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                            }`}
+                          >
+                            {hasSavedCounts ? 'Saved Site Inventory' : 'Default Wellpad Estimate'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                          {(
+                            [
+                              ['valves', 'Valves'],
+                              ['connectors', 'Connectors'],
+                              ['flanges', 'Flanges'],
+                              ['thief_hatches', 'Thief Hatches'],
+                              ['prvs', 'PRVs / Relief'],
+                              ['pneumatics', 'Pneumatic Devices'],
+                              ['pumps_compressors', 'Pumps / Compressors'],
+                              ['open_ended_lines', 'Open-Ended Lines'],
+                            ] as const
+                          ).map(([key, label]) => (
+                            <div key={key}>
+                              <label className={labelClass}>{label}</label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={componentCounts[key]}
+                                onChange={e =>
+                                  setComponentCounts(prev => ({
+                                    ...prev,
+                                    [key]: Math.max(0, Number(e.target.value) || 0),
+                                  }))
+                                }
+                                className={inputClass}
+                              />
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-3 pt-4 mt-4 border-t border-slate-100 dark:border-white/[0.06]">
+                          {inventorySavedToast && (
+                            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                              <CheckCircle2 className="w-4 h-4" />
+                              Inventory saved!
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={savingInventory}
+                            onClick={handleSaveInventory}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                          >
+                            {savingInventory && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                            Save Inventory &amp; Component Counts
+                          </button>
+                        </div>
+                      </section>
                     </div>
-                  </div>
+                  )}
                 </div>
-              )}
+              </div>
             </div>
           </div>
         </div>
