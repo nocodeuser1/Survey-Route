@@ -17,6 +17,8 @@ import {
   ChevronDown,
   ChevronRight,
   SlidersHorizontal,
+  MapPin,
+  Pencil,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import LDARSitePlanSection from './LDARSitePlanSection';
@@ -85,6 +87,37 @@ const DEFAULT_COUNTS: LDARComponentCounts = {
   open_ended_lines: 0,
 };
 
+const SUB_FACILITY_TYPES = [
+  'Compressor',
+  'Closed Vent System',
+  'Tank Battery',
+  'Separator',
+  'Wellhead',
+  'Flare / Combustor',
+  'Pneumatic / Pump',
+  'Other',
+] as const;
+
+function parseOptionalSubCoordinates(
+  rawLat: string,
+  rawLng: string,
+): { ok: true; latitude: number | null; longitude: number | null } | { ok: false; error: string } {
+  const latStr = rawLat.trim();
+  const lngStr = rawLng.trim();
+  if (!latStr && !lngStr) {
+    return { ok: true, latitude: null, longitude: null };
+  }
+  if (!latStr || !lngStr) {
+    return { ok: false, error: 'Enter both latitude and longitude, or leave both blank.' };
+  }
+  const lat = Number(latStr);
+  const lng = Number(lngStr);
+  if (!Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lng) || Math.abs(lng) > 180) {
+    return { ok: false, error: 'Coordinates must be valid (latitude -90 to 90, longitude -180 to 180).' };
+  }
+  return { ok: true, latitude: lat, longitude: lng };
+}
+
 export default function LDARFacilityDetailModal({
   facility,
   accountId,
@@ -148,8 +181,22 @@ export default function LDARFacilityDetailModal({
   const [newUnitTag, setNewUnitTag] = useState('');
   const [newUnitType, setNewUnitType] = useState('Separator');
   const [newSubName, setNewSubName] = useState('');
+  const [newSubType, setNewSubType] = useState<string>('Compressor');
   const [newSubFreq, setNewSubFreq] = useState<LDARSurveyFrequency>('monthly');
   const [newSubMethod, setNewSubMethod] = useState<LDARSurveyMethod>('OGI');
+  const [newSubDueDate, setNewSubDueDate] = useState('');
+  const [newSubLat, setNewSubLat] = useState('');
+  const [newSubLng, setNewSubLng] = useState('');
+  const [newSubError, setNewSubError] = useState<string | null>(null);
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
+  const [editSubName, setEditSubName] = useState('');
+  const [editSubType, setEditSubType] = useState<string>('Compressor');
+  const [editSubFreq, setEditSubFreq] = useState<LDARSurveyFrequency>('monthly');
+  const [editSubMethod, setEditSubMethod] = useState<LDARSurveyMethod>('OGI');
+  const [editSubDueDate, setEditSubDueDate] = useState('');
+  const [editSubLat, setEditSubLat] = useState('');
+  const [editSubLng, setEditSubLng] = useState('');
+  const [editSubError, setEditSubError] = useState<string | null>(null);
   const [savingInventory, setSavingInventory] = useState(false);
   const [inventorySavedToast, setInventorySavedToast] = useState(false);
 
@@ -1296,10 +1343,10 @@ export default function LDARFacilityDetailModal({
                       <section className={cardClass}>
                         <div className="mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
                           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            Sub-Facilities (Split Monitoring Frequencies)
+                            Sub-Facilities (Split Monitoring Frequencies &amp; Pad Map Pins)
                           </h3>
                           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            Partition a site when equipment groups have distinct schedules (e.g. Compression on Monthly OGI while Wellheads are Quarterly OGI).
+                            Partition a site when equipment groups have distinct schedules, due dates, or pad map pin coordinates (e.g. Compression on Monthly OGI while Wellheads are Quarterly OGI).
                           </p>
                         </div>
 
@@ -1308,13 +1355,30 @@ export default function LDARFacilityDetailModal({
                             <input
                               type="text"
                               value={newSubName}
-                              onChange={e => setNewSubName(e.target.value)}
+                              onChange={e => {
+                                setNewSubName(e.target.value);
+                                if (newSubError) setNewSubError(null);
+                              }}
                               placeholder="Sub-facility name (e.g. Compressor Skid)"
                               className={`${inputClass} flex-1 min-w-[180px] !py-1.5 !text-xs`}
                             />
                             <select
+                              value={newSubType}
+                              onChange={e => setNewSubType(e.target.value)}
+                              aria-label="Equipment / Group Type"
+                              title="Equipment / Group Type"
+                              className={`${inputClass} !w-auto !py-1.5 !text-xs`}
+                            >
+                              {SUB_FACILITY_TYPES.map(t => (
+                                <option key={t} value={t}>
+                                  {t}
+                                </option>
+                              ))}
+                            </select>
+                            <select
                               value={newSubFreq}
                               onChange={e => setNewSubFreq(e.target.value as LDARSurveyFrequency)}
+                              aria-label="Monitoring Frequency"
                               className={`${inputClass} !w-auto !py-1.5 !text-xs`}
                             >
                               {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
@@ -1326,6 +1390,7 @@ export default function LDARFacilityDetailModal({
                             <select
                               value={newSubMethod}
                               onChange={e => setNewSubMethod(e.target.value as LDARSurveyMethod)}
+                              aria-label="Monitoring Method"
                               className={`${inputClass} !w-auto !py-1.5 !text-xs`}
                             >
                               {LDAR_SURVEY_METHODS.map(m => (
@@ -1337,48 +1402,405 @@ export default function LDARFacilityDetailModal({
                             <button
                               type="button"
                               onClick={() => {
-                                if (!newSubName.trim()) return;
+                                if (!newSubName.trim()) {
+                                  setNewSubError('Enter a sub-facility name.');
+                                  return;
+                                }
+                                const coords = parseOptionalSubCoordinates(newSubLat, newSubLng);
+                                if (!coords.ok) {
+                                  setNewSubError(coords.error);
+                                  return;
+                                }
                                 setSubFacilities(prev => [
                                   ...prev,
                                   {
                                     id: crypto.randomUUID(),
                                     name: newSubName.trim(),
+                                    sub_type: newSubType || 'Compressor',
                                     frequency: newSubFreq,
                                     method: newSubMethod,
+                                    next_survey_due: newSubDueDate || null,
+                                    latitude: coords.latitude,
+                                    longitude: coords.longitude,
                                   },
                                 ]);
                                 setNewSubName('');
+                                setNewSubType('Compressor');
+                                setNewSubDueDate('');
+                                setNewSubLat('');
+                                setNewSubLng('');
+                                setNewSubError(null);
                               }}
-                              className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
+                              className="min-h-11 sm:min-h-0 px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
                             >
                               Add
                             </button>
                           </div>
 
+                          <div
+                            className={`flex flex-wrap items-end gap-2 p-2.5 rounded-lg border ${
+                              darkMode
+                                ? 'bg-[#182234]/40 border-white/[0.06]'
+                                : 'bg-slate-50/80 border-slate-200/70'
+                            }`}
+                          >
+                            <div className="min-w-[155px]">
+                              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                Next Due Date (optional)
+                              </label>
+                              <input
+                                type="date"
+                                value={newSubDueDate}
+                                onChange={e => setNewSubDueDate(e.target.value)}
+                                title="Next Due Date (optional)"
+                                className={`${inputClass} !py-1.5 !text-xs`}
+                              />
+                            </div>
+                            <div className="w-[130px] flex-1 sm:flex-none">
+                              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                Pin Latitude (optional)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={newSubLat}
+                                onChange={e => {
+                                  setNewSubLat(e.target.value);
+                                  if (newSubError) setNewSubError(null);
+                                }}
+                                placeholder="e.g. 31.84512"
+                                className={`${inputClass} !py-1.5 !text-xs`}
+                              />
+                            </div>
+                            <div className="w-[135px] flex-1 sm:flex-none">
+                              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                Pin Longitude (optional)
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={newSubLng}
+                                onChange={e => {
+                                  setNewSubLng(e.target.value);
+                                  if (newSubError) setNewSubError(null);
+                                }}
+                                placeholder="e.g. -102.36718"
+                                className={`${inputClass} !py-1.5 !text-xs`}
+                              />
+                            </div>
+                            {facility.latitude != null && facility.longitude != null && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (facility.latitude == null || facility.longitude == null) return;
+                                  setNewSubLat((facility.latitude + 0.00018).toFixed(6));
+                                  setNewSubLng((facility.longitude + 0.00018).toFixed(6));
+                                  setNewSubError(null);
+                                }}
+                                className="min-h-11 sm:min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] bg-white dark:bg-[#182234] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] text-xs font-medium transition-colors"
+                              >
+                                <MapPin className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                                Offset from Facility
+                              </button>
+                            )}
+                          </div>
+
+                          {newSubError && (
+                            <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                              {newSubError}
+                            </p>
+                          )}
+
                           {subFacilities.length > 0 && (
-                            <div className="space-y-1.5">
-                              {subFacilities.map(sf => (
-                                <div
-                                  key={sf.id}
-                                  className={`flex items-center justify-between px-3.5 py-2.5 rounded-lg border text-xs ${
-                                    darkMode
-                                      ? 'bg-[#182234]/60 border-white/[0.08]'
-                                      : 'bg-slate-50 border-slate-200/80'
-                                  }`}
-                                >
-                                  <span>
-                                    <strong className="text-slate-900 dark:text-slate-100">{sf.name}</strong> ·{' '}
-                                    {LDAR_FREQUENCY_LABELS[sf.frequency]} ({sf.method})
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSubFacilities(prev => prev.filter(x => x.id !== sf.id))}
-                                    className="text-rose-500 hover:text-rose-400"
+                            <div className="space-y-2">
+                              {subFacilities.map(sf => {
+                                const isEditing = editingSubId === sf.id;
+                                const hasPin = sf.latitude != null && sf.longitude != null;
+                                const editTypeOptions =
+                                  editSubType &&
+                                  !SUB_FACILITY_TYPES.includes(
+                                    editSubType as (typeof SUB_FACILITY_TYPES)[number],
+                                  )
+                                    ? [editSubType, ...SUB_FACILITY_TYPES]
+                                    : SUB_FACILITY_TYPES;
+
+                                return (
+                                  <div
+                                    key={sf.id}
+                                    className={`px-3.5 py-2.5 rounded-lg border text-xs ${
+                                      darkMode
+                                        ? 'bg-[#182234]/60 border-white/[0.08]'
+                                        : 'bg-slate-50 border-slate-200/80'
+                                    }`}
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              ))}
+                                    {isEditing ? (
+                                      <div className="space-y-2.5">
+                                        <div className="flex flex-wrap gap-2">
+                                          <input
+                                            type="text"
+                                            value={editSubName}
+                                            onChange={e => {
+                                              setEditSubName(e.target.value);
+                                              if (editSubError) setEditSubError(null);
+                                            }}
+                                            placeholder="Sub-facility name"
+                                            className={`${inputClass} flex-1 min-w-[160px] !py-1.5 !text-xs`}
+                                          />
+                                          <select
+                                            value={editSubType}
+                                            onChange={e => setEditSubType(e.target.value)}
+                                            aria-label="Edit Equipment / Group Type"
+                                            className={`${inputClass} !w-auto !py-1.5 !text-xs`}
+                                          >
+                                            {editTypeOptions.map(t => (
+                                              <option key={t} value={t}>
+                                                {t}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <select
+                                            value={editSubFreq}
+                                            onChange={e =>
+                                              setEditSubFreq(e.target.value as LDARSurveyFrequency)
+                                            }
+                                            aria-label="Edit Monitoring Frequency"
+                                            className={`${inputClass} !w-auto !py-1.5 !text-xs`}
+                                          >
+                                            {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
+                                              <option key={k} value={k}>
+                                                {lbl}
+                                              </option>
+                                            ))}
+                                          </select>
+                                          <select
+                                            value={editSubMethod}
+                                            onChange={e =>
+                                              setEditSubMethod(e.target.value as LDARSurveyMethod)
+                                            }
+                                            aria-label="Edit Monitoring Method"
+                                            className={`${inputClass} !w-auto !py-1.5 !text-xs`}
+                                          >
+                                            {LDAR_SURVEY_METHODS.map(m => (
+                                              <option key={m} value={m}>
+                                                {m}
+                                              </option>
+                                            ))}
+                                          </select>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-end gap-2">
+                                          <div className="min-w-[155px]">
+                                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                              Next Due Date (optional)
+                                            </label>
+                                            <input
+                                              type="date"
+                                              value={editSubDueDate}
+                                              onChange={e => setEditSubDueDate(e.target.value)}
+                                              title="Next Due Date (optional)"
+                                              className={`${inputClass} !py-1.5 !text-xs`}
+                                            />
+                                          </div>
+                                          <div className="w-[130px] flex-1 sm:flex-none">
+                                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                              Pin Latitude
+                                            </label>
+                                            <input
+                                              type="text"
+                                              inputMode="decimal"
+                                              value={editSubLat}
+                                              onChange={e => {
+                                                setEditSubLat(e.target.value);
+                                                if (editSubError) setEditSubError(null);
+                                              }}
+                                              placeholder="e.g. 31.84512"
+                                              className={`${inputClass} !py-1.5 !text-xs`}
+                                            />
+                                          </div>
+                                          <div className="w-[135px] flex-1 sm:flex-none">
+                                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                              Pin Longitude
+                                            </label>
+                                            <input
+                                              type="text"
+                                              inputMode="decimal"
+                                              value={editSubLng}
+                                              onChange={e => {
+                                                setEditSubLng(e.target.value);
+                                                if (editSubError) setEditSubError(null);
+                                              }}
+                                              placeholder="e.g. -102.36718"
+                                              className={`${inputClass} !py-1.5 !text-xs`}
+                                            />
+                                          </div>
+                                          {facility.latitude != null && facility.longitude != null && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                if (
+                                                  facility.latitude == null ||
+                                                  facility.longitude == null
+                                                ) {
+                                                  return;
+                                                }
+                                                setEditSubLat((facility.latitude + 0.00018).toFixed(6));
+                                                setEditSubLng((facility.longitude + 0.00018).toFixed(6));
+                                                setEditSubError(null);
+                                              }}
+                                              className="min-h-11 sm:min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] text-xs font-medium transition-colors"
+                                            >
+                                              <MapPin className="w-3 h-3 text-teal-500 shrink-0" />
+                                              Offset from Facility
+                                            </button>
+                                          )}
+                                          {(editSubLat.trim() !== '' || editSubLng.trim() !== '') && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditSubLat('');
+                                                setEditSubLng('');
+                                                setEditSubError(null);
+                                              }}
+                                              className="min-h-11 sm:min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] text-xs font-medium transition-colors"
+                                            >
+                                              Clear Pin
+                                            </button>
+                                          )}
+                                        </div>
+
+                                        {editSubError && (
+                                          <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">
+                                            {editSubError}
+                                          </p>
+                                        )}
+
+                                        <div className="flex items-center justify-end gap-2 pt-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingSubId(null);
+                                              setEditSubError(null);
+                                            }}
+                                            className="min-h-11 sm:min-h-0 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] text-xs font-semibold transition-colors"
+                                          >
+                                            Cancel
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (!editSubName.trim()) {
+                                                setEditSubError('Sub-facility name is required.');
+                                                return;
+                                              }
+                                              const coords = parseOptionalSubCoordinates(
+                                                editSubLat,
+                                                editSubLng,
+                                              );
+                                              if (!coords.ok) {
+                                                setEditSubError(coords.error);
+                                                return;
+                                              }
+                                              setSubFacilities(prev =>
+                                                prev.map(item =>
+                                                  item.id === sf.id
+                                                    ? {
+                                                        ...item,
+                                                        name: editSubName.trim(),
+                                                        sub_type: editSubType || 'Compressor',
+                                                        frequency: editSubFreq,
+                                                        method: editSubMethod,
+                                                        next_survey_due: editSubDueDate || null,
+                                                        latitude: coords.latitude,
+                                                        longitude: coords.longitude,
+                                                      }
+                                                    : item,
+                                                ),
+                                              );
+                                              setEditingSubId(null);
+                                              setEditSubError(null);
+                                            }}
+                                            className="min-h-11 sm:min-h-0 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
+                                          >
+                                            Save
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-start sm:items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                          {sf.sub_type && (
+                                            <span className="px-2 py-0.5 rounded bg-slate-200/80 text-slate-700 dark:bg-white/[0.08] dark:text-slate-200 text-[11px] font-semibold">
+                                              {sf.sub_type}
+                                            </span>
+                                          )}
+                                          <strong className="text-slate-900 dark:text-slate-100">
+                                            {sf.name}
+                                          </strong>
+                                          <span className="text-slate-600 dark:text-slate-300">
+                                            · {LDAR_FREQUENCY_LABELS[sf.frequency]} ({sf.method})
+                                          </span>
+                                          {sf.next_survey_due && (
+                                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[11px] font-medium">
+                                              Due: {formatDate(sf.next_survey_due)}
+                                            </span>
+                                          )}
+                                          {hasPin ? (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium">
+                                              <MapPin className="w-3 h-3 shrink-0" />
+                                              Mapped Pin: {sf.latitude!.toFixed(5)},{' '}
+                                              {sf.longitude!.toFixed(5)}
+                                            </span>
+                                          ) : (
+                                            <span className="px-2 py-0.5 rounded bg-slate-200/80 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300 text-[11px] font-medium">
+                                              Auto Pad Offset
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setEditingSubId(sf.id);
+                                              setEditSubName(sf.name);
+                                              setEditSubType(sf.sub_type || 'Compressor');
+                                              setEditSubFreq(sf.frequency);
+                                              setEditSubMethod(sf.method);
+                                              setEditSubDueDate(sf.next_survey_due || '');
+                                              setEditSubLat(
+                                                sf.latitude != null ? String(sf.latitude) : '',
+                                              );
+                                              setEditSubLng(
+                                                sf.longitude != null ? String(sf.longitude) : '',
+                                              );
+                                              setEditSubError(null);
+                                            }}
+                                            className="min-h-11 sm:min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-white/[0.12] text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-white/[0.06] text-[11px] font-semibold transition-colors"
+                                          >
+                                            <Pencil className="w-3 h-3" />
+                                            Edit
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label={`Delete ${sf.name}`}
+                                            onClick={() => {
+                                              setSubFacilities(prev =>
+                                                prev.filter(x => x.id !== sf.id),
+                                              );
+                                              if (editingSubId === sf.id) {
+                                                setEditingSubId(null);
+                                                setEditSubError(null);
+                                              }
+                                            }}
+                                            className="min-h-11 sm:min-h-0 p-2 sm:p-1.5 text-rose-500 hover:text-rose-400"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </div>

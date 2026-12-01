@@ -5,35 +5,94 @@ import L from 'leaflet';
 import 'leaflet-rotate';
 import { Square, Route, RefreshCw, Navigation, MapPin, Search, X, Menu, Building2, Navigation2, UserCog, CheckCircle, CheckSquare, Maximize2, Car, Crosshair, Home, SlidersHorizontal, Layers, ListFilter } from 'lucide-react';
 import { OptimizationResult } from '../services/routeOptimizer';
-import { HomeBase, supabase, UserSettings, Inspection, Facility, PlanRouteRunStop, RouteStatusScope } from '../lib/supabase';
+import { HomeBase, supabase, UserSettings, Inspection, Facility, PlanRouteRunStop, RouteStatusScope, LDARLeak, SPCCPlan, LDARFacilityInventory } from '../lib/supabase';
 import { getRouteGeometry } from '../services/osrm';
-import { formatTimeTo12Hour } from '../utils/timeFormat';
-import { getSunTimes, minutesTo12Hour } from '../utils/sunset';
-import { getNewestCompletedInspection, isFacilityInspectionCurrent, isInspectionValid } from '../utils/inspectionUtils';
+import { isFacilityInspectionCurrent } from '../utils/inspectionUtils';
 import { getRouteStatusRenderModel } from '../utils/routeStatus';
-import { getSPCCPlanStatus, isRecertificationActive } from '../utils/spccStatus';
-import { formatDate, nowInAccountTimeZone } from '../utils/dateUtils';
+import { getSPCCPlanStatus } from '../utils/spccStatus';
 import NavigationPopup from './NavigationPopup';
-import SearchInput from './SearchInput';
 import FacilityDetailModal from './FacilityDetailModal';
 import SPCCPlanDetailModal from './SPCCPlanDetailModal';
 import LDARFacilityDetailModal from './LDARFacilityDetailModal';
 import LDARSurveyModal from './LDARSurveyModal';
+import LDARLeakModal from './LDARLeakModal';
 import FacilityInspectionsManager from './FacilityInspectionsManager';
 import InspectionForm from './InspectionForm';
 import SpeedDisplay from './SpeedDisplay';
-import { getCoords } from '../utils/coordinates';
-import { canUserAccessLdarMode, facilityNeedsLdarAttention, getFacilityLdarCompliance, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
+import MapFilterPanel, { type RegionOptionCount } from './MapFilterPanel';
+import MapInvalidCoordsBanner, { type InvalidCoordFacilityItem } from './MapInvalidCoordsBanner';
+import MapLocationDrawer from './MapLocationDrawer';
+import { diagnoseCoordinates, getCoords, hasCoords } from '../utils/coordinates';
+import { canUserAccessLdarMode, facilityNeedsLdarAttention } from '../utils/ldar';
+import {
+  MAP_BUCKET_META,
+  createDefaultMapFilterState,
+  evaluateFacilityMapStatus,
+  pickWorstBucket,
+  resolveFacilityRegionLabel,
+  type FacilityMapEvaluation,
+  type MapComplianceBucket,
+  type MapEffectiveSurveyKind,
+  type MapFilterState,
+  type MapStatusLens,
+} from '../utils/mapStatusEngine';
+import {
+  buildMapLocationGroups,
+  type MapLocationGroup,
+} from '../utils/mapFacilityGrouping';
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { requestMapLocation } from '../utils/mapLocation';
 import {
+  cacheAccountLdarLeaks,
+  cacheAccountSpccPlans,
   enqueueFacilityCreate,
   enqueueFacilityPatch,
   generateOfflineUuid,
+  getCachedAccountLdarLeaks,
+  getCachedAccountSpccPlans,
   isOfflineNow,
   isOfflineOrNetworkError,
+  mergeLdarLeaksWithOfflineQueue,
+  mergeSpccPlansWithOfflineQueue,
 } from '../lib/offlineSyncEngine';
+
+type BaseMapLayer = 'satellite' | 'street' | 'topo';
+type LdarDetailTab = 'schedule' | 'surveys' | 'leaks' | 'site_plan' | 'inventory';
+
+function readSavedBaseMapLayer(): BaseMapLayer {
+  try {
+    const saved = localStorage.getItem('sr_map_base_layer');
+    if (saved === 'satellite' || saved === 'street' || saved === 'topo') {
+      return saved;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return 'satellite';
+}
+
+function readSavedDueSoonDays(kind: MapEffectiveSurveyKind): number | null {
+  try {
+    const key = kind === 'ldar' ? 'sr_map_due_ldar' : 'sr_map_due_default';
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return null;
+    return Math.max(1, Math.min(365, Math.round(parsed)));
+  } catch {
+    return null;
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 interface RouteMapProps {
   result: OptimizationResult | null;
@@ -70,6 +129,7 @@ interface RouteMapProps {
   onClearTargetCoords?: () => void;
   onFacilityPatch?: (id: string, patch: Record<string, any>) => void;
   onAddFacilityToRoute?: (facilityId: string) => boolean | Promise<boolean>;
+  onAddFacilitiesToRoute?: (facilityIds: string[]) => void | Promise<void>;
   navigationMode?: boolean;
   onNavigationModeChange?: (enabled: boolean) => void;
   onInspectionFormActiveChange?: (active: boolean) => void;
@@ -150,11 +210,11 @@ function findCurrentFacilityForRouteStop(
 const FOLLOW_START_ZOOM = 16;
 const FOLLOW_PAUSE_MS = 20_000;
 
-export default function RouteMap({ result, homeBase, nextRouteDayNumber, selectedDay = null, onReassignFacility, onBulkReassignFacilities, onRemoveFacilityFromRoute, isFullScreen = false, onUpdateRoute, accountId, settings, inspections = [], completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false, hideExternallyCompleted: false, hideCurrentLdar: false }, facilities = [], userId, teamNumber = 1, onFacilitiesChange, onFacilityPatch, onAddFacilityToRoute, onShowOnMap, targetCoords, onNavigateToView, onToggleHideCompleted, onToggleMarkerScope, onEnterFullscreen, onExitFullscreen, onClearTargetCoords, navigationMode: externalNavigationMode, onNavigationModeChange, onInspectionFormActiveChange, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, onManualInspectionCompletion, triggerFitBounds, onEditFacility, locationTracking: externalLocationTracking, onLocationTrackingChange, surveyType = 'all', surveyTypeKind, showOnlyRouteFacilities = false, planRouteStopsByFacilityId, routeStatusStopsByScope, routeStatusRunInitialized, onPlanRouteStopChange, planRouteSavingFacilityId }: RouteMapProps) {
+export default function RouteMap({ result, homeBase, nextRouteDayNumber, selectedDay = null, onReassignFacility, onBulkReassignFacilities, onRemoveFacilityFromRoute, isFullScreen = false, onUpdateRoute, accountId, settings, inspections = [], completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false, hideExternallyCompleted: false, hideCurrentLdar: false }, facilities = [], userId, teamNumber = 1, onFacilitiesChange, onFacilityPatch, onAddFacilityToRoute, onAddFacilitiesToRoute, onShowOnMap, targetCoords, onNavigateToView, onToggleHideCompleted, onToggleMarkerScope, onEnterFullscreen, onExitFullscreen, onClearTargetCoords, navigationMode: externalNavigationMode, onNavigationModeChange, onInspectionFormActiveChange, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, onManualInspectionCompletion, triggerFitBounds, onEditFacility, locationTracking: externalLocationTracking, onLocationTrackingChange, surveyType = 'all', surveyTypeKind, showOnlyRouteFacilities = false, planRouteStopsByFacilityId, routeStatusStopsByScope, routeStatusRunInitialized }: RouteMapProps) {
   const { user } = useAuth();
   const canAccessLdarMode = canUserAccessLdarMode(user?.email);
   const { isOnline } = useOnlineStatus();
-  const rawEffectiveKind: 'all' | 'spcc_inspection' | 'spcc_plan' | 'ldar' | 'custom' =
+  const rawEffectiveKind: MapEffectiveSurveyKind =
     surveyTypeKind ??
     (surveyType === 'spcc_plan'
       ? 'spcc_plan'
@@ -163,7 +223,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         : surveyType === 'ldar'
           ? 'ldar'
           : 'all');
-  const effectiveKind: 'all' | 'spcc_inspection' | 'spcc_plan' | 'ldar' | 'custom' =
+  const effectiveKind: MapEffectiveSurveyKind =
     rawEffectiveKind === 'ldar' && !canAccessLdarMode ? 'all' : rawEffectiveKind;
   const mapRef = useRef<L.Map | null>(null);
   const homeBaseRef = useRef(homeBase);
@@ -172,9 +232,145 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   const mapWrapperRef = useRef<HTMLDivElement>(null);
   const [isMapActive, setIsMapActive] = useState(false);
   const [mapReady, setMapReady] = useState(false);
+  const [mapZoom, setMapZoom] = useState<number>(4);
+  const [baseMapLayer, setBaseMapLayer] = useState<BaseMapLayer>(() => readSavedBaseMapLayer());
+  const baseTileLayersRef = useRef<L.Layer[]>([]);
   const [userLocation, setUserLocation] = useState<L.LatLng | null>(null);
   const userLocationRef = useRef<L.LatLng | null>(null);
   const userMarkerRef = useRef<L.Marker | null>(null);
+
+  const handleBaseMapLayerChange = useCallback((next: BaseMapLayer) => {
+    setBaseMapLayer(next);
+    try {
+      localStorage.setItem('sr_map_base_layer', next);
+    } catch {
+      // ignore storage access errors
+    }
+  }, []);
+
+  // Offline-safe domain hydration for LDAR leaks & multi-berm SPCC plans
+  const [accountLeaks, setAccountLeaks] = useState<LDARLeak[]>([]);
+  const [accountSpccPlans, setAccountSpccPlans] = useState<SPCCPlan[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!accountId) {
+      setAccountLeaks([]);
+      setAccountSpccPlans([]);
+      return;
+    }
+
+    const hydrateDomainRecords = async () => {
+      try {
+        if (canAccessLdarMode) {
+          const cachedLeaks = await getCachedAccountLdarLeaks(accountId);
+          const mergedLeaks = await mergeLdarLeaksWithOfflineQueue(accountId, cachedLeaks);
+          if (!cancelled) setAccountLeaks(mergedLeaks);
+        } else if (!cancelled) {
+          setAccountLeaks([]);
+        }
+      } catch {
+        // ignore IndexedDB read errors
+      }
+
+      try {
+        const cachedPlans = await getCachedAccountSpccPlans(accountId);
+        const mergedPlans = await mergeSpccPlansWithOfflineQueue(accountId, cachedPlans);
+        if (!cancelled) setAccountSpccPlans(mergedPlans);
+      } catch {
+        // ignore IndexedDB read errors
+      }
+
+      if (!isOnline) return;
+
+      if (canAccessLdarMode) {
+        try {
+          const { data, error } = await supabase
+            .from('ldar_leaks')
+            .select('*')
+            .eq('account_id', accountId);
+          if (!error && data && !cancelled) {
+            const merged = await mergeLdarLeaksWithOfflineQueue(accountId, data as LDARLeak[]);
+            if (!cancelled) {
+              setAccountLeaks(merged);
+              void cacheAccountLdarLeaks(accountId, merged);
+            }
+          }
+        } catch (err) {
+          console.warn('[RouteMap] Failed to load account LDAR leaks:', err);
+        }
+      }
+
+      try {
+        const facilityIds = facilities.map(f => f.id).filter(Boolean);
+        if (facilityIds.length === 0) {
+          if (!cancelled) setAccountSpccPlans([]);
+          return;
+        }
+        const allPlans: SPCCPlan[] = [];
+        const chunkSize = 300;
+        for (let i = 0; i < facilityIds.length; i += chunkSize) {
+          const chunk = facilityIds.slice(i, i + chunkSize);
+          const { data, error } = await supabase
+            .from('spcc_plans')
+            .select('*')
+            .in('facility_id', chunk);
+          if (error) throw error;
+          if (data) allPlans.push(...(data as SPCCPlan[]));
+        }
+        if (!cancelled) {
+          const merged = await mergeSpccPlansWithOfflineQueue(accountId, allPlans);
+          if (!cancelled) {
+            setAccountSpccPlans(merged);
+            void cacheAccountSpccPlans(accountId, merged);
+          }
+        }
+      } catch (err) {
+        console.warn('[RouteMap] Failed to load account SPCC plans:', err);
+      }
+    };
+
+    void hydrateDomainRecords();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, isOnline, canAccessLdarMode, facilities.length]);
+
+  const leaksByFacilityId = useMemo(() => {
+    const map = new Map<string, LDARLeak[]>();
+    for (const leak of accountLeaks) {
+      if (!leak.facility_id) continue;
+      const list = map.get(leak.facility_id);
+      if (list) list.push(leak);
+      else map.set(leak.facility_id, [leak]);
+    }
+    return map;
+  }, [accountLeaks]);
+
+  const spccPlansByFacilityId = useMemo(() => {
+    const map = new Map<string, SPCCPlan[]>();
+    for (const plan of accountSpccPlans) {
+      if (!plan.facility_id) continue;
+      const list = map.get(plan.facility_id);
+      if (list) list.push(plan);
+      else map.set(plan.facility_id, [plan]);
+    }
+    map.forEach(list => {
+      list.sort((a, b) => a.berm_index - b.berm_index);
+    });
+    return map;
+  }, [accountSpccPlans]);
+
+  const inspectionsByFacilityId = useMemo(() => {
+    const map = new Map<string, Inspection[]>();
+    for (const insp of inspections) {
+      if (!insp.facility_id) continue;
+      const list = map.get(insp.facility_id);
+      if (list) list.push(insp);
+      else map.set(insp.facility_id, [insp]);
+    }
+    return map;
+  }, [inspections]);
 
   // Memoize completed facilities calculation to avoid recalculating on every render
   const completedFacilityIds = useMemo(() => {
@@ -187,7 +383,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     if (hideAllCompleted || hideInternallyCompleted) {
       facilities
         .filter(f => {
-          const facilityInspections = inspections.filter(i => i.facility_id === f.id);
+          const facilityInspections = inspectionsByFacilityId.get(f.id) || [];
           return f.spcc_completion_type !== 'external' && isFacilityInspectionCurrent(f, facilityInspections);
         })
         .forEach(f => completed.add(f.id));
@@ -195,7 +391,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     if (hideAllCompleted || hideExternallyCompleted) {
       facilities
         .filter(f => f.spcc_completion_type === 'external' && isFacilityInspectionCurrent(
-          f, inspections.filter(i => i.facility_id === f.id),
+          f, inspectionsByFacilityId.get(f.id) || [],
         ))
         .forEach(f => completed.add(f.id));
     }
@@ -223,7 +419,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     }
 
     return completed;
-  }, [facilities, inspections, completedVisibility, canAccessLdarMode]);
+  }, [facilities, inspectionsByFacilityId, completedVisibility, canAccessLdarMode]);
 
   // Stable lookup for current facility coordinates and status. Route rows with
   // ids never fall back to names, which prevents duplicate-name collisions.
@@ -238,6 +434,8 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   // Helper to check if any completed facilities are hidden
   const hideCompletedFacilities = completedVisibility.hideAllCompleted || completedVisibility.hideInternallyCompleted || completedVisibility.hideExternallyCompleted || completedVisibility.hideValidPlans || completedVisibility.hideExpiringPlans || Boolean(canAccessLdarMode && completedVisibility.hideCurrentLdar);
   const markersRef = useRef<Map<string, { marker: L.Marker; day: number; wasSelectionMode: boolean; wasSelected: boolean }>>(new Map());
+  const clusterMarkersRef = useRef<L.Marker[]>([]);
+  const padUnitMarkersRef = useRef<L.Marker[]>([]);
   const polylinesRef = useRef<Map<number, L.Polyline>>(new Map());
   const frameFacilityPointsRef = useRef<L.LatLng[]>([]);
   const homeOverviewRef = useRef(false);
@@ -262,7 +460,15 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   const [surveyFacility, setSurveyFacility] = useState<Facility | null>(null);
   const [spccPlanDetailFacility, setSpccPlanDetailFacility] = useState<Facility | null>(null);
   const [ldarDetailFacility, setLdarDetailFacility] = useState<Facility | null>(null);
+  const [ldarDetailInitialTab, setLdarDetailInitialTab] = useState<LdarDetailTab | undefined>(undefined);
   const [ldarSurveyFacility, setLdarSurveyFacility] = useState<Facility | null>(null);
+  const [ldarSurveySubFacilityName, setLdarSurveySubFacilityName] = useState<string | null>(null);
+  const [ldarLeakModalState, setLdarLeakModalState] = useState<{
+    facility: Facility;
+    existingLeak?: LDARLeak | null;
+    initialSubFacilityName?: string | null;
+    initialSection?: 'details' | 'repair' | 'confirm' | 'dor';
+  } | null>(null);
   const [forcedTab, setForcedTab] = useState<'general' | 'inspections' | 'documents' | 'spcc' | 'ldar' | null>(null);
   const [inspectionsListFacility, setInspectionsListFacility] = useState<Facility | null>(null);
   const [inspectionFormState, setInspectionFormState] = useState<{
@@ -279,16 +485,423 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
   const surveyTypeKindRef = useRef(effectiveKind);
   const [searchQuery, setSearchQuery] = useState('');
-  const [showSearch, setShowSearch] = useState(false);
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
   const [recentlyAssignedIds, setRecentlyAssignedIds] = useState<Set<string>>(new Set());
   const [assignSuccessMsg, setAssignSuccessMsg] = useState<string | null>(null);
-  const [spiderfiedMarkers, setSpiderfiedMarkers] = useState<Map<string, L.Marker>>(new Map());
-  const spiderfyLinesRef = useRef<L.Polyline[]>([]);
-  const spiderfyBackdropRef = useRef<L.Layer | null>(null);
   const [showMenu, setShowMenu] = useState(false);
   const fullscreenMenuRef = useRef<HTMLDivElement>(null);
   const fullscreenMenuButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Compliance filters, invalid coords banner, grouping & facility-focused mode
+  const hasActiveRoute = Boolean(result && result.routes.length > 0);
+  const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(false);
+  const userToggledColorModeRef = useRef(false);
+  const prevEffectiveKindRef = useRef<MapEffectiveSurveyKind>(effectiveKind);
+  const prevHasRouteRef = useRef<boolean>(hasActiveRoute);
+  const [mapFilter, setMapFilter] = useState<MapFilterState>(() => {
+    const base = createDefaultMapFilterState(effectiveKind, hasActiveRoute);
+    const savedDue = readSavedDueSoonDays(effectiveKind);
+    return savedDue !== null ? { ...base, dueSoonDays: savedDue } : base;
+  });
+
+  const handleMapFilterChange = useCallback((next: MapFilterState) => {
+    setMapFilter(prev => {
+      if (next.colorMode !== prev.colorMode) {
+        userToggledColorModeRef.current = true;
+      }
+      if (next.dueSoonDays !== prev.dueSoonDays) {
+        try {
+          const key = effectiveKind === 'ldar' ? 'sr_map_due_ldar' : 'sr_map_due_default';
+          localStorage.setItem(key, String(next.dueSoonDays));
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return next;
+    });
+  }, [effectiveKind]);
+
+  useEffect(() => {
+    const prevKind = prevEffectiveKindRef.current;
+    if (prevKind === effectiveKind) return;
+    prevEffectiveKindRef.current = effectiveKind;
+
+    setMapFilter(prev => {
+      const savedDue = readSavedDueSoonDays(effectiveKind);
+      const wasDefaultPrevDue = prev.dueSoonDays === (prevKind === 'ldar' ? 5 : 30);
+      const nextDue =
+        savedDue !== null
+          ? savedDue
+          : prevKind === 'ldar' || effectiveKind === 'ldar' || wasDefaultPrevDue
+            ? (effectiveKind === 'ldar' ? 5 : 30)
+            : prev.dueSoonDays;
+
+      const validLenses: MapStatusLens[] =
+        effectiveKind === 'ldar'
+          ? ['surveys', 'leaks', 'both']
+          : effectiveKind === 'spcc_inspection' || effectiveKind === 'spcc_plan'
+            ? ['both']
+            : canAccessLdarMode
+              ? ['inspections', 'plans', 'leaks', 'both']
+              : ['inspections', 'plans', 'both'];
+
+      const nextLens: MapStatusLens = validLenses.includes(prev.statusLens)
+        ? prev.statusLens
+        : 'both';
+
+      return {
+        ...prev,
+        dueSoonDays: nextDue,
+        statusLens: nextLens,
+      };
+    });
+  }, [effectiveKind, canAccessLdarMode]);
+
+  useEffect(() => {
+    if (prevHasRouteRef.current === hasActiveRoute) return;
+    prevHasRouteRef.current = hasActiveRoute;
+    setMapFilter(prev => {
+      if (!hasActiveRoute) {
+        userToggledColorModeRef.current = false;
+        return prev.colorMode === 'status' ? prev : { ...prev, colorMode: 'status' };
+      }
+      if (!userToggledColorModeRef.current) {
+        return prev.colorMode === 'route_day' ? prev : { ...prev, colorMode: 'route_day' };
+      }
+      return prev;
+    });
+  }, [hasActiveRoute]);
+
+  const [focusedGroupId, setFocusedGroupId] = useState<string | null>(null);
+  const [focusedPrimaryFacilityId, setFocusedPrimaryFacilityId] = useState<string | null>(null);
+  const [focusedUnitId, setFocusedUnitId] = useState<string | null>(null);
+  const [focusedSeedFacilityIds, setFocusedSeedFacilityIds] = useState<string[]>([]);
+  const [placingPinTarget, setPlacingPinTarget] = useState<{ parentFacility: Facility; subFacilityId: string } | null>(null);
+  const preFocusViewRef = useRef<{ center: L.LatLng; zoom: number } | null>(null);
+
+  const activeEligibleFacilities = useMemo(
+    () => facilities.filter(f => f.status !== 'sold' && f.day_assignment !== -1),
+    [facilities],
+  );
+
+  const invalidCoordItems = useMemo<InvalidCoordFacilityItem[]>(() => {
+    const items: InvalidCoordFacilityItem[] = [];
+    for (const f of activeEligibleFacilities) {
+      const diagnostic = diagnoseCoordinates(f);
+      if (!diagnostic.isValid || diagnostic.kind === 'likely_swapped_us') {
+        items.push({ facility: f, diagnostic });
+      }
+    }
+    return items;
+  }, [activeEligibleFacilities]);
+
+  const handleSaveFacilityCoordinates = useCallback(async (
+    facilityId: string,
+    lat: number,
+    lng: number,
+  ) => {
+    const facility = facilitiesById.get(facilityId);
+    const patch = { latitude: lat, longitude: lng };
+    const applyLocal = () => {
+      onFacilityPatch?.(facilityId, patch);
+      onFacilitiesChange?.();
+    };
+
+    if (isOfflineNow()) {
+      await enqueueFacilityPatch({
+        accountId: accountId || '',
+        facilityId,
+        facilityName: facility?.name || 'Facility',
+        patch,
+        label: `Fix coordinates · ${facility?.name || facilityId}`,
+      });
+      applyLocal();
+      return;
+    }
+
+    try {
+      const { error } = await supabase
+        .from('facilities')
+        .update(patch)
+        .eq('id', facilityId);
+      if (error) throw error;
+      applyLocal();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: accountId || '',
+          facilityId,
+          facilityName: facility?.name || 'Facility',
+          patch,
+          label: `Fix coordinates · ${facility?.name || facilityId}`,
+        });
+        applyLocal();
+        return;
+      }
+      throw err;
+    }
+  }, [accountId, facilitiesById, onFacilitiesChange, onFacilityPatch]);
+
+  const mappedEligibleFacilities = useMemo(
+    () => activeEligibleFacilities.filter(f => hasCoords(f)),
+    [activeEligibleFacilities],
+  );
+
+  const evaluationsByFacilityId = useMemo(() => {
+    const map = new Map<string, FacilityMapEvaluation>();
+    for (const f of mappedEligibleFacilities) {
+      map.set(
+        f.id,
+        evaluateFacilityMapStatus({
+          facility: f,
+          effectiveKind,
+          filter: mapFilter,
+          facilityInspections: inspectionsByFacilityId.get(f.id) || [],
+          facilityLeaks: leaksByFacilityId.get(f.id) || [],
+          facilityPlans: spccPlansByFacilityId.get(f.id) || [],
+          canAccessLdar: canAccessLdarMode,
+        }),
+      );
+    }
+    return map;
+  }, [
+    mappedEligibleFacilities,
+    effectiveKind,
+    mapFilter,
+    inspectionsByFacilityId,
+    leaksByFacilityId,
+    spccPlansByFacilityId,
+    canAccessLdarMode,
+  ]);
+
+  const regionOptions = useMemo<RegionOptionCount[]>(() => {
+    const counts = new Map<string, number>();
+    for (const f of mappedEligibleFacilities) {
+      const label =
+        evaluationsByFacilityId.get(f.id)?.regionValue ??
+        resolveFacilityRegionLabel(f, mapFilter.regionDimension);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([label, count]) => ({ label, count }))
+      .sort((a, b) => {
+        if (a.label === 'N/A' && b.label !== 'N/A') return -1;
+        if (b.label === 'N/A' && a.label !== 'N/A') return 1;
+        return a.label.localeCompare(b.label);
+      });
+  }, [mappedEligibleFacilities, evaluationsByFacilityId, mapFilter.regionDimension]);
+
+  const bucketCounts = useMemo<Record<MapComplianceBucket, number>>(() => {
+    const counts: Record<MapComplianceBucket, number> = {
+      overdue: 0,
+      due_soon: 0,
+      upcoming: 0,
+      no_deadline: 0,
+    };
+    for (const f of mappedEligibleFacilities) {
+      const evaluation = evaluationsByFacilityId.get(f.id);
+      if (!evaluation) continue;
+      const regionMatches =
+        mapFilter.selectedRegions === null ||
+        mapFilter.selectedRegions.includes(evaluation.regionValue);
+      const lensMatches =
+        mapFilter.statusLens !== 'leaks' ||
+        ((effectiveKind === 'ldar' || effectiveKind === 'all' || effectiveKind === 'custom') &&
+          canAccessLdarMode &&
+          evaluation.leakItems.length > 0);
+      if (regionMatches && lensMatches) {
+        counts[evaluation.bucket] += 1;
+      }
+    }
+    return counts;
+  }, [
+    mappedEligibleFacilities,
+    evaluationsByFacilityId,
+    mapFilter.selectedRegions,
+    mapFilter.statusLens,
+    effectiveKind,
+    canAccessLdarMode,
+  ]);
+
+  const visibleRoutes = useMemo(() => {
+    if (!result) return [];
+    return selectedDay !== null
+      ? result.routes.filter(r => r.day === selectedDay)
+      : result.routes;
+  }, [result, selectedDay]);
+
+  const { visibleRouteFacilityIds, routeDayByFacilityId } = useMemo(() => {
+    const idSet = new Set<string>();
+    const dayMap = new Map<string, { day: number; stopIndex: number; color: string; routeFacilityIndex?: number }>();
+
+    visibleRoutes.forEach(route => {
+      const color = COLORS[(route.day - 1) % COLORS.length];
+      route.facilities.forEach((rf, idx) => {
+        const resolved = findCurrentFacilityForRouteStop(rf, facilitiesById, facilities);
+        const fid = resolved?.id || rf.id;
+        if (fid) {
+          idSet.add(fid);
+          if (!dayMap.has(fid)) {
+            dayMap.set(fid, {
+              day: route.day,
+              stopIndex: idx + 1,
+              color,
+              routeFacilityIndex: rf.index,
+            });
+          }
+        }
+      });
+    });
+
+    return { visibleRouteFacilityIds: idSet, routeDayByFacilityId: dayMap };
+  }, [visibleRoutes, facilitiesById, facilities]);
+
+  const availableRouteDays = useMemo(() => {
+    if (!result) return [];
+    return result.routes.map(r => ({
+      day: r.day,
+      count: r.facilities.length,
+      color: COLORS[(r.day - 1) % COLORS.length],
+    }));
+  }, [result]);
+
+  const focusedSeedSet = useMemo(
+    () => new Set(focusedSeedFacilityIds),
+    [focusedSeedFacilityIds],
+  );
+
+  const visibleMappedFacilities = useMemo(() => {
+    const hasRoutes = Boolean(result && result.routes.length > 0);
+    return mappedEligibleFacilities.filter(f => {
+      if (focusedGroupId && focusedSeedSet.has(f.id)) return true;
+      const evaluation = evaluationsByFacilityId.get(f.id);
+      if (evaluation && !evaluation.matchesFilter) return false;
+      if (hideCompletedFacilities && completedFacilityIds.has(f.id) && !recentlyAssignedIds.has(f.id)) {
+        return false;
+      }
+      if (
+        showOnlyRouteFacilities &&
+        hasRoutes &&
+        !visibleRouteFacilityIds.has(f.id) &&
+        !recentlyAssignedIds.has(f.id)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    mappedEligibleFacilities,
+    focusedGroupId,
+    focusedSeedSet,
+    evaluationsByFacilityId,
+    hideCompletedFacilities,
+    completedFacilityIds,
+    recentlyAssignedIds,
+    showOnlyRouteFacilities,
+    result,
+    visibleRouteFacilityIds,
+  ]);
+
+  const locationGroups = useMemo(
+    () =>
+      buildMapLocationGroups({
+        facilities: visibleMappedFacilities,
+        evaluationsByFacilityId,
+        effectiveKind,
+        filter: mapFilter,
+        leaksByFacilityId,
+        spccPlansByFacilityId,
+      }),
+    [
+      visibleMappedFacilities,
+      evaluationsByFacilityId,
+      effectiveKind,
+      mapFilter,
+      leaksByFacilityId,
+      spccPlansByFacilityId,
+    ],
+  );
+
+  const focusedGroup = useMemo<MapLocationGroup | null>(() => {
+    if (!focusedGroupId) return null;
+    const direct = locationGroups.find(g => g.id === focusedGroupId);
+    if (direct) return direct;
+    if (focusedPrimaryFacilityId) {
+      return (
+        locationGroups.find(g => g.facilities.some(f => f.id === focusedPrimaryFacilityId)) ??
+        null
+      );
+    }
+    return null;
+  }, [focusedGroupId, focusedPrimaryFacilityId, locationGroups]);
+
+  const focusLocationGroup = useCallback((
+    group: MapLocationGroup,
+    unitId: string | null,
+    fly = true,
+  ) => {
+    if (!focusedGroupId && mapRef.current) {
+      preFocusViewRef.current = {
+        center: mapRef.current.getCenter(),
+        zoom: mapRef.current.getZoom(),
+      };
+    }
+    savedMapViewRef.current = null;
+    if (mapViewRestoreTimeoutRef.current) {
+      clearTimeout(mapViewRestoreTimeoutRef.current);
+      mapViewRestoreTimeoutRef.current = null;
+    }
+    setFocusedSeedFacilityIds(group.facilities.map(f => f.id));
+    setFocusedPrimaryFacilityId(group.primaryFacility.id);
+    setFocusedGroupId(group.id);
+    setFocusedUnitId(unitId);
+    setPlacingPinTarget(null);
+    if (unitId !== null) {
+      setIsFilterPanelOpen(false);
+    }
+
+    if (fly && mapRef.current) {
+      const targetUnit = unitId ? group.units.find(u => u.id === unitId) : null;
+      const lat = targetUnit ? targetUnit.latitude : group.latitude;
+      const lng = targetUnit ? targetUnit.longitude : group.longitude;
+      const zoom = unitId
+        ? Math.max(mapRef.current.getZoom(), 18)
+        : Math.max(mapRef.current.getZoom(), 16);
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        mapRef.current.setView([lat, lng], zoom, { animate: false });
+      } else {
+        mapRef.current.flyTo([lat, lng], zoom, { duration: 0.6 });
+      }
+    }
+  }, [focusedGroupId]);
+
+  const exitFacilityFocus = useCallback(() => {
+    savedMapViewRef.current = null;
+    if (mapViewRestoreTimeoutRef.current) {
+      clearTimeout(mapViewRestoreTimeoutRef.current);
+      mapViewRestoreTimeoutRef.current = null;
+    }
+    setFocusedGroupId(null);
+    setFocusedPrimaryFacilityId(null);
+    setFocusedUnitId(null);
+    setPlacingPinTarget(null);
+    setFocusedSeedFacilityIds([]);
+    if (mapRef.current) {
+      padUnitMarkersRef.current.forEach(m => mapRef.current?.removeLayer(m));
+      padUnitMarkersRef.current = [];
+      if (preFocusViewRef.current) {
+        const prevView = preFocusViewRef.current;
+        preFocusViewRef.current = null;
+        if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+          mapRef.current.setView(prevView.center, prevView.zoom, { animate: false });
+        } else {
+          mapRef.current.flyTo(prevView.center, prevView.zoom, { duration: 0.5 });
+        }
+      }
+    }
+  }, []);
 
   const [internalNavigationMode, setInternalNavigationMode] = useState(false);
   const navigationMode = externalNavigationMode !== undefined ? externalNavigationMode : internalNavigationMode;
@@ -435,6 +1048,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     if (surveyTypeKindRef.current === 'spcc_plan') {
       setSpccPlanDetailFacility(facility);
     } else if (surveyTypeKindRef.current === 'ldar' && canAccessLdarMode) {
+      setLdarDetailInitialTab(undefined);
       setLdarDetailFacility(facility);
     } else {
       setSurveyFacility(facility);
@@ -492,14 +1106,178 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     };
   }, [showMapToolsMenu]);
 
-  // Auto-focus search input when opened
+  // Close universal search dropdown on outside pointerdown
   useEffect(() => {
-    if (showSearch && searchInputRef.current) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 100);
+    if (!isSearchFocused) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!searchContainerRef.current?.contains(event.target as Node)) {
+        setIsSearchFocused(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
+  }, [isSearchFocused]);
+
+  interface UniversalSearchHit {
+    key: string;
+    facility: Facility;
+    subFacilityId?: string;
+    title: string;
+    subtitle: string;
+    badge?: string;
+    bucket: MapComplianceBucket;
+    hasCoordinates: boolean;
+  }
+
+  const universalSearchResults = useMemo<UniversalSearchHit[]>(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+
+    const hits: UniversalSearchHit[] = [];
+    const maxHits = 30;
+
+    for (const f of activeEligibleFacilities) {
+      if (hits.length >= maxHits) break;
+      const facilityCoords = hasCoords(f);
+      const apis = [
+        f.well_api_1,
+        f.well_api_2,
+        f.well_api_3,
+        f.well_api_4,
+        f.well_api_5,
+        f.well_api_6,
+        f.well_api_7,
+        f.well_api_8,
+        f.well_api_9,
+        f.well_api_10,
+      ].filter(Boolean) as string[];
+
+      const facilityFields = [
+        f.name,
+        f.historical_name,
+        f.camino_facility_id,
+        f.county,
+        f.ldar_region_basin,
+        ...apis,
+      ]
+        .filter(Boolean)
+        .map(v => String(v).toLowerCase());
+
+      const matchedFacility = facilityFields.some(field => field.includes(q));
+      const matchedApi = apis.find(api => api.toLowerCase().includes(q));
+
+      const facBucket = evaluationsByFacilityId.get(f.id)?.bucket ?? 'no_deadline';
+
+      if (matchedFacility) {
+        const metaParts = [
+          resolveFacilityRegionLabel(f, 'region_basin'),
+          f.county ? `${f.county} County` : null,
+          matchedApi ? `API ${matchedApi}` : null,
+          f.camino_facility_id ? `ID ${f.camino_facility_id}` : null,
+        ].filter(v => v && v !== 'N/A');
+
+        hits.push({
+          key: `fac:${f.id}`,
+          facility: f,
+          title: f.name,
+          subtitle: metaParts.join(' · ') || 'Facility',
+          bucket: facBucket,
+          hasCoordinates: facilityCoords,
+        });
+      }
+
+      // Check sub-facilities
+      const subs = Array.isArray(f.ldar_equipment_inventory?.sub_facilities)
+        ? f.ldar_equipment_inventory.sub_facilities
+        : [];
+      for (const sub of subs) {
+        if (hits.length >= maxHits) break;
+        const subMatch =
+          sub.name.toLowerCase().includes(q) ||
+          (sub.sub_type && sub.sub_type.toLowerCase().includes(q));
+        if (subMatch) {
+          hits.push({
+            key: `sub:${f.id}:${sub.id}`,
+            facility: f,
+            subFacilityId: sub.id,
+            title: sub.name,
+            subtitle: `${f.name} · ${sub.sub_type || 'Sub-Facility'}`,
+            badge: 'Sub-Facility',
+            bucket: facBucket,
+            hasCoordinates: facilityCoords,
+          });
+        }
+      }
+
+      // Check open leaks
+      const facLeaks = (leaksByFacilityId.get(f.id) || []).filter(l => l.status !== 'repaired');
+      for (const leak of facLeaks) {
+        if (hits.length >= maxHits) break;
+        const leakMatch =
+          leak.leak_tag_id.toLowerCase().includes(q) ||
+          (leak.equipment_unit && leak.equipment_unit.toLowerCase().includes(q));
+        if (leakMatch) {
+          const matchingSub = leak.sub_facility_name
+            ? subs.find(s => s.name.trim().toLowerCase() === leak.sub_facility_name!.trim().toLowerCase())
+            : undefined;
+          hits.push({
+            key: `leak:${leak.id}`,
+            facility: f,
+            subFacilityId: matchingSub?.id,
+            title: `${leak.equipment_unit || leak.component_type} #${leak.leak_tag_id}`,
+            subtitle: `${f.name}${leak.sub_facility_name ? ` · ${leak.sub_facility_name}` : ''}`,
+            badge: 'Open Leak',
+            bucket: facBucket,
+            hasCoordinates: facilityCoords,
+          });
+        }
+      }
     }
-  }, [showSearch]);
+
+    return hits;
+  }, [searchQuery, activeEligibleFacilities, leaksByFacilityId, evaluationsByFacilityId]);
+
+  const handleSelectUniversalSearchHit = useCallback((hit: UniversalSearchHit) => {
+    const fac = hit.facility;
+    setSearchQuery('');
+    setIsSearchFocused(false);
+
+    if (!hit.hasCoordinates || !hasCoords(fac)) {
+      openFacilityModal(fac);
+      return;
+    }
+
+    const existingGroup = locationGroups.find(g => g.facilities.some(f => f.id === fac.id));
+    const targetGroup =
+      existingGroup ??
+      buildMapLocationGroups({
+        facilities: [fac],
+        evaluationsByFacilityId,
+        effectiveKind,
+        filter: mapFilter,
+        leaksByFacilityId,
+        spccPlansByFacilityId,
+      })[0];
+
+    if (!targetGroup) {
+      openFacilityModal(fac);
+      return;
+    }
+
+    const unitId = hit.subFacilityId
+      ? `sub:${fac.id}:${hit.subFacilityId}`
+      : `facility:${fac.id}`;
+
+    focusLocationGroup(targetGroup, unitId, true);
+  }, [
+    locationGroups,
+    evaluationsByFacilityId,
+    effectiveKind,
+    mapFilter,
+    leaksByFacilityId,
+    spccPlansByFacilityId,
+    focusLocationGroup,
+  ]);
 
   // Load road routes preference from user settings
   useEffect(() => {
@@ -617,11 +1395,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         scrollWheelZoom: false // Disabled by default; managed by activation logic
       } as any).setView([39.8283, -98.5795], 4);
 
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        attribution: '© OpenStreetMap contributors',
-        maxZoom: 19,
-      }).addTo(mapRef.current);
-
+      setMapZoom(mapRef.current.getZoom());
       setMapReady(true);
 
       // Add custom North reset control (only visible when map is rotated and in navigation mode)
@@ -677,13 +1451,19 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       });
       new framingControl().addTo(mapRef.current);
 
-      // Add zoom event handler to force polyline updates during zoom
+      // Add zoom event handler to force polyline updates during zoom and track zoom level
       // This fixes the issue where routes don't scale properly during zoom animations
       mapRef.current.on('zoomanim zoomend', () => {
         // Force all polylines to redraw by toggling their style
         polylinesRef.current.forEach((polyline) => {
           polyline.redraw();
         });
+      });
+
+      mapRef.current.on('zoomend', () => {
+        if (mapRef.current) {
+          setMapZoom(mapRef.current.getZoom());
+        }
       });
 
       // Add double-tap-hold-drag zoom for mobile
@@ -759,9 +1539,149 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         mapRef.current.remove();
         mapRef.current = null;
         userMarkerRef.current = null;
+        baseTileLayersRef.current = [];
       }
     };
   }, []);
+
+  // Sync dynamic base tile layers (Satellite Hybrid | Street | Topo)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map) return;
+
+    baseTileLayersRef.current.forEach(layer => {
+      try {
+        map.removeLayer(layer);
+      } catch {
+        // ignore if already removed
+      }
+    });
+    baseTileLayersRef.current = [];
+
+    const nextLayers: L.Layer[] = [];
+    if (baseMapLayer === 'satellite') {
+      nextLayers.push(
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+          { attribution: 'Tiles © Esri — Maxar', maxZoom: 19 },
+        ),
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
+          { maxZoom: 19, opacity: 0.9 },
+        ),
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+          { maxZoom: 19, opacity: 0.95 },
+        ),
+      );
+    } else if (baseMapLayer === 'topo') {
+      nextLayers.push(
+        L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+          attribution: '© OpenTopoMap',
+          maxZoom: 17,
+        }),
+      );
+    } else {
+      nextLayers.push(
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          attribution: '© OpenStreetMap contributors',
+          maxZoom: 19,
+        }),
+      );
+    }
+
+    nextLayers.forEach(layer => {
+      layer.addTo(map);
+    });
+    baseTileLayersRef.current = nextLayers;
+  }, [mapReady, baseMapLayer]);
+
+  // 1-Click Sub-Facility Pad Pin Placement on Map Click
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map) return;
+
+    const container = map.getContainer();
+    if (!placingPinTarget) {
+      container.style.cursor = '';
+      return;
+    }
+
+    container.style.cursor = 'crosshair';
+
+    const handlePlacePinClick = async (e: L.LeafletMouseEvent) => {
+      const lat = Number(e.latlng.lat.toFixed(6));
+      const lng = Number(e.latlng.lng.toFixed(6));
+      const latestParent =
+        facilitiesById.get(placingPinTarget.parentFacility.id) || placingPinTarget.parentFacility;
+
+      const existingInv = latestParent.ldar_equipment_inventory;
+      const existingSubs = Array.isArray(existingInv?.sub_facilities)
+        ? existingInv.sub_facilities
+        : [];
+
+      const updatedInv: LDARFacilityInventory = {
+        ...(existingInv || {}),
+        sub_facilities: existingSubs.map(sub =>
+          sub.id === placingPinTarget.subFacilityId
+            ? { ...sub, latitude: lat, longitude: lng }
+            : sub,
+        ),
+      };
+
+      const patch = { ldar_equipment_inventory: updatedInv };
+
+      const applyPinLocal = () => {
+        onFacilityPatch?.(latestParent.id, patch);
+        onFacilitiesChange?.();
+        setPlacingPinTarget(null);
+        setAssignSuccessMsg('Saved sub-facility pad pin');
+        setTimeout(() => setAssignSuccessMsg(null), 2500);
+      };
+
+      try {
+        if (isOfflineNow()) {
+          await enqueueFacilityPatch({
+            accountId: accountId || '',
+            facilityId: latestParent.id,
+            facilityName: latestParent.name,
+            patch,
+            label: `Place sub-facility pad pin · ${latestParent.name}`,
+          });
+          applyPinLocal();
+          return;
+        }
+
+        const { error } = await supabase
+          .from('facilities')
+          .update(patch)
+          .eq('id', latestParent.id);
+        if (error) throw error;
+        applyPinLocal();
+      } catch (err) {
+        if (isOfflineOrNetworkError(err)) {
+          await enqueueFacilityPatch({
+            accountId: accountId || '',
+            facilityId: latestParent.id,
+            facilityName: latestParent.name,
+            patch,
+            label: `Place sub-facility pad pin · ${latestParent.name}`,
+          });
+          applyPinLocal();
+          return;
+        }
+        console.error('[RouteMap] Failed to save sub-facility pad pin:', err);
+        setAssignSuccessMsg('Failed to save sub-facility pad pin');
+        setTimeout(() => setAssignSuccessMsg(null), 3000);
+      }
+    };
+
+    map.on('click', handlePlacePinClick);
+    return () => {
+      container.style.cursor = '';
+      map.off('click', handlePlacePinClick);
+    };
+  }, [mapReady, placingPinTarget, facilitiesById, accountId, onFacilityPatch, onFacilitiesChange]);
 
   // Map scroll-zoom activation: block wheel events at the DOM level until user clicks the map.
   // Previous attempts using Leaflet's scrollWheelZoom.disable() were unreliable, so we
@@ -908,1875 +1828,558 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   }, [targetCoords, mapReady, cancelPendingLocationRequest]);
 
   useEffect(() => {
-    if (!mapRef.current || !homeBase) return;
+    const map = mapRef.current;
+    if (!mapReady || !map) return;
 
-    // Save current map view before updating markers (skip on initial load)
-    // Save in both full-screen and embedded modes so the user's view is preserved
-    // through facility visibility toggles, silent patches, etc.
-    // SKIP saving if targetCoords is set (we're navigating to a specific location).
-    if (!initialLoadRef.current && !targetCoords) {
+    let cancelled = false;
+
+    // Save current map view before updating markers (skip on initial load or when focused/navigating)
+    if (!initialLoadRef.current && !targetCoords && !focusedGroup) {
       savedMapViewRef.current = {
-        center: mapRef.current.getCenter(),
-        zoom: mapRef.current.getZoom()
+        center: map.getCenter(),
+        zoom: map.getZoom(),
       };
-      console.log('[RouteMap] Saved map view:', savedMapViewRef.current);
     }
 
-    // Update or create home marker
-    if (!homeMarkerRef.current) {
-      const homeIcon = L.divIcon({
-        html: '<div style="background-color: #DC2626; width: 24px; height: 24px; border-radius: 50%; border: 3px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.3);"></div>',
+    // Update, create, or remove home marker depending on homeBase availability
+    const homePoint = getFrameHomePoint();
+    if (homePoint && homeBase) {
+      if (!homeMarkerRef.current) {
+        const homeIcon = L.divIcon({
+          html: '<div style="background-color: #DC2626; width: 24px; height: 24px; border-radius: 50%; border: 3px solid white; box-shadow: 0 2px 4px rgba(0,0,0,0.3);"></div>',
+          className: '',
+          iconSize: [24, 24],
+          iconAnchor: [12, 12],
+        });
+
+        homeMarkerRef.current = L.marker(homePoint, {
+          icon: homeIcon,
+        })
+          .addTo(map)
+          .bindPopup(`<b>Home Base</b><br>${escapeHtml(homeBase.address || '')}`);
+      } else {
+        homeMarkerRef.current.setLatLng(homePoint);
+        homeMarkerRef.current.setPopupContent(`<b>Home Base</b><br>${escapeHtml(homeBase.address || '')}`);
+      }
+    } else if (homeMarkerRef.current) {
+      map.removeLayer(homeMarkerRef.current);
+      homeMarkerRef.current = null;
+    }
+
+    // Clear previous markers before re-rendering
+    padUnitMarkersRef.current.forEach(m => map.removeLayer(m));
+    padUnitMarkersRef.current = [];
+    clusterMarkersRef.current.forEach(m => map.removeLayer(m));
+    clusterMarkersRef.current = [];
+    markersRef.current.forEach(markerData => {
+      map.removeLayer(markerData.marker);
+    });
+    markersRef.current.clear();
+
+    const facilityPoints: L.LatLng[] = locationGroups.map(g => L.latLng(g.latitude, g.longitude));
+    frameFacilityPointsRef.current = facilityPoints;
+    syncFrameCoverage();
+
+    const includeLdarInRouteStatus = effectiveKind === 'ldar' || canAccessLdarMode;
+    const isPadFocusMode = Boolean(focusedGroup && focusedUnitId !== null);
+    const shouldClusterZoomedOut =
+      !isPadFocusMode &&
+      !focusedGroup &&
+      !selectionMode &&
+      !navigationMode &&
+      mapZoom <= 11 &&
+      locationGroups.length > 1;
+
+    const renderGroupMarker = (group: MapLocationGroup, dimmed: boolean) => {
+      const primary = group.primaryFacility;
+      const routeFacilityMatch =
+        routeDayByFacilityId.has(primary.id)
+          ? primary
+          : group.facilities.find(f => routeDayByFacilityId.has(f.id)) ?? primary;
+      const routeInfo = routeDayByFacilityId.get(routeFacilityMatch.id);
+
+      let showRouteCheck = false;
+      let isExternalCompletion = false;
+      if (routeInfo) {
+        const facInspections = inspectionsByFacilityId.get(routeFacilityMatch.id) || [];
+        const hasCompletedInspection = isFacilityInspectionCurrent(routeFacilityMatch, facInspections);
+        isExternalCompletion = routeFacilityMatch.spcc_completion_type === 'external' && hasCompletedInspection;
+        const planResult = getSPCCPlanStatus(routeFacilityMatch);
+        const hasValidSPCCPlan = planResult.status === 'valid' || planResult.status === 'recertified';
+        const hasCurrentLdarCompliance = Boolean(
+          includeLdarInRouteStatus && !facilityNeedsLdarAttention(routeFacilityMatch),
+        );
+        const routeStatusModel = getRouteStatusRenderModel({
+          surveyTypeKind: effectiveKind,
+          isCurrentRouteStop: true,
+          inspectionRunInitialized: routeStatusRunInitialized?.spcc_inspection ?? false,
+          planRunInitialized: routeStatusRunInitialized?.spcc_plan ?? Boolean(planRouteStopsByFacilityId),
+          ldarRunInitialized: includeLdarInRouteStatus ? (routeStatusRunInitialized?.ldar ?? false) : false,
+          inspectionStop: routeStatusStopsByScope?.spcc_inspection.get(routeFacilityMatch.id),
+          planStop:
+            routeStatusStopsByScope?.spcc_plan.get(routeFacilityMatch.id) ??
+            planRouteStopsByFacilityId?.get(routeFacilityMatch.id),
+          ldarStop: includeLdarInRouteStatus ? routeStatusStopsByScope?.ldar?.get(routeFacilityMatch.id) : undefined,
+          inspectionComplianceCurrent: hasCompletedInspection,
+          planComplianceCurrent: hasValidSPCCPlan,
+          ldarComplianceCurrent: hasCurrentLdarCompliance,
+        });
+        showRouteCheck = routeStatusModel.showRouteCheck;
+      }
+
+      const isManuallyRemoved = primary.day_assignment === -2 && !routeInfo;
+      const isSelected =
+        selectionMode &&
+        group.facilities.some(f => selectedFacilities.has(`id:${f.id}`));
+
+      const markerBgColor = isManuallyRemoved
+        ? '#9CA3AF'
+        : mapFilter.colorMode === 'route_day' && routeInfo
+          ? routeInfo.color
+          : MAP_BUCKET_META[group.worstBucket].fillColor;
+
+      const wellDropletSvg =
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="white" stroke="none"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>';
+
+      const markerContent = isManuallyRemoved
+        ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>'
+        : showRouteCheck && routeInfo
+          ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>'
+          : mapFilter.colorMode === 'route_day' && routeInfo
+            ? `D${routeInfo.day}-${routeInfo.stopIndex}`
+            : wellDropletSvg;
+
+      const completionBorderColor = isExternalCompletion ? '#EAB308' : '#3B82F6';
+      const borderColor = isSelected
+        ? '#000000'
+        : showRouteCheck && routeInfo
+          ? completionBorderColor
+          : '#ffffff';
+      const borderWidth = isSelected ? '4px' : showRouteCheck && routeInfo ? '4px' : '3px';
+      const boxShadow = isSelected
+        ? '0 0 0 3px white, 0 0 0 6px #000000, 0 4px 6px rgba(0,0,0,0.4)'
+        : showRouteCheck && routeInfo
+          ? `0 0 0 3px white, 0 0 0 6px ${completionBorderColor}, 0 4px 6px rgba(0,0,0,0.3)`
+          : '0 2px 6px rgba(0,0,0,0.35)';
+
+      const markerSize = showRouteCheck && routeInfo ? 30 : 34;
+      const markerAnchor = markerSize / 2;
+      const opacity = dimmed ? 0.25 : isManuallyRemoved ? 0.65 : 1;
+
+      const subCountBadgeHtml =
+        group.subUnitCount > 0
+          ? `<div style="position:absolute;top:-6px;right:-8px;min-width:18px;height:18px;padding:0 4px;border-radius:9999px;background:#0F172A;color:#FFFFFF;border:2px solid #FFFFFF;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 4px rgba(0,0,0,0.35);">+${group.subUnitCount}</div>`
+          : '';
+
+      const showUrgencyPip =
+        mapFilter.colorMode === 'route_day' &&
+        Boolean(routeInfo) &&
+        !showRouteCheck &&
+        !isManuallyRemoved &&
+        (group.worstBucket === 'overdue' || group.worstBucket === 'due_soon');
+
+      const urgencyPipHtml = showUrgencyPip
+        ? `<div style="position:absolute;bottom:-3px;right:-3px;width:12px;height:12px;border-radius:50%;background:${MAP_BUCKET_META[group.worstBucket].fillColor};border:2px solid white;box-shadow:0 1px 2px rgba(0,0,0,0.3);"></div>`
+        : '';
+
+      const showPhotoBadge =
+        effectiveKind === 'spcc_plan' &&
+        group.subUnitCount === 0 &&
+        planRouteStopsByFacilityId?.get(routeFacilityMatch.id)?.status === 'completed';
+
+      const photoBadgeHtml = showPhotoBadge
+        ? '<div style="position:absolute;top:-4px;right:-4px;width:16px;height:16px;border-radius:50%;background:#059669;border:2px solid white;display:flex;align-items:center;justify-content:center;box-shadow:0 1px 3px rgba(0,0,0,0.3);"><svg width="9" height="9" viewBox="0 0 24 24" fill="white" stroke="none"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></div>'
+        : '';
+
+      const markerIcon = L.divIcon({
+        html: `<div style="position:relative;background-color:${markerBgColor};color:white;width:${markerSize}px;height:${markerSize}px;border-radius:50%;border:${borderWidth} solid ${borderColor};box-shadow:${boxShadow};display:flex;align-items:center;justify-content:center;font-weight:700;font-size:10px;opacity:${opacity};transition:opacity 0.2s ease;">${markerContent}${subCountBadgeHtml}${urgencyPipHtml}${photoBadgeHtml}</div>`,
         className: '',
-        iconSize: [24, 24],
-        iconAnchor: [12, 12],
+        iconSize: [markerSize, markerSize],
+        iconAnchor: [markerAnchor, markerAnchor],
       });
 
-      homeMarkerRef.current = L.marker([Number(homeBase.latitude), Number(homeBase.longitude)], {
-        icon: homeIcon,
-      })
-        .addTo(mapRef.current)
-        .bindPopup('<b>Home Base</b><br>' + homeBase.address);
+      const marker = L.marker([group.latitude, group.longitude], {
+        icon: markerIcon,
+        opacity,
+      }).addTo(map);
+
+      if (!dimmed) {
+        marker.bindTooltip(
+          `${escapeHtml(primary.name)}${group.subUnitCount > 0 ? ` (+${group.subUnitCount})` : ''}`,
+          { direction: 'top', offset: [0, -14] },
+        );
+      }
+
+      marker.on('click', (e) => {
+        L.DomEvent.stopPropagation(e as any);
+        if (selectionMode) {
+          setSelectedFacilities(prev => {
+            const next = new Set(prev);
+            const allSelected = group.facilities.every(f => next.has(`id:${f.id}`));
+            group.facilities.forEach(f => {
+              const key = `id:${f.id}`;
+              if (allSelected) next.delete(key);
+              else next.add(key);
+            });
+            return next;
+          });
+          return;
+        }
+        focusLocationGroup(
+          group,
+          group.subUnitCount > 0 ? null : group.units[0]?.id ?? null,
+          true,
+        );
+      });
+
+      // Preserve desktop right-click and mobile long-press for Remove/Restore from Route
+      marker.on('contextmenu', (e) => {
+        L.DomEvent.stopPropagation(e as any);
+        L.DomEvent.preventDefault(e as any);
+        setContextMenu({
+          x: (e.originalEvent as MouseEvent).clientX,
+          y: (e.originalEvent as MouseEvent).clientY,
+          facility: primary,
+        });
+      });
+
+      const markerElement = marker.getElement();
+      if (markerElement) {
+        markerElement.addEventListener('touchstart', (e) => {
+          longPressTimerRef.current = setTimeout(() => {
+            const touch = (e as TouchEvent).touches[0];
+            if (touch) {
+              setContextMenu({
+                x: touch.clientX,
+                y: touch.clientY,
+                facility: primary,
+              });
+            }
+          }, 600);
+        });
+        markerElement.addEventListener('touchmove', () => {
+          if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+        });
+        markerElement.addEventListener('touchend', () => {
+          if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+        });
+      }
+
+      markersRef.current.set(group.id, {
+        marker,
+        day: routeInfo?.day ?? 0,
+        wasSelectionMode: selectionMode,
+        wasSelected: isSelected,
+      });
+    };
+
+    const groupsToRenderIndividually: MapLocationGroup[] = [];
+
+    if (shouldClusterZoomedOut) {
+      interface PixelCluster {
+        seedPoint: L.Point;
+        members: MapLocationGroup[];
+      }
+      const clusters: PixelCluster[] = [];
+      const radiusPx = 58;
+
+      for (const group of locationGroups) {
+        const pt = map.latLngToContainerPoint([group.latitude, group.longitude]);
+        let matched: PixelCluster | null = null;
+        for (const c of clusters) {
+          const dx = pt.x - c.seedPoint.x;
+          const dy = pt.y - c.seedPoint.y;
+          if (Math.hypot(dx, dy) <= radiusPx) {
+            matched = c;
+            break;
+          }
+        }
+        if (matched) {
+          matched.members.push(group);
+        } else {
+          clusters.push({ seedPoint: pt, members: [group] });
+        }
+      }
+
+      for (const cluster of clusters) {
+        if (cluster.members.length < 2) {
+          groupsToRenderIndividually.push(cluster.members[0]);
+          continue;
+        }
+
+        const totalCount = cluster.members.reduce((sum, m) => sum + m.facilities.length, 0);
+        const worstBucket = pickWorstBucket(cluster.members.map(m => m.worstBucket));
+        const breakdown: Record<MapComplianceBucket, number> = {
+          overdue: 0,
+          due_soon: 0,
+          upcoming: 0,
+          no_deadline: 0,
+        };
+        for (const m of cluster.members) {
+          for (const f of m.facilities) {
+            const b = evaluationsByFacilityId.get(f.id)?.bucket ?? m.worstBucket;
+            breakdown[b] += 1;
+          }
+        }
+        const breakdownParts: string[] = [];
+        if (breakdown.overdue > 0) breakdownParts.push(`${breakdown.overdue} Overdue`);
+        if (breakdown.due_soon > 0) breakdownParts.push(`${breakdown.due_soon} Due Soon`);
+        if (breakdown.upcoming > 0) breakdownParts.push(`${breakdown.upcoming} Upcoming`);
+        if (breakdown.no_deadline > 0) breakdownParts.push(`${breakdown.no_deadline} No Deadline`);
+        const breakdownText = breakdownParts.join(', ');
+
+        const avgLat =
+          cluster.members.reduce((sum, m) => sum + m.latitude, 0) / cluster.members.length;
+        const avgLng =
+          cluster.members.reduce((sum, m) => sum + m.longitude, 0) / cluster.members.length;
+        const px = Math.min(60, Math.max(36, Math.round(32 + Math.log2(totalCount) * 8)));
+        const fill = MAP_BUCKET_META[worstBucket].fillColor;
+
+        const clusterIcon = L.divIcon({
+          html: `<div style="width:${px}px;height:${px}px;border-radius:50%;background:${fill};border:3px solid white;box-shadow:0 3px 10px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;color:white;font-weight:800;font-size:${px >= 46 ? 13 : 12}px;">${totalCount}</div>`,
+          className: '',
+          iconSize: [px, px],
+          iconAnchor: [px / 2, px / 2],
+        });
+
+        const clusterMarker = L.marker([avgLat, avgLng], {
+          icon: clusterIcon,
+          zIndexOffset: 200,
+        }).addTo(map);
+
+        clusterMarker.bindTooltip(`${totalCount} facilities — ${breakdownText}`, {
+          direction: 'top',
+          offset: [0, -(px / 2)],
+        });
+
+        clusterMarker.on('click', (e) => {
+          L.DomEvent.stopPropagation(e as any);
+          const bounds = L.latLngBounds(cluster.members.map(m => [m.latitude, m.longitude]));
+          map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 14, duration: 0.6 });
+        });
+
+        clusterMarkersRef.current.push(clusterMarker);
+      }
     } else {
-      homeMarkerRef.current.setLatLng([Number(homeBase.latitude), Number(homeBase.longitude)]);
+      for (const group of locationGroups) {
+        if (isPadFocusMode && focusedGroup && group.id === focusedGroup.id) {
+          continue;
+        }
+        groupsToRenderIndividually.push(group);
+      }
     }
 
-    if (result) {
-      // Unspiderfy any spiderfied markers before recreating
-      unspiderfyMarkers();
-
-      // Use memoized facility name to ID map (calculated outside useEffect for performance)
-      console.log('[RouteMap] Rendering with:', {
-        inspectionsCount: inspections.length,
-        hideCompletedFacilities,
-        facilitiesWithIds: facilitiesById.size,
-        facilitiesPassedIn: facilities.length,
-        sampleFacilities: facilities.slice(0, 3).map(f => ({
-          id: f.id,
-          name: f.name,
-          lat: f.latitude,
-          lng: f.longitude
-        })),
-        sampleInspections: inspections.slice(0, 3).map(i => ({
-          facility_id: i.facility_id,
-          status: i.status,
-          conducted_at: i.conducted_at,
-          isValid: isInspectionValid(i)
-        }))
-      });
-
-      // Use memoized completed facilities calculation (calculated outside useEffect for performance)
-      console.log('[RouteMap] Visibility settings:', completedVisibility);
-      console.log('[RouteMap] Hidden facility ids:', Array.from(completedFacilityIds));
-
-      // Filter routes by selected day
-      let routesToShow =
-        selectedDay !== null
-          ? result.routes.filter((r) => r.day === selectedDay)
-          : result.routes;
-
-      // Route membership follows stable ids for modern routes. Names are kept
-      // only for saved legacy stops that predate route facility ids.
-      const routeFacilityIds = new Set<string>();
-      const legacyRouteFacilityNames = new Set<string>();
-      routesToShow.forEach(route => {
-        route.facilities.forEach(routeFacility => {
-          if (routeFacility.id) routeFacilityIds.add(routeFacility.id);
-          else legacyRouteFacilityNames.add(routeFacility.name);
-        });
-      });
-      const isFacilityInVisibleRoutes = (facility: Facility): boolean =>
-        routeFacilityIds.has(facility.id) || legacyRouteFacilityNames.has(facility.name);
-
-      const currentFacilityIndexes = new Set<string>();
-      const facilityPoints: L.LatLng[] = [];
-
-      // Update or create facility markers
-      routesToShow.forEach((route) => {
-        const color = COLORS[(route.day - 1) % COLORS.length];
-
-        route.facilities.forEach((facility, index) => {
-          const markerKey = `route:${route.day}:${facility.index}`;
-          currentFacilityIndexes.add(markerKey);
-
-          // Look up the latest coordinates from the facilities prop
-          // This ensures map markers update when lat-long is edited in Facilities tab
-          const latestFacilityData = findCurrentFacilityForRouteStop(facility, facilitiesById, facilities);
-          const currentLat = latestFacilityData?.latitude ?? facility.latitude;
-          const currentLng = latestFacilityData?.longitude ?? facility.longitude;
-
-          // Check if facility should be hidden based on name or removal status
-          // This is VIEW-ONLY logic - does not affect route assignments or data
-          const isCompleted = latestFacilityData ? completedFacilityIds.has(latestFacilityData.id) : false;
-          const isManuallyRemoved = latestFacilityData?.day_assignment === -2;
-          const isExcluded = latestFacilityData?.day_assignment === -1;
-          const isSold = latestFacilityData?.status === 'sold';
-
-          // When SPCC Plans filter is active, bypass normal hide logic
-          // Show facilities that need plan attention regardless of inspection status
-          let shouldBeHidden: boolean;
-          if (isExcluded || isSold) {
-            // Excluded (day_assignment=-1) or sold facilities are always hidden
-            shouldBeHidden = true;
-          } else if (effectiveKind === 'spcc_plan') {
-            // In SPCC plan mode, respect the Plan Visibility filter.
-            if (hideCompletedFacilities && isCompleted) {
-              shouldBeHidden = true;
-            } else {
-              shouldBeHidden = isManuallyRemoved;
-            }
-          } else {
-            shouldBeHidden = (hideCompletedFacilities && (isCompleted || isManuallyRemoved));
-          }
-
-          if (!shouldBeHidden) {
-            facilityPoints.push(L.latLng(Number(currentLat), Number(currentLng)));
-          }
-
-          const existingMarkerData = markersRef.current.get(markerKey);
-          const selectionKey = facility.id ? `id:${facility.id}` : `name:${facility.name}`;
-          const isSelected = selectedFacilities.has(selectionKey);
-
-          // Check if facility has a valid completed inspection (within last year)
-          // using the stable route id (or the resolved legacy-name row).
-          const facilityDatabaseId = latestFacilityData?.id;
-          const facilityInspections = facilityDatabaseId ? inspections.filter(i => i.facility_id === facilityDatabaseId) : [];
-          const latestInspection = getNewestCompletedInspection(facilityInspections);
-          const hasCompletedInspection = latestFacilityData
-            ? isFacilityInspectionCurrent(latestFacilityData, facilityInspections)
-            : isInspectionValid(latestInspection);
-
-          // Check completion type from facility data
-          const completionType = latestFacilityData?.spcc_completion_type ?? null;
-
-          // Determine if valid completion exists (inspection or completion type)
-          const isExternalCompletion = completionType === 'external' && hasCompletedInspection;
-          const hasAnyValidInspectionCompletion = hasCompletedInspection;
-
-          // SPCC Plan status calculation using shared utility
-          let hasValidSPCCPlan = false;
-          let spccPlanStatus: 'missing' | 'overdue' | 'warning' | 'expiring' | 'expired' | 'valid' | 'recertified' | 'pending' | 'awaiting_pe_stamp' = 'missing';
-          let spccPlanStatusColor = '#EF4444'; // Default red for problems
-
-          if (latestFacilityData) {
-            const planResult = getSPCCPlanStatus(latestFacilityData);
-            switch (planResult.status) {
-              case 'valid':
-                spccPlanStatus = 'valid';
-                spccPlanStatusColor = '#22C55E';
-                hasValidSPCCPlan = true;
-                break;
-              case 'recertified':
-                spccPlanStatus = 'recertified';
-                spccPlanStatusColor = '#22C55E';
-                hasValidSPCCPlan = true;
-                break;
-              case 'expiring':
-              case 'renewal_due':
-                spccPlanStatus = 'expiring';
-                spccPlanStatusColor = '#F97316';
-                break;
-              case 'expired':
-                spccPlanStatus = 'expired';
-                spccPlanStatusColor = '#EF4444';
-                break;
-              case 'initial_due':
-                spccPlanStatus = 'warning';
-                spccPlanStatusColor = '#F97316';
-                break;
-              case 'initial_overdue':
-                spccPlanStatus = 'overdue';
-                spccPlanStatusColor = '#EF4444';
-                break;
-              case 'awaiting_pe_stamp':
-                // Same blue as the workflow chip — "in progress, waiting on PE".
-                spccPlanStatus = 'awaiting_pe_stamp';
-                spccPlanStatusColor = '#3B82F6';
-                break;
-              case 'no_plan':
-                spccPlanStatus = 'pending';
-                spccPlanStatusColor = '#6B7280';
-                break;
-              case 'no_ip_date':
-                spccPlanStatus = 'missing';
-                spccPlanStatusColor = '#EF4444';
-                break;
-            }
-          }
-
-          const includeLdarInRouteStatus = effectiveKind === 'ldar' || canAccessLdarMode;
-          const hasCurrentLdarCompliance = Boolean(
-            includeLdarInRouteStatus &&
-            latestFacilityData &&
-            !facilityNeedsLdarAttention(latestFacilityData),
-          );
-
-          // Use appropriate completion status based on surveyType
-          const routeStatusModel = getRouteStatusRenderModel({
-            surveyTypeKind: effectiveKind,
-            isCurrentRouteStop: true,
-            inspectionRunInitialized: routeStatusRunInitialized?.spcc_inspection ?? false,
-            planRunInitialized: routeStatusRunInitialized?.spcc_plan ?? Boolean(planRouteStopsByFacilityId),
-            ldarRunInitialized: includeLdarInRouteStatus ? (routeStatusRunInitialized?.ldar ?? false) : false,
-            inspectionStop: facilityDatabaseId ? routeStatusStopsByScope?.spcc_inspection.get(facilityDatabaseId) : undefined,
-            planStop: facilityDatabaseId
-              ? routeStatusStopsByScope?.spcc_plan.get(facilityDatabaseId) ?? planRouteStopsByFacilityId?.get(facilityDatabaseId)
-              : undefined,
-            ldarStop: includeLdarInRouteStatus && facilityDatabaseId ? routeStatusStopsByScope?.ldar?.get(facilityDatabaseId) : undefined,
-            inspectionComplianceCurrent: hasAnyValidInspectionCompletion,
-            planComplianceCurrent: hasValidSPCCPlan,
-            ldarComplianceCurrent: hasCurrentLdarCompliance,
-          });
-          const hasAnyValidCompletion = routeStatusModel.showRouteCheck;
-
-          // Debug logging for specific facilities the user mentioned
-          if (facility.name.includes('11-2') || facility.name.includes('11-21')) {
-            console.log('[RouteMap] DEBUG - Facility with 11-2/11-21 in name:', {
-              facilityName: facility.name,
-              facilityDatabaseId,
-              facilityInRoute: {
-                lat: facility.latitude,
-                lng: facility.longitude
-              },
-              latestFacilityData: latestFacilityData ? {
-                id: latestFacilityData.id,
-                name: latestFacilityData.name,
-                lat: latestFacilityData.latitude,
-                lng: latestFacilityData.longitude,
-                spcc_completion_type: latestFacilityData.spcc_completion_type
-              } : 'NOT FOUND IN FACILITIES PROP',
-              inspectionsCount: facilityInspections.length,
-              latestInspection: latestInspection ? {
-                id: latestInspection.id,
-                status: latestInspection.status,
-                conducted_at: latestInspection.conducted_at,
-                isValid: isInspectionValid(latestInspection),
-                facility_id: latestInspection.facility_id
-              } : null,
-              hasCompletedInspection,
-              completionType,
-              hasAnyValidCompletion
-            });
-          }
-
-          // Debug logging for facilities with inspections but not showing as completed
-          if (facilityInspections.length > 0 && !hasAnyValidCompletion) {
-            const inspectionDate = latestInspection ? new Date(latestInspection.conducted_at) : null;
-            const oneYearAgo = new Date();
-            oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-            const daysSinceInspection = inspectionDate
-              ? Math.floor((Date.now() - inspectionDate.getTime()) / (1000 * 60 * 60 * 24))
-              : null;
-
-            console.log('[RouteMap] ⚠️ Facility has inspection but NOT showing as completed:', {
-              facilityName: facility.name,
-              facilityDatabaseId,
-              latestFacilityData: latestFacilityData ? {
-                id: latestFacilityData.id,
-                name: latestFacilityData.name,
-                spcc_completion_type: latestFacilityData.spcc_completion_type
-              } : 'NOT FOUND',
-              inspectionsForFacility: facilityInspections.length,
-              allInspections: facilityInspections.map(i => ({
-                id: i.id.substring(0, 8),
-                status: i.status,
-                conducted_at: i.conducted_at,
-                daysSince: Math.floor((Date.now() - new Date(i.conducted_at).getTime()) / (1000 * 60 * 60 * 24))
-              })),
-              latestInspection: latestInspection ? {
-                id: latestInspection.id.substring(0, 8),
-                status: latestInspection.status,
-                conducted_at: latestInspection.conducted_at,
-                daysSinceInspection,
-                isOlderThanOneYear: inspectionDate ? inspectionDate < oneYearAgo : null,
-                isValid: isInspectionValid(latestInspection),
-                validationFailureReason: !latestInspection ? 'No inspection' :
-                  latestInspection.status !== 'completed' ? `Status is '${latestInspection.status}' (needs 'completed')` :
-                    inspectionDate && inspectionDate < oneYearAgo ? `Inspection is ${daysSinceInspection} days old (>365 days)` :
-                      'Unknown reason'
-              } : null,
-              hasCompletedInspection,
-              completionType,
-              hasAnyValidCompletion,
-              isCompleted
-            });
-          }
-
-          // Always recreate markers to ensure inspection status is up to date
-          // Skip only if nothing has changed at all
-
-          // Remove old marker if it exists
-          if (existingMarkerData) {
-            mapRef.current?.removeLayer(existingMarkerData.marker);
-          }
-
-          // For manually removed facilities, show red X
-          // For completed facilities, show checkmark instead of day/position text
-          // Checkmark stays white, circle background uses day color
-          const markerContent = isManuallyRemoved
-            ? `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`
-            : hasAnyValidCompletion
-              ? `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`
-              : `D${route.day}-${index + 1}`;
-
-          // Determine border colors based on completion type
-          // Blue border for internal completion, yellow border for external completion
-          let completionBorderColor = '#3B82F6'; // Blue for internal/regular inspections
-          if (isExternalCompletion) {
-            completionBorderColor = '#EAB308'; // Yellow for external
-          }
-
-          const borderColor = isSelected
-            ? '#000000'
-            : hasAnyValidCompletion
-              ? completionBorderColor
-              : 'white';
-          const borderWidth = isSelected ? '4px' : hasAnyValidCompletion ? '5px' : '3px';
-          const boxShadow = hasAnyValidCompletion && !isSelected
-            ? `0 0 0 3px white, 0 0 0 6px ${completionBorderColor}, 0 4px 6px rgba(0,0,0,0.3)`
-            : isSelected
-              ? '0 0 0 3px white, 0 0 0 6px #000000, 0 4px 6px rgba(0,0,0,0.4)'
-              : '0 2px 4px rgba(0,0,0,0.3)';
-          const markerOpacity = shouldBeHidden ? '0.2' : '1';
-
-          // Completed plans are slightly smaller than non-completed plans
-          const markerSize = hasAnyValidCompletion ? 30 : 36;
-          const markerAnchor = hasAnyValidCompletion ? 15 : 18;
-
-          // Use gray background for manually removed facilities; otherwise
-          // ALWAYS use the per-day route color so days are visually
-          // distinguishable on the map (day 1 blue, day 2 red, day 3 green,
-          // etc., per the COLORS array). Previously when surveyType was
-          // 'spcc_plan' we overrode the background with the SPCC status
-          // color, which collapsed all days into the same red/orange — the
-          // user's "every day looks the same color" report. Plan urgency is
-          // surfaced via the small status pip at bottom-right (added below)
-          // so the information isn't lost.
-          const markerBgColor = isManuallyRemoved ? '#9CA3AF' : color;
-          const markerFinalOpacity = isManuallyRemoved ? '0.6' : markerOpacity;
-
-          // The route marker badge is outing-specific. The facility snapshot
-          // remains available in the popup, but historical photos must not make
-          // a fresh route look completed before the crew visits it this time.
-          const showPhotoBadge =
-            effectiveKind === 'spcc_plan' &&
-            latestFacilityData?.id &&
-            planRouteStopsByFacilityId?.get(latestFacilityData.id)?.status === 'completed';
-          const photoBadgeHtml = showPhotoBadge
-            ? `<div style="position: absolute; top: -4px; right: -4px; width: 16px; height: 16px; border-radius: 50%; background: #059669; border: 2px solid white; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 3px rgba(0,0,0,0.3);">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="white" stroke="none"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-              </div>`
-            : '';
-
-          // Small SPCC status pip at bottom-right — preserves the urgency
-          // signal that used to come from the marker background (now the
-          // day color). Only shown in spcc_plan mode and only for statuses
-          // that actually need attention (skip valid/recertified — the
-          // checkmark variant of the marker already covers those).
-          const showStatusPip =
-            effectiveKind === 'spcc_plan' &&
-            !hasAnyValidCompletion &&
-            !isManuallyRemoved &&
-            spccPlanStatus !== 'missing'; // missing = no IP date; not actionable here
-          const statusPipHtml = showStatusPip
-            ? `<div style="position: absolute; bottom: -3px; right: -3px; width: 12px; height: 12px; border-radius: 50%; background: ${spccPlanStatusColor}; border: 2px solid white; box-shadow: 0 1px 2px rgba(0,0,0,0.3);" title="SPCC: ${spccPlanStatus}"></div>`
-            : '';
-
-          const markerIcon = L.divIcon({
-            html: `<div style="position: relative; background-color: ${markerBgColor}; color: white; width: ${markerSize}px; height: ${markerSize}px; border-radius: 50%; border: ${borderWidth} solid ${borderColor}; box-shadow: ${boxShadow}; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 10px; opacity: ${markerFinalOpacity}; transition: opacity 0.3s ease;">${markerContent}${photoBadgeHtml}${statusPipHtml}</div>`,
-            className: '',
-            iconSize: [markerSize, markerSize],
-            iconAnchor: [markerAnchor, markerAnchor],
-          });
-
-          const marker = L.marker([currentLat, currentLng], {
-            icon: markerIcon,
-            opacity: shouldBeHidden ? 0.3 : 1,
-          }).addTo(mapRef.current!);
-
-          // In selection mode, clicking toggles selection
-          if (selectionMode) {
-            marker.on('click', () => {
-              setSelectedFacilities(prev => {
-                const newSet = new Set(prev);
-                if (newSet.has(selectionKey)) {
-                  newSet.delete(selectionKey);
-                } else {
-                  newSet.add(selectionKey);
-                }
-                return newSet;
-              });
-            });
-          } else {
-            // Only show popup in non-selection mode
-            const popupContent = document.createElement('div');
-            const currentColor = COLORS[(route.day - 1) % COLORS.length];
-            const dayStartTime = route.startTime || '8:00 AM';
-
-            // Get departure time from last facility
-            const lastDepartureTime = route.lastFacilityDepartureTime || route.endTime || 'N/A';
-
-            // Get full facility data including SPCC completion status. This is
-            // the same stable-id resolution used for marker coordinates.
-            const fullFacility = latestFacilityData;
-
-            // Build survey-type-aware badge
-            let statusBadgeHtml = '';
-            let surveyBtnLabel = facilityInspections.length > 0 ? `Surveys (${facilityInspections.length})` : 'Survey';
-            let surveyBtnTitle = facilityInspections.length > 0 ? 'View surveys' : 'Fill Survey';
-            let inspectionHistoryButtonHtml = '';
-
-            if (effectiveKind === 'spcc_plan') {
-              // SPCC Plans mode - show plan status badge
-              const planStatus = fullFacility ? getSPCCPlanStatus(fullFacility) : null;
-              if (planStatus) {
-                const statusColors: Record<string, { bg: string; text: string }> = {
-                  valid: { bg: '#D1FAE5', text: '#065F46' },
-                  recertified: { bg: '#D1FAE5', text: '#065F46' },
-                  expiring: { bg: '#FEF3C7', text: '#92400E' },
-                  renewal_due: { bg: '#FEF3C7', text: '#92400E' },
-                  expired: { bg: '#FEE2E2', text: '#991B1B' },
-                  initial_due: { bg: '#FEF3C7', text: '#92400E' },
-                  initial_overdue: { bg: '#FEE2E2', text: '#991B1B' },
-                  no_plan: { bg: '#DBEAFE', text: '#1E40AF' },
-                  no_ip_date: { bg: '#F3F4F6', text: '#6B7280' },
-                };
-                const statusIcons: Record<string, string> = {
-                  valid: '<polyline points="20 6 9 17 4 12"></polyline>',
-                  recertified: '<polyline points="20 6 9 17 4 12"></polyline>',
-                  expiring: '<circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>',
-                  renewal_due: '<circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>',
-                  expired: '<circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line>',
-                  initial_due: '<circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>',
-                  initial_overdue: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line>',
-                  no_plan: '<circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>',
-                  no_ip_date: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline>',
-                };
-                const statusLabels: Record<string, string> = {
-                  valid: 'Plan Valid',
-                  recertified: 'Recertified',
-                  expiring: 'Expiring',
-                  renewal_due: 'Recertification Due',
-                  expired: 'Expired',
-                  initial_due: 'Due Soon',
-                  initial_overdue: 'Overdue',
-                  no_plan: 'Pending',
-                  no_ip_date: 'No IP Date',
-                };
-                const colors = statusColors[planStatus.status] || statusColors.no_plan;
-                const icon = statusIcons[planStatus.status] || statusIcons.no_plan;
-                const label = statusLabels[planStatus.status] || planStatus.status;
-
-                statusBadgeHtml = `<span style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; background-color: ${colors.bg}; color: ${colors.text}; border-radius: 9999px; font-size: 10px; font-weight: 600; margin-left: 6px;">
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>
-                  ${label}
-                </span>`;
-              }
-              surveyBtnLabel = 'Plan Details';
-              surveyBtnTitle = 'View SPCC plan details';
-            } else if (effectiveKind === 'spcc_inspection') {
-              const currentDraft = facilityInspections.find(inspection => inspection.status === 'draft');
-              surveyBtnLabel = currentDraft ? 'Continue Inspection' : 'Add Inspection';
-              surveyBtnTitle = currentDraft ? 'Continue the saved inspection draft' : 'Start a new SPCC inspection';
-              if (facilityInspections.length > 0) {
-                inspectionHistoryButtonHtml = `
-                  <button
-                    id="inspection-history-btn-${facility.index}"
-                    style="width: 100%; margin-top: 6px; padding: 7px 8px; background-color: #F3F4F6; color: #1F2937; border: 1px solid #D1D5DB; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600;"
-                  >
-                    View Inspection History (${facilityInspections.length})
-                  </button>
-                `;
-              }
-              // SPCC Inspections mode - show inspection completion badge
-              const spccCompletedDate = fullFacility?.spcc_inspection_date;
-              if (spccCompletedDate) {
-                statusBadgeHtml = `<span style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; background-color: #D1FAE5; color: #065F46; border-radius: 9999px; font-size: 10px; font-weight: 600; margin-left: 6px;">
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-                    <polyline points="22 4 12 14.01 9 11.01"></polyline>
-                  </svg>
-                  SPCC Complete
-                </span>`;
-              }
-            } else if (effectiveKind === 'ldar' && fullFacility) {
-              const ldarInfo = getFacilityLdarCompliance(fullFacility);
-              const badgeBg = ldarInfo.status === 'overdue' ? '#FEE2E2' : ldarInfo.isUrgent ? '#FEF3C7' : '#CCFBF1';
-              const badgeFg = ldarInfo.status === 'overdue' ? '#991B1B' : ldarInfo.isUrgent ? '#92400E' : '#115E59';
-              statusBadgeHtml = `<span style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; background-color: ${badgeBg}; color: ${badgeFg}; border-radius: 9999px; font-size: 10px; font-weight: 600; margin-left: 6px;">
-                ${ldarInfo.label}
-              </span>`;
-              surveyBtnLabel = 'Log LDAR Survey';
-              surveyBtnTitle = 'Start OGI / AVO LDAR survey';
-            }
-            // All mode: no status badge shown
-
-            // Build SPCC plan details section for Plans mode
-            let planInfoHtml = '';
-            if (effectiveKind === 'spcc_plan' && fullFacility) {
-              const planStatus = getSPCCPlanStatus(fullFacility);
-              const peDate = planStatus.peStampDate
-                ? planStatus.peStampDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-                : null;
-              const recertificationDate = planStatus.recertificationDate
-                ? planStatus.recertificationDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-                : null;
-              const msgColor = planStatus.isUrgent ? (planStatus.isCompliant ? '#92400E' : '#991B1B') : '#065F46';
-
-              planInfoHtml = `
-                <div style="font-size: 11px; margin-top: 4px; padding: 6px; background: #F9FAFB; border-radius: 6px; border: 1px solid #E5E7EB;">
-                  <div style="font-weight: 600; margin-bottom: 4px; color: #374151;">SPCC Plan</div>
-                  <div style="display: flex; flex-direction: column; gap: 2px;">
-                    <div style="display: flex; justify-content: space-between;">
-                      <span style="color: #6B7280;">Status:</span>
-                      <span style="font-weight: 600; color: ${msgColor};">${planStatus.message}</span>
-                    </div>
-                    ${peDate ? `
-                      <div style="display: flex; justify-content: space-between;">
-                        <span style="color: #6B7280;">PE Stamp:</span>
-                        <span style="font-weight: 500;">${peDate}</span>
-                      </div>
-                    ` : ''}
-                    ${recertificationDate ? `
-                      <div style="display: flex; justify-content: space-between;">
-                        <span style="color: #6B7280;">Recertification:</span>
-                        <span style="font-weight: 500;">${recertificationDate}</span>
-                      </div>
-                    ` : ''}
-                    ${!planStatus.hasPlan && fullFacility.first_prod_date ? `
-                      <div style="display: flex; justify-content: space-between;">
-                        <span style="color: #6B7280;">IP Date:</span>
-                        <span style="font-weight: 500;">${formatDate(fullFacility.first_prod_date)}</span>
-                      </div>
-                    ` : ''}
-                    ${fullFacility.spcc_plan_url ? `
-                      <div style="margin-top: 2px;">
-                        <a href="${fullFacility.spcc_plan_url}" target="_blank" rel="noopener noreferrer" style="color: #2563EB; text-decoration: underline; font-size: 10px;">View Plan Document</a>
-                      </div>
-                    ` : ''}
-                  </div>
-                </div>
-              `;
-            } else if (effectiveKind === 'ldar' && fullFacility) {
-              const ldarInfo = getFacilityLdarCompliance(fullFacility);
-              const pathUrl = fullFacility.ldar_observation_path_data?.annotated_pdf_url || fullFacility.ldar_site_plan_url;
-              planInfoHtml = `
-                <div style="font-size: 11px; margin-top: 4px; padding: 6px; background: #F0FDFA; border-radius: 6px; border: 1px solid #99F6E4;">
-                  <div style="font-weight: 600; margin-bottom: 4px; color: #115E59;">LDAR Monitoring (${LDAR_FREQUENCY_LABELS[ldarInfo.frequency]})</div>
-                  <div style="display: flex; flex-direction: column; gap: 2px;">
-                    <div style="display: flex; justify-content: space-between;">
-                      <span style="color: #6B7280;">Method:</span>
-                      <span style="font-weight: 600; color: #1F2937;">${ldarInfo.method}</span>
-                    </div>
-                    ${ldarInfo.nextDueDate ? `
-                      <div style="display: flex; justify-content: space-between;">
-                        <span style="color: #6B7280;">Next Due:</span>
-                        <span style="font-weight: 600;">${formatDate(ldarInfo.nextDueDate)}</span>
-                      </div>
-                    ` : ''}
-                    <div style="display: flex; justify-content: space-between;">
-                      <span style="color: #6B7280;">Open Leaks:</span>
-                      <span style="font-weight: 700; color: ${ldarInfo.openLeaksCount > 0 ? '#DC2626' : '#059669'};">${ldarInfo.openLeaksCount}</span>
-                    </div>
-                    ${pathUrl ? `
-                      <div style="margin-top: 2px;">
-                        <a href="${pathUrl}" target="_blank" rel="noopener noreferrer" style="color: #7C3AED; text-decoration: underline; font-size: 10px; font-weight: 600;">Open Site Walking Path PDF</a>
-                      </div>
-                    ` : ''}
-                  </div>
-                </div>
-              `;
-            }
-
-            // Recertification self-cert pill — visible whenever the plan is in
-            // (or past) the 5-year recert window, regardless of survey-type
-            // mode. Read-only display + a button that opens the detail modal
-            // (matches the existing "click facility name → openFacilityModal"
-            // pattern; full edit UI lives there to avoid React-in-Leaflet HTML
-            // duplication).
-            let recertificationHtml = '';
-            if (fullFacility && isRecertificationActive(fullFacility)) {
-              const decision = fullFacility.recertification_decision;
-              const decidedAt = fullFacility.recertification_decision_at;
-              const decisionMeta =
-                decision === 'no_changes'
-                  ? { label: 'No Significant Changes', bg: '#D1FAE5', text: '#065F46' }
-                  : decision === 'changes_found'
-                    ? { label: 'Changes Found', bg: '#FEF3C7', text: '#92400E' }
-                    : { label: 'Pending Decision', bg: '#DBEAFE', text: '#1E40AF' };
-              // Audit-friendly site-visit sentence (only when a decision is set)
-              let confirmationLineHtml = '';
-              if (decision && decidedAt) {
-                const sentence =
-                  decision === 'no_changes'
-                    ? `Site visited, confirmed no changes on ${formatDate(decidedAt)}`
-                    : `Site visited, confirmed changes and new photos taken on ${formatDate(decidedAt)}`;
-                confirmationLineHtml = `
-                  <div style="margin-top: 6px; font-size: 11px; color: #1F2937; font-weight: 500;">
-                    ${sentence}
-                  </div>
-                `;
-              }
-              recertificationHtml = `
-                <div style="font-size: 11px; margin-top: 4px; padding: 6px; background: #FFFBEB; border-radius: 6px; border: 1px solid #FDE68A;">
-                  <div style="font-weight: 600; margin-bottom: 4px; color: #92400E;">Recertification Status</div>
-                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
-                    <span style="display: inline-flex; align-items: center; padding: 2px 6px; background-color: ${decisionMeta.bg}; color: ${decisionMeta.text}; border-radius: 9999px; font-size: 10px; font-weight: 600;">
-                      ${decisionMeta.label}
-                    </span>
-                    <button
-                      id="recert-btn-${facility.index}"
-                      style="padding: 4px 8px; background-color: #FFFFFF; color: #92400E; border: 1px solid #F59E0B; border-radius: 4px; cursor: pointer; font-size: 10px; font-weight: 600;"
-                      title="Set Recertification Status"
-                    >
-                      ${decision ? 'Edit' : 'Set'}
-                    </button>
-                  </div>
-                  ${confirmationLineHtml}
-                </div>
-              `;
-            }
-
-            // Build field visit quick-actions for Plans mode
-            let fieldVisitHtml = '';
-            if (effectiveKind === 'spcc_plan' && fullFacility) {
-              const routeStop = planRouteStopsByFacilityId?.get(fullFacility.id);
-              const photosTaken = routeStop?.status === 'completed';
-              const visitDate = fullFacility.field_visit_date || '';
-              const hasFacilityPhotos = fullFacility.photos_taken || false;
-              const historyLine = hasFacilityPhotos
-                ? `Facility record: photos on file${visitDate ? ` since ${new Date(visitDate + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}`
-                : 'Facility record: no photos on file yet';
-
-              fieldVisitHtml = `
-                <div style="margin-top: 4px;">
-                  <button
-                    id="toggle-photos-btn-${facility.index}"
-                    data-facility-id="${fullFacility.id}"
-                    data-current="${photosTaken}"
-                    style="
-                      display: flex; align-items: center; gap: 6px; width: 100%;
-                      padding: 8px 10px; border-radius: 6px; border: 1px solid ${photosTaken ? '#059669' : '#D1D5DB'};
-                      background: ${photosTaken ? '#ECFDF5' : '#F9FAFB'}; cursor: pointer;
-                      font-size: 12px; text-align: left;
-                      opacity: ${planRouteSavingFacilityId === fullFacility.id ? '0.6' : '1'};
-                    "
-                    ${planRouteSavingFacilityId === fullFacility.id ? 'disabled' : ''}
-                  >
-                    <span style="font-size: 16px;">${photosTaken ? '✅' : '📷'}</span>
-                    <div>
-                      <div style="color: ${photosTaken ? '#059669' : '#6B7280'}; font-weight: 600;">
-                        ${photosTaken ? 'Done on This Outing' : 'Complete This Route Stop'}
-                      </div>
-                      <div style="font-size: 10px; color: #6B7280; margin-top: 1px;">${historyLine}</div>
-                    </div>
-                  </button>
-                </div>
-              `;
-            }
-
-            // Real solar sunset for this facility on today's date — see
-            // utils/sunset.ts. The old inline month-bucket approximation
-            // (winter 5 PM / summer 8 PM / else 6 PM) was off by up to ~90
-            // minutes inside a single bucket.
-            const { sunsetMinutes } = getSunTimes(Number(currentLat), Number(currentLng));
-
-            // Apply sunset offset from settings
-            const sunsetOffsetMinutes = settings?.sunset_offset_minutes ?? 0;
-            const adjustedSunsetInMinutes = sunsetMinutes + sunsetOffsetMinutes;
-            const sunsetTime = minutesTo12Hour(adjustedSunsetInMinutes);
-
-            // Compare end time to sunset
-            const endHour = lastDepartureTime.includes('PM')
-              ? parseInt(lastDepartureTime) + (lastDepartureTime.includes('12:') ? 0 : 12)
-              : parseInt(lastDepartureTime);
-            const endMinutes = parseInt(lastDepartureTime.split(':')[1] || '0');
-            const endTimeInMinutes = endHour * 60 + endMinutes;
-            const minutesUntilSunset = adjustedSunsetInMinutes - endTimeInMinutes;
-
-            let sunsetIndicator = '';
-            let sunsetColor = '#059669'; // green
-            if (minutesUntilSunset < 0) {
-              sunsetIndicator = '🌙 After sunset';
-              sunsetColor = '#DC2626'; // red
-            } else if (minutesUntilSunset < 60) {
-              sunsetIndicator = '🌅 Near sunset';
-              sunsetColor = '#F59E0B'; // orange
-            } else {
-              sunsetIndicator = '☀️ Before sunset';
-              sunsetColor = '#059669'; // green
-            }
-
-            popupContent.innerHTML = `
-              <div style="min-width: 180px; max-width: 280px;">
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-                  <div style="font-weight: 600; font-size: 13px;">Day ${route.day} - Stop ${index + 1}</div>
-                </div>
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 2px;">
-                  <div style="font-size: 12px; flex: 1; display: flex; align-items: center; flex-wrap: wrap;">
-                    <span
-                      id="facility-name-${facility.index}"
-                      style="cursor: pointer; color: #2563EB; text-decoration: underline; font-weight: 600;"
-                      title="Click to view/edit facility details"
-                    >${facility.name}</span>
-                    ${statusBadgeHtml}
-                  </div>
-                  <div style="display: flex; gap: 4px;">
-                    <button
-                      id="survey-btn-${facility.index}"
-                      style="
-                        padding: 6px 8px;
-                        background-color: #059669;
-                        color: white;
-                        border: none;
-                        border-radius: 4px;
-                        cursor: pointer;
-                        font-size: 12px;
-                        flex-shrink: 0;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                        gap: 4px;
-                      "
-                      title="${surveyBtnTitle}"
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M9 11l3 3L22 4"></path>
-                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-                      </svg>
-                      ${surveyBtnLabel}
-                    </button>
-                    <button
-                      id="navigate-btn-${facility.index}"
-                      style="
-                        padding: 6px 8px;
-                        background-color: #2563EB;
-                        color: white;
-                        border: none;
-                        border-radius: 4px;
-                        cursor: pointer;
-                        font-size: 14px;
-                        flex-shrink: 0;
-                        display: flex;
-                        align-items: center;
-                        justify-content: center;
-                      "
-                      title="Navigate"
-                    >
-                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="3 11 22 2 13 21 11 13 3 11"></polygon>
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-                ${inspectionHistoryButtonHtml}
-                <div style="font-size: 11px; color: #6b7280;">Visit: ${facility.visitDuration} mins</div>
-                ${planInfoHtml}
-                ${recertificationHtml}
-                ${fieldVisitHtml}
-                <div style="font-size: 11px; margin-top: 4px; padding-top: 4px; border-top: 1px solid #e5e7eb;">
-                  <div style="font-weight: 600; margin-bottom: 2px;">Day ${route.day} Schedule:</div>
-                  <div>Start: ${dayStartTime}</div>
-                  <div>Leave Last Facility: ${formatTimeTo12Hour(lastDepartureTime)}</div>
-                  <div style="margin-top: 4px; padding: 4px; background: ${sunsetColor}22; border-radius: 4px; color: ${sunsetColor}; font-weight: 600;">
-                    ${sunsetIndicator} (${sunsetTime})
-                  </div>
-                </div>
-                ${onReassignFacility && result ? `
-                  <div style="margin-top: 8px; padding-top: 6px; border-top: 1px solid #e5e7eb;">
-                    <button
-                      id="change-day-btn-${facility.index}"
-                      style="
-                        width: 100%;
-                        padding: 4px 8px;
-                        background-color: ${currentColor};
-                        color: white;
-                        border: none;
-                        border-radius: 3px;
-                        cursor: pointer;
-                        font-size: 11px;
-                        font-weight: 600;
-                        text-shadow: 0 1px 2px rgba(0,0,0,0.5);
-                        display: flex;
-                        align-items: center;
-                        justify-content: space-between;
-                      "
-                    >
-                      <span>Day ${route.day} (${route.facilities.length})</span>
-                      <span style="font-size: 9px;">▼</span>
-                    </button>
-                    <div id="day-options-${facility.index}" style="display: none; margin-top: 4px; grid-template-columns: 1fr 1fr 1fr; gap: 3px; max-height: 120px; overflow-y: auto;">
-                      ${result.routes.map(r => {
-              const color = COLORS[(r.day - 1) % COLORS.length];
-              const isCurrentDay = r.day === route.day;
-              return `
-                          <button
-                            class="day-option-btn"
-                            data-day="${r.day}"
-                            style="
-                              padding: 4px 6px;
-                              background-color: ${color};
-                              color: white;
-                              border: ${isCurrentDay ? '2px solid #1F2937' : 'none'};
-                              border-radius: 3px;
-                              cursor: pointer;
-                              font-size: 10px;
-                              font-weight: 600;
-                              text-align: center;
-                              text-shadow: 0 1px 2px rgba(0,0,0,0.5);
-                              transition: transform 0.1s, box-shadow 0.1s;
-                              white-space: nowrap;
-                            "
-                            onmouseover="this.style.transform='scale(1.05)'; this.style.boxShadow='0 2px 4px rgba(0,0,0,0.2)'"
-                            onmouseout="this.style.transform='scale(1)'; this.style.boxShadow='none'"
-                          >
-                            D${r.day} (${r.facilities.length})
-                          </button>
-                        `;
-            }).join('')}
-                      ${(() => {
-              // "+ Day N+1" tile: lets the user spin up a brand-new day
-              // and reassign this facility to it in one click. Mirrors
-              // the bulk-reassign panel pattern so users see the same
-              // affordance everywhere day reassignment exists.
-              const newDayNumber = nextRouteDayNumber
-                ?? Math.max(0, ...result.routes.map(candidateRoute => candidateRoute.day)) + 1;
-              const newDayColor = COLORS[(newDayNumber - 1) % COLORS.length];
-              return `
-                        <button
-                          class="day-option-btn"
-                          data-day="${newDayNumber}"
-                          style="
-                            padding: 4px 6px;
-                            background-color: white;
-                            color: ${newDayColor};
-                            border: 2px dashed ${newDayColor};
-                            border-radius: 3px;
-                            cursor: pointer;
-                            font-size: 10px;
-                            font-weight: 600;
-                            text-align: center;
-                            transition: transform 0.1s, box-shadow 0.1s;
-                            white-space: nowrap;
-                          "
-                          title="Create a new day for this facility"
-                          onmouseover="this.style.transform='scale(1.05)'; this.style.boxShadow='0 2px 4px rgba(0,0,0,0.2)'"
-                          onmouseout="this.style.transform='scale(1)'; this.style.boxShadow='none'"
-                        >
-                          + D${newDayNumber}
-                        </button>
-                      `;
-            })()}
-                    </div>
-                  </div>
-                ` : ''}
-              </div>
-            `;
-
-            // Capture the already-resolved current row for every popup action.
-            // Modern route stops never fall through to a same-name facility.
-            const facilityForThisMarker = latestFacilityData;
-
-            marker.on('popupopen', () => {
-              const currentFacilityName = facility.name;
-              // Use the updated coordinates
-              const currentFacilityLat = currentLat;
-              const currentFacilityLng = currentLng;
-
-              console.log('[RouteMap] Popup opened for:', currentFacilityName, 'Matched facility:', facilityForThisMarker?.name);
-
-              // Add click handler for facility name
-              const facilityNameEl = document.getElementById(`facility-name-${facility.index}`);
-              if (facilityNameEl) {
-                facilityNameEl.addEventListener('click', () => {
-                  console.log('[RouteMap] Facility name clicked!');
-                  console.log('[RouteMap] - Popup facility name:', currentFacilityName);
-                  console.log('[RouteMap] - Matched facility:', facilityForThisMarker?.name, facilityForThisMarker?.id);
-
-                  if (facilityForThisMarker) {
-                    openFacilityModal(facilityForThisMarker);
-                  } else {
-                    alert('Could not find facility data. Please refresh the page.');
-                  }
-                  marker.closePopup();
-                });
-              }
-
-              const navigateBtn = document.getElementById(`navigate-btn-${facility.index}`);
-              if (navigateBtn) {
-                navigateBtn.addEventListener('click', () => {
-                  setNavigationTarget({
-                    latitude: Number(currentFacilityLat),
-                    longitude: Number(currentFacilityLng),
-                    name: currentFacilityName
-                  });
-                  marker.closePopup();
-                });
-              }
-
-              const surveyBtn = document.getElementById(`survey-btn-${facility.index}`);
-              if (surveyBtn) {
-                surveyBtn.addEventListener('click', () => {
-                  console.log('[RouteMap] Survey button clicked!');
-                  console.log('[RouteMap] - Popup facility name:', currentFacilityName);
-                  console.log('[RouteMap] - Matched facility:', facilityForThisMarker?.name, facilityForThisMarker?.id);
-                  console.log('[RouteMap] - Facility inspections count:', facilityInspections.length);
-
-                  if (facilityForThisMarker) {
-                    // In SPCC plan mode, always open the plan modal
-                    if (surveyTypeKindRef.current === 'spcc_plan') {
-                      openFacilityModal(facilityForThisMarker);
-                    } else if (surveyTypeKindRef.current === 'ldar' && canAccessLdarMode) {
-                      setLdarSurveyFacility(facilityForThisMarker);
-                    } else if (surveyTypeKindRef.current === 'spcc_inspection') {
-                      const currentDraft = facilityInspections.find(inspection => inspection.status === 'draft');
-                      openInspectionForm(facilityForThisMarker, { initialDraft: currentDraft || null });
-                    } else if (facilityInspections.length > 0) {
-                      // If facility has existing inspections, show the inspections list modal
-                      setInspectionsListFacility(facilityForThisMarker);
-                    } else {
-                      // No existing inspections, open the survey form directly
-                      setSurveyFacility(facilityForThisMarker);
-                    }
-                  } else {
-                    alert('Could not find facility data. Please refresh the page.');
-                  }
-                  marker.closePopup();
-                });
-              }
-
-              const inspectionHistoryBtn = document.getElementById(`inspection-history-btn-${facility.index}`);
-              if (inspectionHistoryBtn) {
-                inspectionHistoryBtn.addEventListener('click', () => {
-                  if (facilityForThisMarker) setInspectionsListFacility(facilityForThisMarker);
-                  marker.closePopup();
-                });
-              }
-
-              // Day-reassign UI: handlers attach directly to elements
-              // within popupContent (not via document.getElementById).
-              // The prior approach raced popup-open vs. DOM insertion on
-              // first open, which is why the first click sometimes did
-              // nothing — getElementById returned null, no listener was
-              // attached, and the user had to close + reopen to get a
-              // working dropdown. querySelector on the popupContent
-              // root sidesteps that entirely because the element is
-              // already in the popupContent tree we own.
-              if (onReassignFacility && result) {
-                const changeDayBtn = popupContent.querySelector<HTMLButtonElement>(`#change-day-btn-${facility.index}`);
-                const dayOptions = popupContent.querySelector<HTMLDivElement>(`#day-options-${facility.index}`);
-                const dayButtons = popupContent.querySelectorAll<HTMLButtonElement>(`#day-options-${facility.index} .day-option-btn`);
-
-                if (changeDayBtn && dayOptions && !changeDayBtn.dataset.wired) {
-                  changeDayBtn.dataset.wired = '1';
-                  changeDayBtn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    const isVisible = dayOptions.style.display !== 'none';
-                    dayOptions.style.display = isVisible ? 'none' : 'grid';
-                  });
-                }
-
-                dayButtons.forEach(btn => {
-                  if (btn.dataset.wired) return;
-                  btn.dataset.wired = '1';
-                  btn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    const target = e.currentTarget as HTMLElement;
-                    const newDay = parseInt(target.getAttribute('data-day') || '0');
-                    if (newDay && newDay !== route.day) {
-                      console.log(`Reassigning facility ${facility.index} from day ${route.day} to day ${newDay}`);
-                      onReassignFacility(facility.index, route.day, newDay);
-                      marker.closePopup();
-                    }
-                  });
-                });
-              }
-
-              // Recertification "Set"/"Edit" button → opens the SPCC Plan
-              // modal directly so the user lands on the per-berm cards
-              // (where editing actually lives now). Two-click by design —
-              // safer than building React state inside Leaflet HTML.
-              const recertBtn = document.getElementById(`recert-btn-${facility.index}`);
-              if (recertBtn) {
-                recertBtn.addEventListener('click', (e) => {
-                  e.stopPropagation();
-                  if (facilityForThisMarker) {
-                    setSpccPlanDetailFacility(facilityForThisMarker);
-                  } else {
-                    alert('Could not find facility data. Please refresh the page.');
-                  }
-                  marker.closePopup();
-                });
-              }
-
-              // Field visit quick-action handler (Plans mode)
-              const togglePhotosBtn = document.getElementById(`toggle-photos-btn-${facility.index}`);
-              if (togglePhotosBtn) {
-                togglePhotosBtn.addEventListener('click', async () => {
-                  const facId = togglePhotosBtn.dataset.facilityId;
-                  const current = togglePhotosBtn.dataset.current === 'true';
-                  const newVal = !current;
-                  const today = nowInAccountTimeZone().date;
-                  try {
-                    if (effectiveKind === 'spcc_plan' && onPlanRouteStopChange && facId) {
-                      togglePhotosBtn.setAttribute('disabled', 'true');
-                      togglePhotosBtn.style.opacity = '0.6';
-                      const saved = await onPlanRouteStopChange(facId, newVal);
-                      if (!saved) return;
-                      togglePhotosBtn.dataset.current = String(newVal);
-                      togglePhotosBtn.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
-                      togglePhotosBtn.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
-                      const latestFacility = facilities.find(candidate => candidate.id === facId);
-                      const facilityHistoryLine = latestFacility?.photos_taken
-                        ? `Facility record: photos on file${latestFacility.field_visit_date ? ` since ${new Date(latestFacility.field_visit_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}`
-                        : newVal
-                          ? 'Facility record: photos on file'
-                          : 'Facility record: no photos on file yet';
-                      togglePhotosBtn.innerHTML = `
-                        <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
-                        <div>
-                          <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
-                            ${newVal ? 'Done on This Outing' : 'Complete This Route Stop'}
-                          </div>
-                          <div style="font-size: 10px; color: #6B7280; margin-top: 1px;">${facilityHistoryLine}</div>
-                        </div>
-                      `;
-                      return;
-                    }
-
-                    // When marking photos taken, also set visit date to today
-                    const updateData: any = { photos_taken: newVal };
-                    if (newVal) {
-                      updateData.field_visit_date = today;
-                    }
-                    const applyPhotoToggleUI = () => {
-                      togglePhotosBtn.dataset.current = String(newVal);
-                      togglePhotosBtn.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
-                      togglePhotosBtn.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
-                      const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
-                      togglePhotosBtn.innerHTML = `
-                        <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
-                        <div>
-                          <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
-                            ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
-                          </div>
-                          ${visitLabel}
-                        </div>
-                      `;
-                      if (onFacilityPatch && facId) {
-                        onFacilityPatch(facId, updateData);
-                      } else if (onFacilitiesChange) {
-                        onFacilitiesChange();
-                      }
-                    };
-
-                    if (isOfflineNow() && facId) {
-                      await enqueueFacilityPatch({
-                        accountId: accountId || '',
-                        facilityId: facId,
-                        facilityName: facility.name,
-                        patch: updateData,
-                        label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
-                      });
-                      applyPhotoToggleUI();
-                      return;
-                    }
-
-                    try {
-                      const { error } = await supabase
-                        .from('facilities')
-                        .update(updateData)
-                        .eq('id', facId);
-                      if (error) throw error;
-                      applyPhotoToggleUI();
-                    } catch (err) {
-                      if (facId && isOfflineOrNetworkError(err)) {
-                        await enqueueFacilityPatch({
-                          accountId: accountId || '',
-                          facilityId: facId,
-                          facilityName: facility.name,
-                          patch: updateData,
-                          label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
-                        });
-                        applyPhotoToggleUI();
-                        return;
-                      }
-                      throw err;
-                    }
-                  } catch (err) {
-                    console.error('Error toggling photos_taken:', err);
-                  } finally {
-                    togglePhotosBtn.removeAttribute('disabled');
-                    togglePhotosBtn.style.opacity = '1';
-                  }
-                });
-              }
-            });
-
-            // Bind popup first
-            marker.bindPopup(popupContent);
-
-            // Add click handler to check for overlapping markers
-            marker.on('click', (e) => {
-              const overlappingIndexes = findOverlappingMarkers(markerKey);
-              if (overlappingIndexes.length > 1) {
-                // Multiple markers at this location - spiderfy them
-                L.DomEvent.stopPropagation(e as any);
-                L.DomEvent.preventDefault(e as any);
-                spiderfyMarkers(overlappingIndexes, marker.getLatLng());
-              }
-              // For single marker, let default Leaflet behavior handle the popup
-            });
-
-            // Add context menu support (right-click on desktop)
-            marker.on('contextmenu', (e) => {
-              L.DomEvent.stopPropagation(e as any);
-              L.DomEvent.preventDefault(e as any);
-              const fullFacility = latestFacilityData;
-              if (fullFacility) {
-                setContextMenu({
-                  x: (e.originalEvent as MouseEvent).clientX,
-                  y: (e.originalEvent as MouseEvent).clientY,
-                  facility: fullFacility
-                });
-              }
-            });
-
-            // Add long-press support (mobile)
-            const markerElement = marker.getElement();
-            if (markerElement) {
-              markerElement.addEventListener('touchstart', (e) => {
-                longPressTimerRef.current = setTimeout(() => {
-                  const touch = (e as TouchEvent).touches[0];
-                  const fullFacility = latestFacilityData;
-                  if (fullFacility) {
-                    setContextMenu({
-                      x: touch.clientX,
-                      y: touch.clientY,
-                      facility: fullFacility
-                    });
-                  }
-                }, 600);
-              });
-
-              markerElement.addEventListener('touchmove', () => {
-                if (longPressTimerRef.current) {
-                  clearTimeout(longPressTimerRef.current);
-                  longPressTimerRef.current = null;
-                }
-              });
-
-              markerElement.addEventListener('touchend', () => {
-                if (longPressTimerRef.current) {
-                  clearTimeout(longPressTimerRef.current);
-                  longPressTimerRef.current = null;
-                }
-              });
-            }
-          }
-          markersRef.current.set(markerKey, { marker, day: route.day, wasSelectionMode: selectionMode, wasSelected: isSelected });
-        });
-      });
-
-      // Add markers for ALL facilities (not just those in routes) when NOT hiding completed
-      // This allows users to see all facilities while driving, even if they're not in the current route
-      // When hideCompletedFacilities is TRUE, this block doesn't execute, so unassigned facilities are hidden
-      // In SPCC plan mode, always show this section since externally completed facilities
-      // (an inspection concept) are skipped from the external section and need plan-aware rendering
-      // Override: when fullscreen search is active OR there are recently-assigned
-      // facilities, we ALWAYS render the non-route loop so users can find/add
-      // facilities that aren't in the current optimized route. Without this,
-      // showOnlyRouteFacilities=true (the default after generating a route) would
-      // skip this entire block and the search would have nothing to filter.
-      const fullscreenSearchActive = isFullScreen && (searchQuery.trim().length > 0 || recentlyAssignedIds.size > 0);
-      if ((!hideCompletedFacilities || effectiveKind === 'spcc_plan' || fullscreenSearchActive) && (!showOnlyRouteFacilities || fullscreenSearchActive)) {
-        // Show all other facilities from facilities tab
-        facilities.forEach((facility, idx) => {
-          // Skip if already shown in route
-          if (isFacilityInVisibleRoutes(facility)) return;
-
-          // No coordinates on file — there's nowhere to put the marker, and
-          // falling back to 0,0 would drop a pin in the Gulf of Guinea.
-          const facilityCoords = getCoords(facility);
-          if (!facilityCoords) return;
-
-          // Skip if facility should be hidden by Plan Visibility filter
-          // Exception: keep recently-assigned facilities visible.
-          if (hideCompletedFacilities && completedFacilityIds.has(facility.id) && !recentlyAssignedIds.has(facility.id)) return;
-
-          // In fullscreen mode with an active search query, only show facilities
-          // that match the search string (partial, case-insensitive).
-          // Exception: facilities the user just assigned are always kept visible.
-          const searchActive = isFullScreen && searchQuery.trim().length > 0;
-
-          // When fullscreenSearchActive but no actual search query (only recently
-          // assigned), only show the recently-assigned ones — don't flood the map.
-          if (fullscreenSearchActive && !searchActive && !recentlyAssignedIds.has(facility.id)) return;
-          const matchesSearch = facility.name.toLowerCase().includes(searchQuery.trim().toLowerCase());
-          if (searchActive && !matchesSearch && !recentlyAssignedIds.has(facility.id)) return;
-
-          // Use a unique negative index for non-route facilities to avoid conflicts
-          const facilityIndex = -(idx + 1);
-          const markerKey = `unassigned:${facility.id}`;
-          currentFacilityIndexes.add(markerKey);
-
-          // Check if facility is completed
-          const facilityInspections = inspections.filter(i => i.facility_id === facility.id);
-          const hasCompletedInspection = isFacilityInspectionCurrent(facility, facilityInspections);
-          const isExternalCompletion = facility.spcc_completion_type === 'external' && hasCompletedInspection;
-
-          // In SPCC plan mode, completion is based on plan status, not inspection status
-          let hasValidSPCCPlanForNonRoute = false;
-          if (effectiveKind === 'spcc_plan') {
-            const planResult = getSPCCPlanStatus(facility);
-            hasValidSPCCPlanForNonRoute = planResult.status === 'valid' || planResult.status === 'recertified';
-          }
-
-          // Off-route markers retain compliance color/status, but never use a
-          // check glyph that can be mistaken for current-route completion.
-          const hasAnyValidCompletion = false;
-          const isManuallyRemoved = facility.day_assignment === -2;
-
-          // Determine marker appearance.
-          // Non-route facilities that aren't manually removed or already
-          // completed get a well/droplet icon — the old "D2" / "?" badges
-          // were confusing because the facility is not actually in the
-          // current optimized route. The droplet reads as "well" and is
-          // the standard oil-and-gas industry symbol.
-          const hasPositiveDayAssignment = facility.day_assignment !== null && facility.day_assignment > 0;
-          const wellIconSvg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="white" stroke="none"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`;
-          const markerContent = isManuallyRemoved
-            ? `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`
-            : hasAnyValidCompletion
-              ? `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>`
-              : hasPositiveDayAssignment
-                ? wellIconSvg
-                : wellIconSvg;
-
-          // Determine border colors
-          let completionBorderColor = '#3B82F6';
-          if (effectiveKind === 'spcc_plan') {
-            // In plan mode, border color reflects plan status
-            completionBorderColor = hasValidSPCCPlanForNonRoute ? '#22C55E' : '#3B82F6';
-          } else if (isExternalCompletion) {
-            completionBorderColor = '#EAB308';
-          }
-
-          const borderColor = hasAnyValidCompletion ? completionBorderColor : 'white';
-          const borderWidth = hasAnyValidCompletion ? '5px' : '3px';
-          const boxShadow = hasAnyValidCompletion
-            ? `0 0 0 3px white, 0 0 0 6px ${completionBorderColor}, 0 4px 6px rgba(0,0,0,0.3)`
-            : '0 2px 4px rgba(0,0,0,0.3)';
-
-          const markerSize = hasAnyValidCompletion ? 30 : 36;
-          const markerAnchor = hasAnyValidCompletion ? 15 : 18;
-
-          // Background color: use day color for assigned facilities, plan status color in SPCC plan mode, gray otherwise
-          let markerBgColor = isManuallyRemoved ? '#9CA3AF' : hasPositiveDayAssignment ? COLORS[(facility.day_assignment! - 1) % COLORS.length] : '#6B7280';
-          if (effectiveKind === 'spcc_plan' && !isManuallyRemoved) {
-            const planResult = getSPCCPlanStatus(facility);
-            if (hasValidSPCCPlanForNonRoute) {
-              markerBgColor = '#22C55E'; // Green for valid plans
-            } else if (planResult.isUrgent && !planResult.isCompliant) {
-              markerBgColor = '#EF4444'; // Red for expired/overdue
-            } else if (planResult.isUrgent) {
-              markerBgColor = '#F97316'; // Orange for expiring/due soon
-            } else {
-              markerBgColor = '#6B7280'; // Gray for no plan/no IP date
-            }
-          }
-          const markerOpacity = isManuallyRemoved ? '0.6' : '0.8';
-
-          const markerIcon = L.divIcon({
-            html: `<div style="position: relative; background-color: ${markerBgColor}; color: white; width: ${markerSize}px; height: ${markerSize}px; border-radius: 50%; border: ${borderWidth} solid ${borderColor}; box-shadow: ${boxShadow}; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 18px; opacity: ${markerOpacity}; transition: opacity 0.3s ease;">${markerContent}</div>`,
-            className: '',
-            iconSize: [markerSize, markerSize],
-            iconAnchor: [markerAnchor, markerAnchor],
-          });
-
-          const marker = L.marker([facilityCoords.lat, facilityCoords.lng], {
-            icon: markerIcon,
-            opacity: 1,
-          }).addTo(mapRef.current!);
-
-          // Show "Add to Route" for unassigned facilities OR any non-route facility
-          // when found via search (so the user can add it even if it has a day_assignment
-          // that isn't reflected in the current optimized route).
-          const isUnassigned = !isManuallyRemoved && !hasAnyValidCompletion;
-          const showAddToRoute = (isUnassigned || (isFullScreen && searchQuery.trim().length > 0 && !isFacilityInVisibleRoutes(facility)));
-
-          // Build survey-type-aware status and buttons for non-route popup
-          let nonRouteStatusHtml = '';
-          let nonRouteBtnLabel = facilityInspections.length > 0 ? `Surveys (${facilityInspections.length})` : 'Survey';
-          let nonRouteBtnTitle = facilityInspections.length > 0 ? 'View surveys' : 'Fill Survey';
-          let nonRouteInspectionHistoryButtonHtml = '';
-          let nonRoutePlanInfoHtml = '';
-
-          if (effectiveKind === 'spcc_plan') {
-            const planStatus = getSPCCPlanStatus(facility);
-            const statusColors: Record<string, { bg: string; text: string }> = {
-              valid: { bg: '#D1FAE5', text: '#065F46' },
-              recertified: { bg: '#D1FAE5', text: '#065F46' },
-              expiring: { bg: '#FEF3C7', text: '#92400E' },
-              renewal_due: { bg: '#FEF3C7', text: '#92400E' },
-              expired: { bg: '#FEE2E2', text: '#991B1B' },
-              initial_due: { bg: '#FEF3C7', text: '#92400E' },
-              initial_overdue: { bg: '#FEE2E2', text: '#991B1B' },
-              no_plan: { bg: '#DBEAFE', text: '#1E40AF' },
-              no_ip_date: { bg: '#F3F4F6', text: '#6B7280' },
-            };
-            const statusLabels: Record<string, string> = {
-              valid: 'Plan Valid',
-              recertified: 'Recertified',
-              expiring: 'Expiring',
-              renewal_due: 'Recertification Due',
-              expired: 'Expired',
-              initial_due: 'Due Soon',
-              initial_overdue: 'Overdue',
-              no_plan: 'Pending',
-              no_ip_date: 'No IP Date',
-            };
-            const colors = statusColors[planStatus.status] || statusColors.no_plan;
-            const label = statusLabels[planStatus.status] || planStatus.status;
-            nonRouteStatusHtml = `<span style="display: inline-block; padding: 2px 8px; background-color: ${colors.bg}; color: ${colors.text}; border-radius: 9999px; font-size: 11px; font-weight: 600;">${label}</span>`;
-            nonRouteBtnLabel = 'Plan Details';
-            nonRouteBtnTitle = 'View SPCC plan details';
-
-            // Plan info section
-            const peDate = planStatus.peStampDate
-              ? planStatus.peStampDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-              : null;
-            const recertificationDate = planStatus.recertificationDate
-              ? planStatus.recertificationDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-              : null;
-            const msgColor = planStatus.isUrgent ? (planStatus.isCompliant ? '#92400E' : '#991B1B') : '#065F46';
-
-            nonRoutePlanInfoHtml = `
-              <div style="font-size: 11px; margin-top: 6px; padding: 6px; background: #F9FAFB; border-radius: 6px; border: 1px solid #E5E7EB;">
-                <div style="font-weight: 600; margin-bottom: 4px; color: #374151;">SPCC Plan</div>
-                <div style="display: flex; flex-direction: column; gap: 2px;">
-                  <div style="display: flex; justify-content: space-between;">
-                    <span style="color: #6B7280;">Status:</span>
-                    <span style="font-weight: 600; color: ${msgColor};">${planStatus.message}</span>
-                  </div>
-                  ${peDate ? `
-                    <div style="display: flex; justify-content: space-between;">
-                      <span style="color: #6B7280;">PE Stamp:</span>
-                      <span style="font-weight: 500;">${peDate}</span>
-                    </div>
-                  ` : ''}
-                  ${recertificationDate ? `
-                    <div style="display: flex; justify-content: space-between;">
-                      <span style="color: #6B7280;">Recertification:</span>
-                      <span style="font-weight: 500;">${recertificationDate}</span>
-                    </div>
-                  ` : ''}
-                  ${!planStatus.hasPlan && facility.first_prod_date ? `
-                    <div style="display: flex; justify-content: space-between;">
-                      <span style="color: #6B7280;">IP Date:</span>
-                      <span style="font-weight: 500;">${formatDate(facility.first_prod_date)}</span>
-                    </div>
-                  ` : ''}
-                  ${facility.spcc_plan_url ? `
-                    <div style="margin-top: 2px;">
-                      <a href="${facility.spcc_plan_url}" target="_blank" rel="noopener noreferrer" style="color: #2563EB; text-decoration: underline; font-size: 10px;">View Plan Document</a>
-                    </div>
-                  ` : ''}
-                </div>
-              </div>
-            `;
-          } else if (effectiveKind === 'spcc_inspection') {
-            const currentDraft = facilityInspections.find(inspection => inspection.status === 'draft');
-            nonRouteBtnLabel = currentDraft ? 'Continue Inspection' : 'Add Inspection';
-            nonRouteBtnTitle = currentDraft ? 'Continue the saved inspection draft' : 'Start a new SPCC inspection';
-            if (facilityInspections.length > 0) {
-              nonRouteInspectionHistoryButtonHtml = `
-                <button
-                  id="inspection-history-btn-${facilityIndex}"
-                  style="width: 100%; margin-top: 6px; padding: 7px 8px; background-color: #F3F4F6; color: #1F2937; border: 1px solid #D1D5DB; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 600;"
-                >
-                  View Inspection History (${facilityInspections.length})
-                </button>
-              `;
-            }
-            if (hasAnyValidCompletion) {
-              nonRouteStatusHtml = `<span style="display: inline-block; padding: 2px 8px; background-color: #D1FAE5; color: #065F46; border-radius: 9999px; font-size: 11px; font-weight: 600;">Completed</span>`;
-            } else {
-              nonRouteStatusHtml = `<span style="font-size: 12px; color: #6b7280;">${isManuallyRemoved ? 'Manually Removed' : 'Not in Current Route'}</span>`;
-            }
-          } else if (effectiveKind === 'ldar' && canAccessLdarMode) {
-            const ldarInfo = getFacilityLdarCompliance(facility);
-            const badgeBg = ldarInfo.status === 'overdue' || ldarInfo.openLeaksCount > 0 ? '#FEE2E2' : ldarInfo.isUrgent ? '#FEF3C7' : '#CCFBF1';
-            const badgeFg = ldarInfo.status === 'overdue' || ldarInfo.openLeaksCount > 0 ? '#991B1B' : ldarInfo.isUrgent ? '#92400E' : '#115E59';
-            nonRouteStatusHtml = `<span style="display: inline-block; padding: 2px 8px; background-color: ${badgeBg}; color: ${badgeFg}; border-radius: 9999px; font-size: 11px; font-weight: 600;">${ldarInfo.label}${ldarInfo.openLeaksCount > 0 ? ` (${ldarInfo.openLeaksCount} leak${ldarInfo.openLeaksCount === 1 ? '' : 's'})` : ''}</span>`;
-            nonRouteBtnLabel = 'Log LDAR Survey';
-            nonRouteBtnTitle = 'Start OGI / AVO LDAR survey';
-          } else {
-            // All mode
-            nonRouteStatusHtml = `<span style="font-size: 12px; color: #6b7280;">${isManuallyRemoved ? 'Manually Removed' : hasAnyValidCompletion ? 'Completed' : 'Not in Current Route'}</span>`;
-          }
-
-          // Build field visit quick-actions for non-route facilities in Plans mode
-          let nonRouteFieldVisitHtml = '';
-          if (effectiveKind === 'spcc_plan' && !isManuallyRemoved) {
-            const photosTaken = facility.photos_taken || false;
-            const visitDate = facility.field_visit_date || '';
-
-            nonRouteFieldVisitHtml = `
-              <div style="margin-top: 4px;">
-                <button
-                  id="toggle-photos-btn-nr-${idx}"
-                  data-facility-id="${facility.id}"
-                  data-current="${photosTaken}"
-                  style="
-                    display: flex; align-items: center; gap: 6px; width: 100%;
-                    padding: 8px 10px; border-radius: 6px; border: 1px solid ${photosTaken ? '#059669' : '#D1D5DB'};
-                    background: ${photosTaken ? '#ECFDF5' : '#F9FAFB'}; cursor: pointer;
-                    font-size: 12px; text-align: left;
-                  "
-                >
-                  <span style="font-size: 16px;">${photosTaken ? '✅' : '📷'}</span>
-                  <div>
-                    <div style="color: ${photosTaken ? '#059669' : '#6B7280'}; font-weight: 600;">
-                      ${photosTaken ? 'Photos Taken' : 'Mark Photos Taken'}
-                    </div>
-                    ${visitDate ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(visitDate + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : ''}
-                  </div>
-                </button>
-              </div>
-            `;
-          }
-
-          // Simple popup for non-route facilities
-          const popupContent = `
-            <div style="min-width: 180px; max-width: 280px;">
-              <div style="font-weight: 600; font-size: 13px; margin-bottom: 4px;">${facility.name}</div>
-              <div style="margin-bottom: 8px;">
-                ${nonRouteStatusHtml}
-              </div>
-              ${nonRoutePlanInfoHtml}
-              ${nonRouteFieldVisitHtml}
-              ${showAddToRoute && (result?.routes.length || 0) > 0 ? `
-                <div style="margin-bottom: 8px;">
-                  <div style="font-size: 11px; color: #6b7280; margin-bottom: 4px;">The route will be re-optimized after adding this stop.</div>
-                  <button
-                    data-facility-id="${facility.id}"
-                    data-facility-name="${facility.name.replace(/"/g, '&quot;')}"
-                    data-facility-index="${facilityIndex}"
-                    class="assign-day-btn"
-                    style="width: 100%; min-height: 44px; padding: 8px 12px; background-color: #2563EB; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; touch-action: manipulation; -webkit-tap-highlight-color: transparent;"
-                  >
-                    Add to route
-                  </button>
-                </div>
-              ` : ''}
-              ${!isManuallyRemoved ? `
-                <div style="display: flex; gap: 4px; margin-top: 8px;">
-                  <button
-                    id="survey-btn-${facilityIndex}"
-                    style="flex: 1; padding: 6px 8px; background-color: #059669; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 4px;"
-                    title="${nonRouteBtnTitle}"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M9 11l3 3L22 4"></path>
-                      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-                    </svg>
-                    ${nonRouteBtnLabel}
-                  </button>
-                  <button
-                    id="navigate-btn-${facilityIndex}"
-                    style="flex: 1; padding: 6px 8px; background-color: #2563EB; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 500;"
-                  >
-                    Navigate
-                  </button>
-                </div>
-                ${nonRouteInspectionHistoryButtonHtml}
-              ` : ''}
-              ${isManuallyRemoved ? `
-                <button
-                  id="restore-btn-${facilityIndex}"
-                  style="width: 100%; padding: 6px 8px; background-color: #10B981; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: 500; margin-top: 8px;"
-                >
-                  Restore to Route
-                </button>
-              ` : ''}
-            </div>
-          `;
-
-          marker.bindPopup(popupContent);
-
-          // Add event listeners after popup opens
-          marker.on('popupopen', () => {
-            const surveyBtn = document.getElementById(`survey-btn-${facilityIndex}`);
-            const inspectionHistoryBtn = document.getElementById(`inspection-history-btn-${facilityIndex}`);
-            const navigateBtn = document.getElementById(`navigate-btn-${facilityIndex}`);
-            const restoreBtn = document.getElementById(`restore-btn-${facilityIndex}`);
-            // Day-assignment buttons are handled by a global delegated
-            // click listener attached once to the map container (see useEffect
-            // below). This survives popup recreation and works reliably on
-            // mobile where per-popup listeners can be lost during re-renders.
-
-            if (surveyBtn) {
-              surveyBtn.addEventListener('click', () => {
-                console.log('[RouteMap] Non-route survey button clicked!');
-                console.log('[RouteMap] - Facility inspections count:', facilityInspections.length);
-
-                if (surveyTypeKindRef.current === 'spcc_plan') {
-                  openFacilityModal(facility);
-                } else if (surveyTypeKindRef.current === 'ldar' && canAccessLdarMode) {
-                  setLdarSurveyFacility(facility);
-                } else if (surveyTypeKindRef.current === 'spcc_inspection') {
-                  const currentDraft = facilityInspections.find(inspection => inspection.status === 'draft');
-                  openInspectionForm(facility, { initialDraft: currentDraft || null });
-                } else if (facilityInspections.length > 0) {
-                  // If facility has existing inspections, show the inspections list modal
-                  setInspectionsListFacility(facility);
-                } else {
-                  // No existing inspections, open the survey form directly
-                  setSurveyFacility(facility);
-                }
-                marker.closePopup();
-              });
-            }
-
-            if (inspectionHistoryBtn) {
-              inspectionHistoryBtn.addEventListener('click', () => {
-                setInspectionsListFacility(facility);
-                marker.closePopup();
-              });
-            }
-
-            if (navigateBtn) {
-              navigateBtn.addEventListener('click', () => {
-                setNavigationTarget({
-                  latitude: Number(facility.latitude),
-                  longitude: Number(facility.longitude),
-                  name: facility.name
-                });
-                marker.closePopup();
-              });
-            }
-
-            if (restoreBtn) {
-              restoreBtn.addEventListener('click', () => {
-                handleRestoreFacility(facility);
-                marker.closePopup();
-              });
-            }
-
-            // Field visit quick-action handler for non-route facilities (Plans mode)
-            const togglePhotosNR = document.getElementById(`toggle-photos-btn-nr-${idx}`);
-            if (togglePhotosNR) {
-              togglePhotosNR.addEventListener('click', async () => {
-                const facId = togglePhotosNR.dataset.facilityId;
-                const current = togglePhotosNR.dataset.current === 'true';
-                const newVal = !current;
-                const today = nowInAccountTimeZone().date;
-                try {
-                  const updateData: any = { photos_taken: newVal };
-                  if (newVal) {
-                    updateData.field_visit_date = today;
-                  }
-                  const applyNonRoutePhotoToggleUI = () => {
-                    togglePhotosNR.dataset.current = String(newVal);
-                    togglePhotosNR.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
-                    togglePhotosNR.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
-                    const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
-                    togglePhotosNR.innerHTML = `
-                      <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
-                      <div>
-                        <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
-                          ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
-                        </div>
-                        ${visitLabel}
-                      </div>
-                    `;
-                    // Silent state patch — keeps user's map view and open popup intact.
-                    if (onFacilityPatch && facId) {
-                      onFacilityPatch(facId, updateData);
-                    } else if (onFacilitiesChange) {
-                      onFacilitiesChange();
-                    }
-                  };
-
-                  if (isOfflineNow() && facId) {
-                    await enqueueFacilityPatch({
-                      accountId: accountId || '',
-                      facilityId: facId,
-                      facilityName: facility.name,
-                      patch: updateData,
-                      label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
-                    });
-                    applyNonRoutePhotoToggleUI();
-                    return;
-                  }
-
-                  const { error } = await supabase
-                    .from('facilities')
-                    .update(updateData)
-                    .eq('id', facId);
-                  if (error) throw error;
-                  applyNonRoutePhotoToggleUI();
-                } catch (err) {
-                  if (facId && isOfflineOrNetworkError(err)) {
-                    const updateData: any = { photos_taken: newVal };
-                    if (newVal) {
-                      updateData.field_visit_date = today;
-                    }
-                    await enqueueFacilityPatch({
-                      accountId: accountId || '',
-                      facilityId: facId,
-                      facilityName: facility.name,
-                      patch: updateData,
-                      label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
-                    });
-                    togglePhotosNR.dataset.current = String(newVal);
-                    togglePhotosNR.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
-                    togglePhotosNR.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
-                    const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
-                    togglePhotosNR.innerHTML = `
-                      <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
-                      <div>
-                        <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
-                          ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
-                        </div>
-                        ${visitLabel}
-                      </div>
-                    `;
-                    if (onFacilityPatch) {
-                      onFacilityPatch(facId, updateData);
-                    } else if (onFacilitiesChange) {
-                      onFacilitiesChange();
-                    }
-                    return;
-                  }
-                  console.error('Error toggling photos_taken:', err);
-                }
-              });
-            }
-          });
-
-          facilityPoints.push(L.latLng(Number(facility.latitude), Number(facility.longitude)));
-          markersRef.current.set(markerKey, { marker, day: 0, wasSelectionMode: false, wasSelected: false });
-        });
-      }
-
-      // Add markers for externally completed facilities (not assigned to routes but should be visible)
-      // Skip in SPCC plan mode - external completion is an inspection concept, not plan-related
-      // These facilities will be handled by the normal non-route section with plan-aware logic
-      if (effectiveKind !== 'spcc_plan' && !showOnlyRouteFacilities && facilities && facilities.length > 0) {
-        facilities.forEach((facility) => {
-          // Only render if:
-          // 1. It's externally completed
-          // 2. It's not already in a route
-          // 3. It's not manually excluded (day_assignment !== -1 or -2)
-          const isExternallyCompleted = facility.spcc_completion_type === 'external';
-          const isNotInRoute = !isFacilityInVisibleRoutes(facility);
-          const isNotExcluded = facility.day_assignment !== -1 && facility.day_assignment !== -2;
-
-          if (isExternallyCompleted && isNotInRoute && isNotExcluded) {
-            const markerKey = `external:${facility.id}`;
-            currentFacilityIndexes.add(markerKey);
-
-            const currentLat = Number(facility.latitude);
-            const currentLng = Number(facility.longitude);
-
-            // Check if should be hidden based on visibility settings
-            const shouldBeHidden = hideCompletedFacilities && completedVisibility.hideExternallyCompleted;
-
-            if (!shouldBeHidden) {
-              facilityPoints.push(L.latLng(Number(currentLat), Number(currentLng)));
-            }
-
-            // Style as externally completed (gray marker with external badge)
-            const markerSize = 30;
-            const markerAnchor = 15;
-            const markerOpacity = shouldBeHidden ? '0.3' : '1';
-            const borderColor = '#8B5CF6'; // Purple for external completion
-            const markerBgColor = '#9CA3AF'; // Gray background
-
-            const markerIcon = L.divIcon({
-              html: `<div style="position: relative; background-color: ${markerBgColor}; color: white; width: ${markerSize}px; height: ${markerSize}px; border-radius: 50%; border: 4px solid ${borderColor}; box-shadow: 0 0 0 3px white, 0 0 0 7px ${borderColor}, 0 4px 6px rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 10px; opacity: ${markerOpacity}; transition: opacity 0.3s ease;">
-                <span style="font-size: 16px;">✓</span>
-              </div>`,
-              className: '',
-              iconSize: [markerSize, markerSize],
-              iconAnchor: [markerAnchor, markerAnchor],
-            });
-
-            const marker = L.marker([currentLat, currentLng], {
-              icon: markerIcon,
-              opacity: shouldBeHidden ? 0.3 : 1,
-            }).addTo(mapRef.current!);
-
-            // Add popup
-            const popupContent = `
-              <div style="min-width: 200px;">
-                <div style="font-weight: bold; font-size: 14px; margin-bottom: 8px; color: #111827;">
-                  ${facility.name}
-                  <span style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; background-color: #DDD6FE; color: #5B21B6; border-radius: 9999px; font-size: 10px; font-weight: 600; margin-left: 6px;">
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                      <circle cx="12" cy="12" r="10"></circle>
-                      <path d="M12 6v6l4 2"></path>
-                    </svg>
-                    External
-                  </span>
-                </div>
-                <div style="font-size: 12px; color: #6B7280; margin-bottom: 4px;">
-                  <strong>Status:</strong> Externally Completed
-                </div>
-                ${facility.spcc_inspection_date ? `
-                  <div style="font-size: 12px; color: #6B7280; margin-bottom: 4px;">
-                    <strong>Completed:</strong> ${formatDate(facility.spcc_inspection_date)}
-                  </div>
-                ` : ''}
-                <div style="font-size: 11px; color: #9CA3AF; margin-top: 8px; padding-top: 8px; border-top: 1px solid #E5E7EB;">
-                  Not assigned to route
-                </div>
-              </div>
-            `;
-
-            marker.bindPopup(popupContent);
-            markersRef.current.set(markerKey, { marker, day: 0, wasSelectionMode: false, wasSelected: false });
-          }
-        });
-      }
-
-      // Remove markers that no longer exist in the result
-      markersRef.current.forEach((markerData, facilityIndex) => {
-        if (!currentFacilityIndexes.has(facilityIndex)) {
-          mapRef.current?.removeLayer(markerData.marker);
-          markersRef.current.delete(facilityIndex);
+    groupsToRenderIndividually.forEach(group => {
+      renderGroupMarker(group, isPadFocusMode);
+    });
+
+    // Case A — Facility-Focused Pad Mode: render crisp Pad Unit Markers for every unit in focusedGroup
+    if (isPadFocusMode && focusedGroup) {
+      for (const unit of focusedGroup.units) {
+        const meta = MAP_BUCKET_META[unit.bucket];
+        const isSelectedUnit = unit.id === focusedUnitId;
+
+        let iconHtml: string;
+        let iconSize: number;
+
+        if (unit.isPrimaryParent) {
+          iconSize = 24;
+          const badgeHtml =
+            focusedGroup.subUnitCount > 0
+              ? `<div style="position:absolute;top:-7px;right:-9px;min-width:18px;height:18px;padding:0 4px;border-radius:9999px;background:#0F172A;color:#FFFFFF;border:2px solid #FFFFFF;font-size:10px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 4px rgba(0,0,0,0.35);">+${focusedGroup.subUnitCount}</div>`
+              : '';
+          iconHtml = `<div style="position:relative;width:24px;height:24px;border-radius:50%;background:${meta.fillColor};border:3px solid #ffffff;box-shadow:0 0 0 3px #111827, 0 4px 10px rgba(0,0,0,0.45);">${badgeHtml}</div>`;
+        } else {
+          iconSize = isSelectedUnit ? 22 : 18;
+          const shadow = isSelectedUnit
+            ? '0 0 0 3px #111827, 0 3px 8px rgba(0,0,0,0.45)'
+            : '0 0 0 2px rgba(17,24,39,0.55), 0 2px 6px rgba(0,0,0,0.35)';
+          iconHtml = `<div style="width:${iconSize}px;height:${iconSize}px;border-radius:50%;background:#ffffff;border:4.5px solid ${meta.ringColor};box-shadow:${shadow};"></div>`;
         }
-      });
 
-      frameFacilityPointsRef.current = facilityPoints;
-      syncFrameCoverage();
+        const unitIcon = L.divIcon({
+          html: iconHtml,
+          className: '',
+          iconSize: [iconSize, iconSize],
+          iconAnchor: [iconSize / 2, iconSize / 2],
+        });
 
-      // Redraw polylines (these need to be redrawn as routes change)
-      polylinesRef.current.forEach(polyline => {
-        mapRef.current?.removeLayer(polyline);
-      });
-      polylinesRef.current.clear();
+        const unitMarker = L.marker([unit.latitude, unit.longitude], {
+          icon: unitIcon,
+          zIndexOffset: isSelectedUnit ? 1200 : unit.isPrimaryParent ? 1050 : 1000,
+        }).addTo(map);
 
+        unitMarker.bindTooltip(`${escapeHtml(unit.name)} · ${escapeHtml(unit.unitType)}`, {
+          direction: 'top',
+          offset: [0, -(iconSize / 2) - 2],
+        });
+
+        unitMarker.on('click', (e) => {
+          L.DomEvent.stopPropagation(e as any);
+          setFocusedUnitId(unit.id);
+        });
+
+        padUnitMarkersRef.current.push(unitMarker);
+      }
+    }
+
+    // Redraw route polylines ONLY when result & homeBase are available
+    polylinesRef.current.forEach(polyline => {
+      map.removeLayer(polyline);
+    });
+    polylinesRef.current.clear();
+
+    if (result && homeBase && homePoint) {
       const drawRoutes = async () => {
-        for (const route of routesToShow) {
+        for (const route of visibleRoutes) {
+          if (cancelled) return;
           const color = COLORS[(route.day - 1) % COLORS.length];
 
-          let routeCoords: L.LatLngExpression[];
-
-          // Get current coordinates for active facilities in route (exclude removed/sold and hidden completed)
           const activeFacilities = route.facilities.filter(f => {
             const latestData = findCurrentFacilityForRouteStop(f, facilitiesById, facilities);
             if (latestData && completedFacilityIds.has(latestData.id)) return false;
             if (!latestData) return true;
-            return latestData.day_assignment !== -1 && latestData.day_assignment !== -2 && latestData.status !== 'sold';
+            return (
+              latestData.day_assignment !== -1 &&
+              latestData.day_assignment !== -2 &&
+              latestData.status !== 'sold'
+            );
           });
-          // Skip drawing route if all facilities are hidden
           if (activeFacilities.length === 0) continue;
 
           const facilitiesWithCurrentCoords = activeFacilities.map(f => {
             const latestData = findCurrentFacilityForRouteStop(f, facilitiesById, facilities);
             return {
-              latitude: latestData?.latitude ?? f.latitude,
-              longitude: latestData?.longitude ?? f.longitude
+              latitude: Number(latestData?.latitude ?? f.latitude),
+              longitude: Number(latestData?.longitude ?? f.longitude),
             };
           });
 
+          let routeCoords: L.LatLngExpression[];
           if (showRoadRoutes) {
             const locations = [
               { latitude: Number(homeBase.latitude), longitude: Number(homeBase.longitude) },
               ...facilitiesWithCurrentCoords,
               { latitude: Number(homeBase.latitude), longitude: Number(homeBase.longitude) },
             ];
-
             const geometry = await getRouteGeometry(locations);
-
+            if (cancelled) return;
             if (geometry && geometry.coordinates.length > 0) {
               routeCoords = geometry.coordinates as L.LatLngExpression[];
             } else {
               routeCoords = [
                 [Number(homeBase.latitude), Number(homeBase.longitude)],
-                ...facilitiesWithCurrentCoords.map((f) => [f.latitude, f.longitude] as L.LatLngExpression),
+                ...facilitiesWithCurrentCoords.map(f => [f.latitude, f.longitude] as L.LatLngExpression),
                 [Number(homeBase.latitude), Number(homeBase.longitude)],
               ];
             }
           } else {
             routeCoords = [
               [Number(homeBase.latitude), Number(homeBase.longitude)],
-              ...facilitiesWithCurrentCoords.map((f) => [f.latitude, f.longitude] as L.LatLngExpression),
+              ...facilitiesWithCurrentCoords.map(f => [f.latitude, f.longitude] as L.LatLngExpression),
               [Number(homeBase.latitude), Number(homeBase.longitude)],
             ];
           }
 
+          if (cancelled || !mapRef.current) return;
           const polyline = L.polyline(routeCoords, {
-            color: color,
+            color,
             weight: 6,
             opacity: 0.8,
-          }).addTo(mapRef.current!);
+          }).addTo(mapRef.current);
 
           polylinesRef.current.set(route.day, polyline);
         }
-        setIsLoadingRoutes(false);
+        if (!cancelled) setIsLoadingRoutes(false);
       };
 
       if (showRoadRoutes) {
         setIsLoadingRoutes(true);
       }
-      drawRoutes();
-
-      // Default framing matches the facilities button in both map modes.
-      // Home base is added to bounds only by the explicit home control.
-      const fitBoundsRequested = triggerFitBounds !== lastFitBoundsTriggerRef.current
-        && Boolean(triggerFitBounds && triggerFitBounds > 0 && isFullScreen);
-      lastFitBoundsTriggerRef.current = triggerFitBounds;
-      const shouldFitBounds = !targetCoords && !justNavigatedRef.current && !locationTracking && !navigationMode && (initialLoadRef.current || fitBoundsRequested);
-
-      if (shouldFitBounds && facilityPoints.length > 0) {
-        homeOverviewRef.current = false;
-        mapRef.current.fitBounds(L.latLngBounds(facilityPoints), { padding: [40, 40], maxZoom: 16, animate: false });
-        initialLoadRef.current = false;
-        savedMapViewRef.current = null; // Clear saved view when fitting bounds
-        console.log('[RouteMap] Fit bounds triggered');
-      } else if (savedMapViewRef.current && !targetCoords && !justNavigatedRef.current && !locationTracking && !navigationMode) {
-        // Restore saved map view after updating markers in full-screen mode
-        // SKIP restoration if we have targetCoords OR just navigated (prevents glitch after "Show on Map")
-        console.log('[RouteMap] Restoring map view:', savedMapViewRef.current);
-        const savedView = savedMapViewRef.current;
-
-        // Never let a delayed marker redraw undo a newer Find me/target/pan.
-        const viewGeneration = locationRequestGenerationRef.current;
-        const map = mapRef.current;
-        if (mapViewRestoreTimeoutRef.current) clearTimeout(mapViewRestoreTimeoutRef.current);
-        mapViewRestoreTimeoutRef.current = setTimeout(() => {
-          mapViewRestoreTimeoutRef.current = null;
-          if (mapRef.current === map && viewGeneration === locationRequestGenerationRef.current && savedView) {
-            mapRef.current.setView(savedView.center, savedView.zoom, {
-              animate: false
-            });
-            console.log('[RouteMap] View restored to:', savedView);
-          }
-        }, 50);
-        // Keep the saved view to restore on next render (e.g., when toggling facility visibility)
-      }
+      void drawRoutes();
     } else {
-      // Clear all markers and polylines if no result
-      markersRef.current.forEach(markerData => {
-        mapRef.current?.removeLayer(markerData.marker);
-      });
-      markersRef.current.clear();
-      frameFacilityPointsRef.current = [];
-      syncFrameCoverage();
-
-      polylinesRef.current.forEach(polyline => {
-        mapRef.current?.removeLayer(polyline);
-      });
-      polylinesRef.current.clear();
-
-      // Without facilities, preserve the current view and wait for data rather
-      // than centering home base before the user asks for it.
-      lastFitBoundsTriggerRef.current = triggerFitBounds;
+      setIsLoadingRoutes(false);
     }
-  }, [result, homeBase, nextRouteDayNumber, selectedDay, onReassignFacility, selectedFacilities, selectionMode, showRoadRoutes, completedVisibility, inspections, settings, facilities, searchQuery, recentlyAssignedIds, triggerFitBounds, surveyType, showOnlyRouteFacilities, isFullScreen, locationTracking, navigationMode, planRouteStopsByFacilityId, routeStatusStopsByScope, routeStatusRunInitialized, onPlanRouteStopChange, planRouteSavingFacilityId, openInspectionForm]);
+
+    // Default framing & view preservation
+    const fitBoundsRequested =
+      triggerFitBounds !== lastFitBoundsTriggerRef.current &&
+      Boolean(triggerFitBounds && triggerFitBounds > 0 && isFullScreen);
+    lastFitBoundsTriggerRef.current = triggerFitBounds;
+    const shouldFitBounds =
+      !targetCoords &&
+      !justNavigatedRef.current &&
+      !locationTracking &&
+      !navigationMode &&
+      !focusedGroup &&
+      (initialLoadRef.current || fitBoundsRequested);
+
+    if (shouldFitBounds && facilityPoints.length > 0) {
+      homeOverviewRef.current = false;
+      map.fitBounds(L.latLngBounds(facilityPoints), { padding: [40, 40], maxZoom: 16, animate: false });
+      initialLoadRef.current = false;
+      savedMapViewRef.current = null;
+    } else if (
+      savedMapViewRef.current &&
+      !targetCoords &&
+      !justNavigatedRef.current &&
+      !locationTracking &&
+      !navigationMode &&
+      !focusedGroup
+    ) {
+      const savedView = savedMapViewRef.current;
+      const viewGeneration = locationRequestGenerationRef.current;
+      if (mapViewRestoreTimeoutRef.current) clearTimeout(mapViewRestoreTimeoutRef.current);
+      mapViewRestoreTimeoutRef.current = setTimeout(() => {
+        mapViewRestoreTimeoutRef.current = null;
+        if (mapRef.current === map && viewGeneration === locationRequestGenerationRef.current && savedView) {
+          mapRef.current.setView(savedView.center, savedView.zoom, { animate: false });
+        }
+      }, 50);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    mapReady,
+    mapZoom,
+    result,
+    homeBase,
+    visibleRoutes,
+    locationGroups,
+    focusedGroup,
+    focusedUnitId,
+    focusLocationGroup,
+    mapFilter.colorMode,
+    effectiveKind,
+    canAccessLdarMode,
+    evaluationsByFacilityId,
+    routeDayByFacilityId,
+    inspectionsByFacilityId,
+    completedFacilityIds,
+    facilitiesById,
+    facilities,
+    selectionMode,
+    selectedFacilities,
+    showRoadRoutes,
+    triggerFitBounds,
+    isFullScreen,
+    locationTracking,
+    navigationMode,
+    targetCoords,
+    planRouteStopsByFacilityId,
+    routeStatusStopsByScope,
+    routeStatusRunInitialized,
+    getFrameHomePoint,
+    syncFrameCoverage,
+  ]);
 
   // Copy coordinates to clipboard
   const handleCopyCoordinates = (latitude: number, longitude: number) => {
@@ -3935,214 +3538,63 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         setShowMenu(false);
         return;
       }
-      if (showSearch) {
-        setShowSearch(false);
-        setSearchQuery('');
-        setRecentlyAssignedIds(new Set());
+      if (placingPinTarget) {
+        setPlacingPinTarget(null);
         return;
       }
-      if (navigationTarget || surveyFacility || spccPlanDetailFacility || ldarDetailFacility || ldarSurveyFacility || inspectionFormState || inspectionsListFacility || showAddFacilityModal) return;
+      if (focusedGroup) {
+        exitFacilityFocus();
+        return;
+      }
+      if (isFilterPanelOpen) {
+        setIsFilterPanelOpen(false);
+        return;
+      }
+      if (searchQuery.trim()) {
+        setSearchQuery('');
+        setIsSearchFocused(false);
+        return;
+      }
+      if (
+        navigationTarget ||
+        surveyFacility ||
+        spccPlanDetailFacility ||
+        ldarDetailFacility ||
+        ldarSurveyFacility ||
+        ldarLeakModalState ||
+        inspectionFormState ||
+        inspectionsListFacility ||
+        showAddFacilityModal
+      ) {
+        return;
+      }
 
       exitFullscreenMap();
     };
 
     window.addEventListener('keydown', handleFullscreenEscape);
     return () => window.removeEventListener('keydown', handleFullscreenEscape);
-  }, [isFullScreen, locationTracking, navigationMode, navigationTarget, onExitFullscreen, showMenu, showSearch, spccPlanDetailFacility, surveyFacility, ldarDetailFacility, ldarSurveyFacility, inspectionFormState, inspectionsListFacility, showAddFacilityModal]);
-
-  // Helper function to find overlapping markers using pixel distance
-  const findOverlappingMarkers = (clickedIndex: string): string[] => {
-    const clickedMarkerInfo = markersRef.current.get(clickedIndex);
-    if (!clickedMarkerInfo || !mapRef.current) return [clickedIndex];
-
-    const map = mapRef.current;
-    const clickedLatLng = clickedMarkerInfo.marker.getLatLng();
-    const clickedPoint = map.latLngToContainerPoint(clickedLatLng);
-    const overlapping: string[] = [clickedIndex];
-    const pixelThreshold = 40; // 40 pixels radius for clustering nearby markers
-
-    markersRef.current.forEach((markerInfo, index) => {
-      if (index === clickedIndex) return;
-
-      const markerLatLng = markerInfo.marker.getLatLng();
-      const markerPoint = map.latLngToContainerPoint(markerLatLng);
-
-      // Calculate pixel distance using Pythagorean theorem
-      const pixelDistance = Math.sqrt(
-        Math.pow(clickedPoint.x - markerPoint.x, 2) +
-        Math.pow(clickedPoint.y - markerPoint.y, 2)
-      );
-
-      if (pixelDistance <= pixelThreshold) {
-        overlapping.push(index);
-      }
-    });
-
-    return overlapping;
-  };
-
-  // Unspiderfy markers (restore to original position)
-  const unspiderfyMarkers = () => {
-    if (spiderfiedMarkers.size === 0) return;
-
-    spiderfiedMarkers.forEach((tempMarker, index) => {
-      const originalMarkerInfo = markersRef.current.get(index);
-      if (originalMarkerInfo && mapRef.current) {
-        // Remove temporary spiderfied marker
-        mapRef.current.removeLayer(tempMarker);
-
-        // Restore original marker opacity
-        originalMarkerInfo.marker.setOpacity(1);
-      }
-    });
-
-    // Remove spider lines
-    spiderfyLinesRef.current.forEach(line => {
-      if (mapRef.current) {
-        mapRef.current.removeLayer(line);
-      }
-    });
-
-    // Remove backdrop
-    if (spiderfyBackdropRef.current && mapRef.current) {
-      mapRef.current.removeLayer(spiderfyBackdropRef.current);
-      spiderfyBackdropRef.current = null;
-    }
-
-    spiderfyLinesRef.current = [];
-    setSpiderfiedMarkers(new Map());
-  };
-
-  // Spiderfy markers (spread them out horizontally)
-  const spiderfyMarkers = (overlappingIndexes: string[], centerLatLng: L.LatLng) => {
-    if (!mapRef.current) return;
-
-    // First, unspiderfy any existing spiderfied markers
-    unspiderfyMarkers();
-
-    if (overlappingIndexes.length <= 1) return;
-
-    const map = mapRef.current;
-    const newSpiderfiedMarkers = new Map<string, L.Marker>();
-
-    // Use pixel-based spacing for consistent visual distance regardless of zoom level
-    const pixelSpacing = 60; // 60 pixels between markers
-    const centerPoint = map.latLngToContainerPoint(centerLatLng);
-    const totalPixelWidth = (overlappingIndexes.length - 1) * pixelSpacing;
-    const startX = centerPoint.x - (totalPixelWidth / 2);
-
-    // Create glass-like oblong backdrop behind spiderfied markers
-    const backdropPadding = 40; // 40 pixels of padding around markers
-    const backdropWidthPixels = totalPixelWidth + (backdropPadding * 2);
-    const backdropHeightPixels = 60; // Shorter height for oblong shape
-
-    // Generate ellipse points for oblong shape
-    const numPoints = 64;
-    const ellipsePoints: L.LatLng[] = [];
-
-    for (let i = 0; i < numPoints; i++) {
-      const angle = (i / numPoints) * 2 * Math.PI;
-
-      // Calculate point on ellipse in pixel space
-      const x = centerPoint.x + (backdropWidthPixels / 2) * Math.cos(angle);
-      const y = centerPoint.y + (backdropHeightPixels / 2) * Math.sin(angle);
-
-      // Convert pixel point back to lat/lng
-      const point = L.point(x, y);
-      const latLng = map.containerPointToLatLng(point);
-      ellipsePoints.push(latLng);
-    }
-
-    // Create the backdrop as a glass-like oblong polygon with blur effect
-    spiderfyBackdropRef.current = L.polygon(ellipsePoints, {
-      fillColor: '#ffffff',
-      fillOpacity: 0.75,
-      color: '#3b82f6',
-      weight: 2,
-      opacity: 1,
-      smoothFactor: 1,
-      className: 'spiderfy-glass-backdrop',
-      pane: 'overlayPane' // Ensures it's above tile layers but below markers
-    }).addTo(map);
-
-    overlappingIndexes.forEach((index, i) => {
-      const originalMarkerInfo = markersRef.current.get(index);
-      if (!originalMarkerInfo) return;
-
-      // Calculate new position horizontally (left to right) in pixels
-      // Then convert back to lat/lng
-      const newX = startX + (i * pixelSpacing);
-      const newY = centerPoint.y; // Keep same vertical position
-      const newPoint = L.point(newX, newY);
-      const newLatLng = map.containerPointToLatLng(newPoint);
-
-      // Create a new marker at the spiderfied position
-      const spiderfiedMarker = L.marker(newLatLng, {
-        icon: originalMarkerInfo.marker.options.icon,
-        opacity: 1,
-        zIndexOffset: 50
-      }).addTo(map);
-
-      // Copy the popup to the new marker with custom options
-      const originalPopup = originalMarkerInfo.marker.getPopup();
-      if (originalPopup) {
-        // Position popup above the markers so they remain visible
-        spiderfiedMarker.bindPopup(originalPopup.getContent() as string, {
-          offset: L.point(0, -20), // Move popup up above the marker
-          autoPan: true,
-          autoPanPadding: L.point(50, 80)
-        });
-
-        // When spiderfied marker popup opens, trigger the original marker's popupopen handlers
-        // This ensures all event listeners (navigate, survey, etc.) are properly attached
-        spiderfiedMarker.on('popupopen', () => {
-          originalMarkerInfo.marker.fire('popupopen');
-        });
-      }
-
-      // Add click handler to the spiderfied marker
-      spiderfiedMarker.on('click', () => {
-        spiderfiedMarker.openPopup();
-      });
-
-      // Draw line from center to spiderfied marker
-      const line = L.polyline([centerLatLng, newLatLng], {
-        color: '#666',
-        weight: 1,
-        opacity: 0.5,
-        dashArray: '4, 4'
-      }).addTo(map);
-
-      spiderfyLinesRef.current.push(line);
-      newSpiderfiedMarkers.set(index, spiderfiedMarker);
-
-      // Hide original marker
-      originalMarkerInfo.marker.setOpacity(0);
-    });
-
-    setSpiderfiedMarkers(newSpiderfiedMarkers);
-  };
-
-  // Click map to unspiderfy
-  useEffect(() => {
-    if (!mapRef.current) return;
-
-    const handleMapClick = (e: L.LeafletMouseEvent) => {
-      // Check if click was on a marker
-      const clickedOnMarker = (e.originalEvent.target as HTMLElement).closest('.leaflet-marker-icon');
-      if (!clickedOnMarker && spiderfiedMarkers.size > 0) {
-        unspiderfyMarkers();
-      }
-    };
-
-    mapRef.current.on('click', handleMapClick);
-
-    return () => {
-      if (mapRef.current) {
-        mapRef.current.off('click', handleMapClick);
-      }
-    };
-  }, [spiderfiedMarkers]);
+  }, [
+    isFullScreen,
+    locationTracking,
+    navigationMode,
+    navigationTarget,
+    onExitFullscreen,
+    showMenu,
+    placingPinTarget,
+    focusedGroup,
+    exitFacilityFocus,
+    isFilterPanelOpen,
+    searchQuery,
+    spccPlanDetailFacility,
+    surveyFacility,
+    ldarDetailFacility,
+    ldarSurveyFacility,
+    ldarLeakModalState,
+    inspectionFormState,
+    inspectionsListFacility,
+    showAddFacilityModal,
+  ]);
 
   const handleBulkReassign = () => {
     if (selectedFacilities.size === 0 || !onBulkReassignFacilities) return;
@@ -4353,13 +3805,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                 <button
                   ref={fullscreenMenuButtonRef}
                   type="button"
-                  onClick={() => {
-                    setShowMenu(!showMenu);
-                    // Close search when opening menu to prevent overlap
-                    if (!showMenu) {
-                      setShowSearch(false);
-                    }
-                  }}
+                  onClick={() => setShowMenu(!showMenu)}
                   className="flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md border border-gray-300 bg-white px-3 py-2 text-gray-700 transition-colors hover:bg-gray-50 touch-manipulation dark:border-gray-600 dark:bg-gray-700 dark:text-white dark:hover:bg-gray-600"
                   title="Navigation menu"
                   aria-label="Navigation menu"
@@ -4679,61 +4125,106 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                 )}
               </div>
             )}
-            {isFullScreen && (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !showSearch;
-                    setShowSearch(next);
-                    if (!next) {
-                      // Closing search — clear query and reset recently-assigned
-                      // tracking (the markers that were assigned will stay because
-                      // their day_assignment is now set and they survive the normal
-                      // non-route rendering path).
-                      setSearchQuery('');
-                      setRecentlyAssignedIds(new Set());
-                    }
-                  }}
-                  className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md border px-3 py-2 transition-colors touch-manipulation ${showSearch
-                    ? 'border-transparent bg-blue-600 text-white hover:bg-blue-700'
-                    : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-700 dark:text-white dark:hover:bg-gray-600'
-                    }`}
-                  title="Search facilities"
-                  aria-label="Search facilities"
-                  aria-pressed={showSearch}
-                >
-                  <Search className="w-4 h-4" />
-                  <span className="hidden sm:inline">Search</span>
-                </button>
-              </div>
-            )}
           </div>
         </div>
-      </div>
 
-      {showSearch && isFullScreen && (
-        <div className="shrink-0 px-4 sm:px-6 py-3 bg-gray-100 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 relative z-30">
-          <SearchInput
-            ref={searchInputRef}
-            value={searchQuery}
-            onChange={(val) => {
-              setSearchQuery(val);
-              // When search is cleared, keep recently-assigned facilities
-              // visible — they remain in recentlyAssignedIds so the map
-              // will still render them on the next effect run.
-            }}
-            placeholder="Search facilities by name..."
-            size="lg"
-            autoFocus
-          />
-          {searchQuery.trim().length > 0 && (
-            <p className="text-xs text-gray-500 mt-1 pl-1">
-              Showing facilities matching &ldquo;{searchQuery.trim()}&rdquo; — tap a pin to add it to your route
-            </p>
+        {/* Universal "Search All Facilities..." Bar with Instant Jump Dropdown (Embedded + Fullscreen) */}
+        <div ref={searchContainerRef} className="relative mt-2.5">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400 dark:text-gray-500"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={searchQuery}
+              onFocus={() => setIsSearchFocused(true)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setIsSearchFocused(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setSearchQuery('');
+                  setIsSearchFocused(false);
+                } else if (e.key === 'Enter' && universalSearchResults.length > 0) {
+                  e.preventDefault();
+                  handleSelectUniversalSearchHit(universalSearchResults[0]);
+                }
+              }}
+              placeholder="Search all facilities, sub-facilities, leaks, API #..."
+              aria-label="Search all facilities, sub-facilities, leaks, or API numbers"
+              className="w-full min-h-10 max-sm:min-h-11 rounded-lg border border-gray-300 bg-white pl-9 pr-9 py-1.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 dark:border-gray-600 dark:bg-gray-900 dark:text-white dark:placeholder:text-gray-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setSearchQuery('');
+                  setIsSearchFocused(false);
+                }}
+                aria-label="Clear search"
+                className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-gray-400 hover:bg-red-50 hover:text-red-500 dark:text-gray-500 dark:hover:bg-red-900/30 dark:hover:text-red-400"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {isSearchFocused && searchQuery.trim().length > 0 && (
+            <div
+              role="listbox"
+              aria-label="Matching facilities"
+              className="absolute left-0 right-0 top-full z-[650] mt-1 max-h-72 overflow-y-auto rounded-xl border border-gray-200 bg-white shadow-2xl divide-y divide-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:divide-gray-800"
+            >
+              {universalSearchResults.length === 0 ? (
+                <div className="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
+                  No facilities, sub-facilities, or leaks match &ldquo;{searchQuery.trim()}&rdquo;.
+                </div>
+              ) : (
+                universalSearchResults.map(hit => (
+                  <button
+                    key={hit.key}
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    onClick={() => handleSelectUniversalSearchHit(hit)}
+                    className="flex w-full min-h-11 items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-blue-50/70 dark:hover:bg-gray-800"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white dark:ring-gray-900"
+                          style={{ backgroundColor: MAP_BUCKET_META[hit.bucket].fillColor }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate text-xs font-semibold text-gray-900 dark:text-white">
+                          {hit.title}
+                        </span>
+                        {hit.badge && (
+                          <span className="shrink-0 rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/50 dark:text-blue-300">
+                            {hit.badge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+                        {hit.subtitle}
+                      </div>
+                    </div>
+                    {!hit.hasCoordinates && (
+                      <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
+                        Missing coords
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
 
       {/* In-map success / error toast for quick-add actions */}
       {assignSuccessMsg && (
@@ -4826,9 +4317,279 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       >
         <div
           ref={mapContainerRef}
-          className="w-full h-full dark:[filter:invert(0.9)_hue-rotate(180deg)_brightness(0.95)_contrast(0.95)] transition-all duration-200"
+          className={`w-full h-full transition-all duration-200 ${
+            baseMapLayer === 'street'
+              ? 'dark:[filter:invert(0.9)_hue-rotate(180deg)_brightness(0.95)_contrast(0.95)]'
+              : ''
+          }`}
           style={{ position: 'relative', zIndex: 0 }}
         />
+
+        {/* Floating Base Layer Switcher Pill */}
+        <div
+          role="group"
+          aria-label="Base map layer"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          className={`${
+            isFullScreen
+              ? 'absolute bottom-24 left-16 sm:left-40 z-[515]'
+              : 'absolute bottom-3 left-2.5 z-[515]'
+          } inline-flex items-center rounded-lg border border-gray-300/90 bg-white/95 p-0.5 shadow-lg backdrop-blur-md dark:border-gray-600 dark:bg-gray-900/95`}
+        >
+          {(
+            [
+              { id: 'satellite', label: 'Satellite' },
+              { id: 'street', label: 'Street' },
+              { id: 'topo', label: 'Topo' },
+            ] as const
+          ).map(layer => {
+            const active = baseMapLayer === layer.id;
+            return (
+              <button
+                key={layer.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => handleBaseMapLayerChange(layer.id)}
+                className={`min-h-8 max-sm:min-h-10 rounded-md px-2.5 text-[11px] font-semibold transition-colors ${
+                  active
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800'
+                }`}
+              >
+                {layer.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Exit Facility-Focused Mode Button */}
+        {focusedGroup && focusedUnitId !== null && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              exitFacilityFocus();
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className={`absolute ${
+              isFilterPanelOpen ? 'left-16 sm:left-[352px]' : 'left-16'
+            } top-3 z-[526] rounded-lg border border-gray-300 bg-white/95 px-3 py-1.5 text-xs font-bold text-gray-900 shadow-lg hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900/95 dark:text-white dark:hover:bg-gray-800 transition-all`}
+          >
+            Exit Facility-Focused Mode
+          </button>
+        )}
+
+        {/* Sub-facility pad pin placement banner */}
+        {placingPinTarget && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className="absolute left-1/2 top-3 z-[528] flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-300 bg-amber-50/95 px-3 py-2 text-xs font-semibold text-amber-950 shadow-lg backdrop-blur-md dark:border-amber-700 dark:bg-amber-950/95 dark:text-amber-100"
+          >
+            <span className="truncate">
+              Click on the pad to place pin
+            </span>
+            <button
+              type="button"
+              onClick={() => setPlacingPinTarget(null)}
+              className="shrink-0 rounded-md bg-amber-200/80 px-2 py-0.5 text-[11px] font-bold text-amber-950 hover:bg-amber-300 dark:bg-amber-800 dark:text-amber-100"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {/* Map Compliance Filter Panel */}
+        <MapFilterPanel
+          isOpen={isFilterPanelOpen}
+          onToggleOpen={() => setIsFilterPanelOpen(prev => !prev)}
+          filter={mapFilter}
+          onChange={handleMapFilterChange}
+          effectiveKind={effectiveKind}
+          canAccessLdar={canAccessLdarMode}
+          hasActiveRoute={hasActiveRoute}
+          focusedLabel={focusedGroup ? focusedGroup.primaryFacility.name : null}
+          bucketCounts={bucketCounts}
+          regionOptions={regionOptions}
+          filteredFacilitiesCount={visibleMappedFacilities.length}
+          totalMappedFacilitiesCount={mappedEligibleFacilities.length}
+          isFullScreen={isFullScreen}
+          onRouteFilteredFacilities={
+            onAddFacilitiesToRoute || onAddFacilityToRoute
+              ? async () => {
+                  const ids = visibleMappedFacilities.map(f => f.id);
+                  if (ids.length === 0) return;
+                  if (onAddFacilitiesToRoute) {
+                    await onAddFacilitiesToRoute(ids);
+                    setRecentlyAssignedIds(prev => {
+                      const next = new Set(prev);
+                      ids.forEach(id => next.add(id));
+                      return next;
+                    });
+                    setAssignSuccessMsg(
+                      `Added ${ids.length} filtered facilit${ids.length === 1 ? 'y' : 'ies'} to route`,
+                    );
+                    setTimeout(() => setAssignSuccessMsg(null), 3000);
+                  } else if (onAddFacilityToRoute) {
+                    let addedCount = 0;
+                    for (const id of ids) {
+                      if (!visibleRouteFacilityIds.has(id)) {
+                        const ok = await onAddFacilityToRoute(id);
+                        if (ok) addedCount += 1;
+                      }
+                    }
+                    setRecentlyAssignedIds(prev => {
+                      const next = new Set(prev);
+                      ids.forEach(id => next.add(id));
+                      return next;
+                    });
+                    setAssignSuccessMsg(
+                      addedCount > 0
+                        ? `Added ${addedCount} filtered facilit${addedCount === 1 ? 'y' : 'ies'} to route`
+                        : 'Filtered facilities are already on this route',
+                    );
+                    setTimeout(() => setAssignSuccessMsg(null), 3000);
+                  }
+                }
+              : undefined
+          }
+        />
+
+        {/* Invalid / Missing / Swapped Coordinates Banner */}
+        {!focusedGroup && (
+          <MapInvalidCoordsBanner
+            items={invalidCoordItems}
+            onSaveCoordinates={handleSaveFacilityCoordinates}
+            onOpenFacility={openFacilityModal}
+          />
+        )}
+
+        {/* Facility & Sub-Facility Location Drawer */}
+        <MapLocationDrawer
+          group={focusedGroup}
+          selectedUnitId={focusedUnitId}
+          onSelectUnit={(unitId) => {
+            if (!focusedGroup) return;
+            if (unitId === null) {
+              setFocusedUnitId(null);
+              setPlacingPinTarget(null);
+            } else {
+              focusLocationGroup(focusedGroup, unitId, true);
+            }
+          }}
+          onClose={exitFacilityFocus}
+          effectiveKind={effectiveKind}
+          canAccessLdar={canAccessLdarMode}
+          filter={mapFilter}
+          leaksByFacilityId={leaksByFacilityId}
+          routeDayByFacilityId={routeDayByFacilityId}
+          availableRouteDays={availableRouteDays}
+          nextRouteDayNumber={nextRouteDayNumber}
+          onReassignToDay={
+            onReassignFacility
+              ? (_facId, fromDay, routeFacIdx, toDay) => {
+                  onReassignFacility(routeFacIdx, fromDay, toDay);
+                }
+              : undefined
+          }
+          placingPinForSubFacilityId={placingPinTarget?.subFacilityId ?? null}
+          onStartPlaceSubFacilityPin={(parentFacility, subFacilityId) => {
+            setPlacingPinTarget({ parentFacility, subFacilityId });
+          }}
+          onCancelPlaceSubFacilityPin={() => setPlacingPinTarget(null)}
+          onOpenFullDetails={(fac, tab) => {
+            if (effectiveKind === 'ldar' && canAccessLdarMode) {
+              const validTab: LdarDetailTab | undefined =
+                tab === 'schedule' ||
+                tab === 'surveys' ||
+                tab === 'leaks' ||
+                tab === 'site_plan' ||
+                tab === 'inventory'
+                  ? tab
+                  : undefined;
+              setLdarDetailInitialTab(validTab);
+              setLdarDetailFacility(fac);
+            } else if (effectiveKind === 'spcc_plan') {
+              setSpccPlanDetailFacility(fac);
+            } else {
+              const validFacTab =
+                tab === 'general' ||
+                tab === 'inspections' ||
+                tab === 'documents' ||
+                tab === 'spcc' ||
+                tab === 'ldar'
+                  ? tab
+                  : null;
+              setForcedTab(validFacTab);
+              setSurveyFacility(fac);
+            }
+          }}
+          onLogSurveyOrInspect={(fac, subName) => {
+            if (effectiveKind === 'ldar' && canAccessLdarMode) {
+              setLdarSurveySubFacilityName(subName ?? null);
+              setLdarSurveyFacility(fac);
+            } else if (effectiveKind === 'spcc_plan') {
+              setSpccPlanDetailFacility(fac);
+            } else if (effectiveKind === 'spcc_inspection') {
+              const facInspections = inspectionsByFacilityId.get(fac.id) || [];
+              const draft = facInspections.find(i => i.status === 'draft') || null;
+              openInspectionForm(fac, { initialDraft: draft });
+            } else {
+              const facInspections = inspectionsByFacilityId.get(fac.id) || [];
+              if (facInspections.length > 0) {
+                setInspectionsListFacility(fac);
+              } else {
+                setSurveyFacility(fac);
+              }
+            }
+          }}
+          onLogNewLeak={(fac, subName) => {
+            setLdarLeakModalState({
+              facility: fac,
+              existingLeak: null,
+              initialSubFacilityName: subName ?? null,
+              initialSection: 'details',
+            });
+          }}
+          onOpenLeakItem={(fac, leakId) => {
+            const facLeaks = leaksByFacilityId.get(fac.id) || [];
+            const leak = facLeaks.find(l => l.id === leakId);
+            if (leak) {
+              setLdarLeakModalState({
+                facility: fac,
+                existingLeak: leak,
+                initialSection: leak.status === 'pending_confirmation' ? 'confirm' : 'repair',
+              });
+            }
+          }}
+          onNavigate={(lat, lng, name) => {
+            setNavigationTarget({ latitude: lat, longitude: lng, name });
+          }}
+          onAddToRoute={
+            onAddFacilityToRoute
+              ? async (facId) => {
+                  const ok = await onAddFacilityToRoute(facId);
+                  if (ok) {
+                    setRecentlyAssignedIds(prev => new Set(prev).add(facId));
+                    setAssignSuccessMsg('Added facility to the route');
+                    setTimeout(() => setAssignSuccessMsg(null), 3000);
+                  } else {
+                    setAssignSuccessMsg('Failed to add facility to route');
+                    setTimeout(() => setAssignSuccessMsg(null), 3000);
+                  }
+                }
+              : undefined
+          }
+        />
+
         {mapNotice && (
           <div
             role="status"
@@ -4983,7 +4744,11 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           facility={facilitiesById.get(ldarDetailFacility.id) || ldarDetailFacility}
           accountId={accountId}
           userId={userId}
-          onClose={() => setLdarDetailFacility(null)}
+          initialTab={ldarDetailInitialTab}
+          onClose={() => {
+            setLdarDetailFacility(null);
+            setLdarDetailInitialTab(undefined);
+          }}
           onFacilityUpdated={(patch) => {
             if (patch) onFacilityPatch?.(ldarDetailFacility.id, patch);
             onFacilitiesChange?.();
@@ -5001,15 +4766,55 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       {canAccessLdarMode && ldarSurveyFacility && accountId && userId && (
         <LDARSurveyModal
           isOpen={true}
-          onClose={() => setLdarSurveyFacility(null)}
+          onClose={() => {
+            setLdarSurveyFacility(null);
+            setLdarSurveySubFacilityName(null);
+          }}
           accountId={accountId}
           userId={userId}
           facility={facilitiesById.get(ldarSurveyFacility.id) || ldarSurveyFacility}
+          initialSubFacilityName={ldarSurveySubFacilityName}
           onSaved={async (savedSurvey, patch) => {
             if (patch) onFacilityPatch?.(ldarSurveyFacility.id, patch);
             if (savedSurvey.status === 'completed') {
               await onLdarRouteStopCompleted?.(ldarSurveyFacility.id, savedSurvey.id);
             }
+            onFacilitiesChange?.();
+          }}
+        />
+      )}
+
+      {canAccessLdarMode && ldarLeakModalState && accountId && userId && (
+        <LDARLeakModal
+          isOpen={true}
+          onClose={() => setLdarLeakModalState(null)}
+          accountId={accountId}
+          userId={userId}
+          facility={facilitiesById.get(ldarLeakModalState.facility.id) || ldarLeakModalState.facility}
+          facilities={facilities}
+          existingLeak={ldarLeakModalState.existingLeak || null}
+          initialSubFacilityName={ldarLeakModalState.initialSubFacilityName || null}
+          initialSection={ldarLeakModalState.initialSection || 'details'}
+          onSaved={(savedLeak) => {
+            setAccountLeaks(prev => {
+              const idx = prev.findIndex(l => l.id === savedLeak.id);
+              const next =
+                idx >= 0
+                  ? prev.map(l => (l.id === savedLeak.id ? savedLeak : l))
+                  : [savedLeak, ...prev];
+              void cacheAccountLdarLeaks(accountId, next);
+              return next;
+            });
+            setLdarLeakModalState(null);
+            onFacilitiesChange?.();
+          }}
+          onDeleted={(leakId) => {
+            setAccountLeaks(prev => {
+              const next = prev.filter(l => l.id !== leakId);
+              void cacheAccountLdarLeaks(accountId, next);
+              return next;
+            });
+            setLdarLeakModalState(null);
             onFacilitiesChange?.();
           }}
         />
@@ -5271,10 +5076,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       )}
 
       {navigationMode && nextFacility && (
-        <div className={`fixed left-4 right-4 z-[1000] overflow-hidden rounded-lg border-2 border-blue-500 bg-white shadow-xl dark:bg-gray-800 sm:left-auto sm:w-80 sm:max-w-xs ${showSearch
-          ? 'top-[calc(9.5rem+env(safe-area-inset-top))]'
-          : 'top-[calc(5rem+env(safe-area-inset-top))]'
-          }`}>
+        <div className="fixed left-4 right-4 top-[calc(8.25rem+env(safe-area-inset-top))] z-[1000] overflow-hidden rounded-lg border-2 border-blue-500 bg-white shadow-xl dark:bg-gray-800 sm:left-auto sm:w-80 sm:max-w-xs">
           <button
             onClick={() => {
               // Pan map to next facility

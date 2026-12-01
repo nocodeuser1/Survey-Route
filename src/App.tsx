@@ -5205,6 +5205,7 @@ function App() {
                         onFacilitiesChange={loadData}
                         onFacilityPatch={handleFacilityPatch}
                         onAddFacilityToRoute={handleAddFacilityToRoute}
+                        onAddFacilitiesToRoute={handleAddFacilitiesToCurrentRoute}
                         onInspectionFormActiveChange={setIsInspectionFormActive}
                         onInspectionRouteStopCompleted={routeStatusRuns.completeInspectionStop}
                         onLdarRouteStopCompleted={routeStatusRuns.completeLdarStop}
@@ -5369,6 +5370,7 @@ function App() {
                             onFacilitiesChange={loadData}
                             onFacilityPatch={handleFacilityPatch}
                             onAddFacilityToRoute={handleAddFacilityToRoute}
+                            onAddFacilitiesToRoute={handleAddFacilitiesToCurrentRoute}
                             targetCoords={mapTargetCoords}
                             onNavigateToView={(view) => {
                               setCurrentView(view);

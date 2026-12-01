@@ -72,6 +72,7 @@ interface LDARSurveyModalProps {
   facility?: Facility | null;
   facilities?: Facility[];
   existingSurvey?: LDARSurvey | null;
+  initialSubFacilityName?: string | null;
   onSaved: (survey: LDARSurvey, facilityPatch?: Partial<Facility>) => void;
 }
 
@@ -99,6 +100,7 @@ export default function LDARSurveyModal({
   facility: initialFacility,
   facilities = [],
   existingSurvey = null,
+  initialSubFacilityName = null,
   onSaved,
 }: LDARSurveyModalProps) {
   const { darkMode } = useDarkMode();
@@ -140,14 +142,23 @@ export default function LDARSurveyModal({
   const nowLocalTime = instantToZonedParts(new Date()).time || new Date().toTimeString().slice(0, 5);
 
   // Header / General fields
+  const matchedInitialSub = useMemo(() => {
+    if (!initialSubFacilityName || !activeFacility?.ldar_equipment_inventory?.sub_facilities) return null;
+    return (
+      activeFacility.ldar_equipment_inventory.sub_facilities.find(
+        sf => sf.name.trim().toLowerCase() === initialSubFacilityName.trim().toLowerCase(),
+      ) || null
+    );
+  }, [activeFacility, initialSubFacilityName]);
+
   const [surveyMethod, setSurveyMethod] = useState<LDARSurveyMethod>(
-    existingSurvey?.survey_method || activeFacility?.ldar_primary_method || 'OGI',
+    existingSurvey?.survey_method || matchedInitialSub?.method || activeFacility?.ldar_primary_method || 'OGI',
   );
   const [surveyReason, setSurveyReason] = useState<LDARSurveyReason>(
     existingSurvey?.survey_reason || 'Routine',
   );
   const [subFacilityName, setSubFacilityName] = useState(
-    existingSurvey?.sub_facility_name || '',
+    existingSurvey?.sub_facility_name || initialSubFacilityName || '',
   );
   const [inspectorName, setInspectorName] = useState(
     existingSurvey?.inspector_name || resolvedDefaultInspector,

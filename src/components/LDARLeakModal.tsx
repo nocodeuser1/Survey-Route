@@ -73,6 +73,7 @@ interface LDARLeakModalProps {
   facilities?: Facility[];
   surveyId?: string | null;
   existingLeak?: LDARLeak | null;
+  initialSubFacilityName?: string | null;
   initialSection?: 'details' | 'repair' | 'confirm' | 'dor';
   onSaved: (savedLeak: LDARLeak) => void;
   onDeleted?: (leakId: string) => void;
@@ -88,6 +89,7 @@ export default function LDARLeakModal({
   facilities = [],
   surveyId = null,
   existingLeak = null,
+  initialSubFacilityName = null,
   initialSection = 'details',
   onSaved,
   onDeleted,
@@ -143,7 +145,9 @@ export default function LDARLeakModal({
   const [leakTagId, setLeakTagId] = useState(
     existingLeak?.leak_tag_id || `LT-${Math.floor(100000 + Math.random() * 900000)}`,
   );
-  const [subFacilityName, setSubFacilityName] = useState(existingLeak?.sub_facility_name || '');
+  const [subFacilityName, setSubFacilityName] = useState(
+    existingLeak?.sub_facility_name || initialSubFacilityName || '',
+  );
   const [equipmentUnit, setEquipmentUnit] = useState(existingLeak?.equipment_unit || '');
   const [componentType, setComponentType] = useState(existingLeak?.component_type || 'Valve');
   const [componentSubtype, setComponentSubtype] = useState(existingLeak?.component_subtype || 'Ball Valve');

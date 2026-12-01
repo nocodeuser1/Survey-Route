@@ -928,8 +928,14 @@ export type LDARLeakStatus =
 export interface LDARSubFacility {
   id: string;
   name: string;
+  sub_type?: string | null;
   frequency: LDARSurveyFrequency;
   method: LDARSurveyMethod;
+  latitude?: number | null;
+  longitude?: number | null;
+  last_survey_date?: string | null;
+  next_survey_due?: string | null;
+  applicable_regulations?: string[] | null;
   notes?: string;
 }
 
