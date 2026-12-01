@@ -31,6 +31,13 @@ import {
   loadLdarShiftPrefs,
   saveLdarShiftPrefs,
 } from '../utils/ldar';
+import {
+  enqueueFacilityPatch,
+  enqueueLdarSurveySave,
+  generateOfflineUuid,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 interface LDARBulkActionsModalProps {
   isOpen: boolean;
@@ -133,8 +140,15 @@ export default function LDARBulkActionsModal({
     setSaving(true);
     setError(null);
     try {
-      const { data: authRes } = await supabase.auth.getUser();
-      const authUid = authRes?.user?.id ?? null;
+      let authUid: string | null = supabaseUser?.id ?? user?.authUserId ?? null;
+      if (!authUid && !isOfflineNow()) {
+        try {
+          const { data: authRes } = await supabase.auth.getUser();
+          authUid = authRes?.user?.id ?? null;
+        } catch {
+          // Offline or unreachable — proceed with cached identity
+        }
+      }
       const nowIso = new Date().toISOString();
       const startedIso = new Date(`${surveyDate}T08:00:00`).toISOString();
 
@@ -171,45 +185,106 @@ export default function LDARBulkActionsModal({
         ...(authUid ? { created_by: authUid } : {}),
       }));
 
-      const { data: inserted, error: insErr } = await supabase
-        .from('ldar_surveys')
-        .insert(rows)
-        .select('*');
-      if (insErr) throw insErr;
+      const buildSchedulePatch = (fac: Facility): Partial<Facility> | undefined => {
+        if (fac.ldar_last_survey_date && surveyDate < fac.ldar_last_survey_date) return undefined;
+        const freq = fac.ldar_survey_frequency || 'quarterly';
+        return freq === 'exempt'
+          ? { ldar_last_survey_date: surveyDate }
+          : {
+              ldar_last_survey_date: surveyDate,
+              ldar_next_survey_due: addDaysToIso(
+                surveyDate,
+                (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).dueDays,
+              ),
+              ldar_earliest_window_date: addDaysToIso(
+                surveyDate,
+                (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).windowOpenDays,
+              ),
+            };
+      };
 
-      const savedSurveys = (inserted || []) as LDARSurvey[];
-
-      // Roll forward each facility's schedule window according to its configured frequency
-      await Promise.all(
-        selectedFacilities.map(async fac => {
-          if (fac.ldar_last_survey_date && surveyDate < fac.ldar_last_survey_date) return;
-          const freq = fac.ldar_survey_frequency || 'quarterly';
-          const patch: Partial<Facility> =
-            freq === 'exempt'
-              ? { ldar_last_survey_date: surveyDate }
-              : {
-                  ldar_last_survey_date: surveyDate,
-                  ldar_next_survey_due: addDaysToIso(
-                    surveyDate,
-                    (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).dueDays,
-                  ),
-                  ldar_earliest_window_date: addDaysToIso(
-                    surveyDate,
-                    (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).windowOpenDays,
-                  ),
-                };
-          await supabase.from('facilities').update(patch).eq('id', fac.id);
-        }),
-      );
-
-      if (onLdarRouteStopCompleted) {
-        for (const surv of savedSurveys) {
-          await onLdarRouteStopCompleted(surv.facility_id, surv.id);
+      const queueBulkSurveysOffline = async () => {
+        const queuedSurveys: LDARSurvey[] = [];
+        for (let idx = 0; idx < selectedFacilities.length; idx++) {
+          const fac = selectedFacilities[idx];
+          const row = rows[idx];
+          const localId = generateOfflineUuid();
+          const patch = buildSchedulePatch(fac);
+          const snapshotSurvey: LDARSurvey = {
+            ...(row as unknown as LDARSurvey),
+            id: localId,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          await enqueueLdarSurveySave({
+            accountId,
+            userId: authUid,
+            facilityId: fac.id,
+            facilityName: fac.name,
+            surveyId: localId,
+            payload: row,
+            snapshotSurvey,
+            sessionLeakIds: [],
+            facilityPatch: patch,
+          });
+          if (patch) {
+            await enqueueFacilityPatch({
+              accountId,
+              facilityId: fac.id,
+              facilityName: fac.name,
+              patch,
+              label: `LDAR schedule roll-forward · ${fac.name}`,
+            });
+          }
+          queuedSurveys.push(snapshotSurvey);
         }
+        if (onLdarRouteStopCompleted) {
+          for (const surv of queuedSurveys) {
+            await onLdarRouteStopCompleted(surv.facility_id, surv.id);
+          }
+        }
+        onCompleted();
+        onClose();
+      };
+
+      if (isOfflineNow()) {
+        await queueBulkSurveysOffline();
+        return;
       }
 
-      onCompleted();
-      onClose();
+      try {
+        const { data: inserted, error: insErr } = await supabase
+          .from('ldar_surveys')
+          .insert(rows)
+          .select('*');
+        if (insErr) throw insErr;
+
+        const savedSurveys = (inserted || []) as LDARSurvey[];
+
+        // Roll forward each facility's schedule window according to its configured frequency
+        await Promise.all(
+          selectedFacilities.map(async fac => {
+            const patch = buildSchedulePatch(fac);
+            if (!patch) return;
+            await supabase.from('facilities').update(patch).eq('id', fac.id);
+          }),
+        );
+
+        if (onLdarRouteStopCompleted) {
+          for (const surv of savedSurveys) {
+            await onLdarRouteStopCompleted(surv.facility_id, surv.id);
+          }
+        }
+
+        onCompleted();
+        onClose();
+      } catch (bulkErr) {
+        if (isOfflineOrNetworkError(bulkErr)) {
+          await queueBulkSurveysOffline();
+          return;
+        }
+        throw bulkErr;
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to log bulk LDAR surveys.');
     } finally {
@@ -220,37 +295,60 @@ export default function LDARBulkActionsModal({
   const handleBulkScheduleApply = async () => {
     setSaving(true);
     setError(null);
+    const buildPatch = (fac: Facility): Partial<Facility> => {
+      const effectiveLastDate = bulkLastSurveyDate || fac.ldar_last_survey_date || null;
+      let nextDue: string | null = null;
+      let earliestWin: string | null = null;
+      if (frequency !== 'exempt' && effectiveLastDate) {
+        const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
+        nextDue = addDaysToIso(effectiveLastDate, cfg.dueDays);
+        earliestWin = addDaysToIso(effectiveLastDate, cfg.windowOpenDays);
+      }
+
+      const patch: Partial<Facility> = {
+        ldar_survey_frequency: frequency,
+        ldar_primary_method: primaryMethod,
+        ldar_next_survey_due: frequency === 'exempt' ? null : nextDue,
+        ldar_earliest_window_date: frequency === 'exempt' ? null : earliestWin,
+      };
+      if (bulkLastSurveyDate) {
+        patch.ldar_last_survey_date = bulkLastSurveyDate;
+      }
+      if (facilityType !== '__keep__') {
+        patch.ldar_facility_type = facilityType;
+      }
+      if (regionBasin.trim()) {
+        patch.ldar_region_basin = regionBasin.trim();
+      }
+      if (updateRegulations) {
+        patch.ldar_applicable_regulations = regulations;
+      }
+      return patch;
+    };
+
+    const queueScheduleOffline = async () => {
+      for (const fac of selectedFacilities) {
+        const patch = buildPatch(fac);
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: fac.id,
+          facilityName: fac.name,
+          patch,
+          label: `LDAR bulk schedule · ${fac.name}`,
+        });
+      }
+      onCompleted();
+      onClose();
+    };
+
     try {
+      if (isOfflineNow()) {
+        await queueScheduleOffline();
+        return;
+      }
       await Promise.all(
         selectedFacilities.map(async fac => {
-          const effectiveLastDate = bulkLastSurveyDate || fac.ldar_last_survey_date || null;
-          let nextDue: string | null = null;
-          let earliestWin: string | null = null;
-          if (frequency !== 'exempt' && effectiveLastDate) {
-            const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
-            nextDue = addDaysToIso(effectiveLastDate, cfg.dueDays);
-            earliestWin = addDaysToIso(effectiveLastDate, cfg.windowOpenDays);
-          }
-
-          const patch: Record<string, unknown> = {
-            ldar_survey_frequency: frequency,
-            ldar_primary_method: primaryMethod,
-            ldar_next_survey_due: frequency === 'exempt' ? null : nextDue,
-            ldar_earliest_window_date: frequency === 'exempt' ? null : earliestWin,
-          };
-          if (bulkLastSurveyDate) {
-            patch.ldar_last_survey_date = bulkLastSurveyDate;
-          }
-          if (facilityType !== '__keep__') {
-            patch.ldar_facility_type = facilityType;
-          }
-          if (regionBasin.trim()) {
-            patch.ldar_region_basin = regionBasin.trim();
-          }
-          if (updateRegulations) {
-            patch.ldar_applicable_regulations = regulations;
-          }
-
+          const patch = buildPatch(fac);
           const { error: upErr } = await supabase.from('facilities').update(patch).eq('id', fac.id);
           if (upErr) throw upErr;
         }),
@@ -259,6 +357,10 @@ export default function LDARBulkActionsModal({
       onCompleted();
       onClose();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueScheduleOffline();
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to update LDAR schedules.');
     } finally {
       setSaving(false);

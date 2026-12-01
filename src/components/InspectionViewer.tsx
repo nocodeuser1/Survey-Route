@@ -8,20 +8,52 @@ import { getDisplayTimestamp, hasManualTimestamp, validateTimestamp } from '../u
 import { formatInspectionTimestamp } from '../utils/timestampFormatter';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccount } from '../contexts/AccountContext';
+import { readCachedInspectionTemplate } from '../utils/inspectionTemplateCache';
+import {
+  cacheAccountBranding,
+  cacheInspectionPhotosMeta,
+  enqueueInspectionEdit,
+  enqueueInspectionPhoto,
+  enqueueInspectionPhotoDelete,
+  enqueueInspectionTimestamp,
+  getCachedAccountBranding,
+  getCachedInspectionPhotosMeta,
+  getQueuedInspectionPhotosForInspection,
+  getQueuedMediaBlobUrl,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 function PhotoThumbnail({ photo, onClick }: { photo: InspectionPhoto; onClick: (url: string) => void }) {
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [isQueuedLocal, setIsQueuedLocal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const loadPhoto = async () => {
       try {
+        const localUrl = await getQueuedMediaBlobUrl(photo.id);
+        if (!active) return;
+        if (localUrl) {
+          setIsQueuedLocal(true);
+          setPhotoUrl(localUrl);
+          return;
+        }
+        setIsQueuedLocal(false);
+
+        if (isOfflineNow()) {
+          setError(true);
+          return;
+        }
+
         console.log('[PhotoThumbnail] Loading photo:', photo.id, photo.photo_url);
         const { data, error } = await supabase.storage
           .from('inspection-photos')
           .createSignedUrl(photo.photo_url, 3600);
 
+        if (!active) return;
         if (error) {
           console.error('[PhotoThumbnail] Error creating signed URL:', error);
           setError(true);
@@ -34,13 +66,14 @@ function PhotoThumbnail({ photo, onClick }: { photo: InspectionPhoto; onClick: (
         }
       } catch (err) {
         console.error('[PhotoThumbnail] Exception loading photo:', err);
-        setError(true);
+        if (active) setError(true);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
-    loadPhoto();
-  }, [photo.photo_url]);
+    void loadPhoto();
+    return () => { active = false; };
+  }, [photo.id, photo.photo_url]);
 
   if (loading) {
     return (
@@ -52,8 +85,10 @@ function PhotoThumbnail({ photo, onClick }: { photo: InspectionPhoto; onClick: (
 
   if (error || !photoUrl) {
     return (
-      <div className="w-full h-24 bg-gray-100 dark:bg-gray-700 rounded-md border border-gray-300 dark:border-gray-600 flex items-center justify-center">
-        <div className="text-gray-400 text-xs">Failed to load</div>
+      <div className="w-full h-24 bg-gray-100 dark:bg-gray-700 rounded-md border border-gray-300 dark:border-gray-600 flex items-center justify-center px-2 text-center">
+        <div className="text-gray-400 text-xs">
+          {isOfflineNow() ? 'Saved on server (offline)' : 'Failed to load'}
+        </div>
       </div>
     );
   }
@@ -66,6 +101,11 @@ function PhotoThumbnail({ photo, onClick }: { photo: InspectionPhoto; onClick: (
         className="w-full h-24 object-cover rounded-md border border-gray-300 dark:border-gray-600 hover:border-blue-500 transition-colors"
         onClick={() => onClick(photoUrl)}
       />
+      {isQueuedLocal && (
+        <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-amber-500/95 text-white text-[10px] font-semibold shadow">
+          Queued
+        </span>
+      )}
       <div className="absolute bottom-0 left-0 right-0 bg-black/50 text-white text-xs p-1 rounded-b-md truncate">
         {photo.file_name}
       </div>
@@ -179,6 +219,11 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
   };
 
   const loadTemplate = async () => {
+    const templateScope = accountId || inspection.account_id || userId || '';
+    const cachedTemplate = templateScope ? readCachedInspectionTemplate(templateScope) : null;
+    if (cachedTemplate) setTemplate(cachedTemplate);
+    if (isOfflineNow()) return;
+
     try {
       const { data, error } = await supabase
         .from('inspection_templates')
@@ -187,13 +232,20 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
         .maybeSingle();
 
       if (error) throw error;
-      setTemplate(data);
+      if (data) setTemplate(data);
     } catch (err) {
       console.error('Error loading template:', err);
     }
   };
 
   const loadAccountBranding = async () => {
+    const effectiveAccountId = accountId || inspection.account_id;
+    if (effectiveAccountId) {
+      const cached = await getCachedAccountBranding(effectiveAccountId);
+      if (cached) setAccountBranding(cached);
+    }
+    if (isOfflineNow()) return;
+
     try {
       const { data, error } = await supabase
         .from('inspections')
@@ -202,23 +254,55 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
         .maybeSingle();
 
       if (error) throw error;
-      if (!data?.account_id) return;
+      const targetAccountId = data?.account_id || effectiveAccountId;
+      if (!targetAccountId) return;
 
       const { data: branding, error: brandingError } = await supabase
         .from('accounts')
         .select('company_name, logo_url')
-        .eq('id', data.account_id)
+        .eq('id', targetAccountId)
         .maybeSingle();
 
       if (brandingError) throw brandingError;
       setAccountBranding(branding || {});
+      if (branding) void cacheAccountBranding(targetAccountId, branding);
     } catch (err) {
       console.error('Error loading account branding:', err);
     }
   };
 
   const loadPhotos = async () => {
+    const applyPhotos = (list: InspectionPhoto[]) => {
+      const photosByQuestion: Record<string, InspectionPhoto[]> = {};
+      for (const photo of list) {
+        if (!photosByQuestion[photo.question_id]) {
+          photosByQuestion[photo.question_id] = [];
+        }
+        photosByQuestion[photo.question_id].push(photo);
+      }
+      setPhotos(photosByQuestion);
+    };
+
+    const mergePhotoLists = (primary: InspectionPhoto[], extra: InspectionPhoto[]) => {
+      const byId = new Map<string, InspectionPhoto>();
+      for (const p of primary) byId.set(p.id, p);
+      for (const p of extra) byId.set(p.id, p);
+      return Array.from(byId.values()).sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+      );
+    };
+
     try {
+      const [cachedPhotos, queuedPhotos] = await Promise.all([
+        getCachedInspectionPhotosMeta(inspection.id),
+        getQueuedInspectionPhotosForInspection(inspection.id),
+      ]);
+      const embeddedPhotos = (localInspection.responses || []).flatMap(r => r.photos || []);
+      const localMerged = mergePhotoLists(mergePhotoLists(embeddedPhotos, cachedPhotos), queuedPhotos);
+      if (localMerged.length > 0) applyPhotos(localMerged);
+
+      if (isOfflineNow()) return;
+
       console.log('[InspectionViewer] Loading photos for inspection:', inspection.id);
 
       const { data, error } = await supabase
@@ -233,17 +317,10 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
       }
 
       console.log('[InspectionViewer] Found photos:', data?.length || 0);
-
-      const photosByQuestion: Record<string, InspectionPhoto[]> = {};
-
-      for (const photo of data || []) {
-        if (!photosByQuestion[photo.question_id]) {
-          photosByQuestion[photo.question_id] = [];
-        }
-        photosByQuestion[photo.question_id].push(photo);
-      }
-
-      setPhotos(photosByQuestion);
+      const serverPhotos = (data || []) as InspectionPhoto[];
+      void cacheInspectionPhotosMeta(inspection.id, serverPhotos);
+      const latestQueued = await getQueuedInspectionPhotosForInspection(inspection.id);
+      applyPhotos(mergePhotoLists(serverPhotos, latestQueued));
     } catch (err) {
       console.error('[InspectionViewer] Error loading photos:', err);
     }
@@ -274,6 +351,18 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
 
     setSavingTimestamp(true);
     try {
+      if (isOfflineNow()) {
+        await enqueueInspectionTimestamp({
+          accountId: accountId || inspection.account_id,
+          facilityName: facility.name,
+          inspectionId: inspection.id,
+          manualTimestamp: newTimestamp,
+        });
+        setLocalInspection({ ...localInspection, manual_timestamp: newTimestamp });
+        setShowTimestampEditor(false);
+        return;
+      }
+
       const { error } = await supabase
         .from('inspections')
         .update({ manual_timestamp: newTimestamp })
@@ -284,6 +373,17 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
       setLocalInspection({ ...localInspection, manual_timestamp: newTimestamp });
       setShowTimestampEditor(false);
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueInspectionTimestamp({
+          accountId: accountId || inspection.account_id,
+          facilityName: facility.name,
+          inspectionId: inspection.id,
+          manualTimestamp: newTimestamp,
+        });
+        setLocalInspection({ ...localInspection, manual_timestamp: newTimestamp });
+        setShowTimestampEditor(false);
+        return;
+      }
       console.error('Error saving manual timestamp:', err);
       alert('Failed to save timestamp: ' + err.message);
     } finally {
@@ -298,6 +398,18 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
 
     setSavingTimestamp(true);
     try {
+      if (isOfflineNow()) {
+        await enqueueInspectionTimestamp({
+          accountId: accountId || inspection.account_id,
+          facilityName: facility.name,
+          inspectionId: inspection.id,
+          manualTimestamp: null,
+        });
+        setLocalInspection({ ...localInspection, manual_timestamp: null });
+        setShowTimestampEditor(false);
+        return;
+      }
+
       const { error } = await supabase
         .from('inspections')
         .update({ manual_timestamp: null })
@@ -308,6 +420,17 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
       setLocalInspection({ ...localInspection, manual_timestamp: null });
       setShowTimestampEditor(false);
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueInspectionTimestamp({
+          accountId: accountId || inspection.account_id,
+          facilityName: facility.name,
+          inspectionId: inspection.id,
+          manualTimestamp: null,
+        });
+        setLocalInspection({ ...localInspection, manual_timestamp: null });
+        setShowTimestampEditor(false);
+        return;
+      }
       console.error('Error restoring original timestamp:', err);
       alert('Failed to restore timestamp: ' + err.message);
     } finally {
@@ -411,7 +534,89 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
 
     setIsSavingEdit(true);
     setUploadingPhotos(true);
+    const effectiveAccountId = accountId || inspection.account_id;
+    const queueEditOffline = async () => {
+      for (const photoId of photosToDelete) {
+        const allKnown = Object.values(photos).flat();
+        const found = allKnown.find(p => p.id === photoId);
+        await enqueueInspectionPhotoDelete({
+          accountId: effectiveAccountId,
+          facilityId: facility.id,
+          inspectionId: inspection.id,
+          photoId,
+          storagePath: found?.photo_url || '',
+          fileName: found?.file_name,
+        });
+      }
+
+      const addedPhotos: { questionId: string; eventId: string | null; photoId: string }[] = [];
+      for (const [questionId, additions] of Object.entries(newPhotos)) {
+        for (const { file, eventId } of additions) {
+          const { photo } = await enqueueInspectionPhoto({
+            accountId: effectiveAccountId,
+            facilityId: facility.id,
+            facilityName: facility.name,
+            inspectionId: inspection.id,
+            questionId,
+            eventId,
+            fileName: file.name,
+            fileSize: file.size,
+            blob: file,
+            createdAtIso: new Date().toISOString(),
+          });
+          addedPhotos.push({ questionId, eventId, photoId: photo.id });
+        }
+      }
+
+      const savedResponses = assignAddedPhotosToEvents(editedResponses, addedPhotos);
+      const flaggedCount = savedResponses.filter(r => r.answer === 'no').length;
+      const actionsCount = savedResponses.filter(r => r.answer === 'no' && r.action_required).length;
+      const editedAt = new Date().toISOString();
+      const nextEditCount = (localInspection.edit_count || 0) + 1;
+      const changes = {
+        before: localInspection.responses,
+        after: savedResponses,
+        timestamp: editedAt,
+        photosDeleted: photosToDelete.length,
+        photosAdded: Object.values(newPhotos).reduce((sum, additions) => sum + additions.length, 0),
+      };
+
+      await enqueueInspectionEdit({
+        accountId: effectiveAccountId,
+        userId,
+        facilityName: facility.name,
+        inspectionId: inspection.id,
+        responses: savedResponses,
+        flaggedCount,
+        actionsCount,
+        editCount: nextEditCount,
+        changesSummary: changes,
+        editedAt,
+      });
+
+      setEditedResponses(savedResponses);
+      setLocalInspection({
+        ...localInspection,
+        responses: savedResponses,
+        flagged_items_count: flaggedCount,
+        actions_count: actionsCount,
+        last_edited_by: userId,
+        last_edited_at: editedAt,
+        edit_count: nextEditCount,
+      });
+      setPhotosToDelete([]);
+      setNewPhotos({});
+      await loadPhotos();
+      setIsEditMode(false);
+      alert('Inspection edits saved offline and queued for sync!');
+    };
+
     try {
+      if (isOfflineNow()) {
+        await queueEditOffline();
+        return;
+      }
+
       for (const photoId of photosToDelete) {
         const { data: photoData } = await supabase
           .from('inspection_photos')
@@ -518,6 +723,14 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
       setIsEditMode(false);
       alert('Inspection report updated successfully!');
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        try {
+          await queueEditOffline();
+          return;
+        } catch {
+          // fall through to alert
+        }
+      }
       console.error('Error saving inspection edit:', err);
       alert('Failed to save changes: ' + err.message);
     } finally {

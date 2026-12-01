@@ -52,8 +52,16 @@ import {
   enqueueLdarMediaUpload,
   attachRecordIdToQueuedMedia,
   removeQueuedLdarMedia,
+  getLdarMediaForRecord,
   isLikelyOfflineError,
 } from '../lib/ldarOfflineMedia';
+import {
+  enqueueLdarLeakDelete,
+  enqueueLdarLeakSave,
+  generateOfflineUuid,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 interface LDARLeakModalProps {
   isOpen: boolean;
@@ -250,6 +258,26 @@ export default function LDARLeakModal({
   const [dorReviewNotes, setDorReviewNotes] = useState(existingLeak?.dor_review_notes || '');
   const [showAllRegulations, setShowAllRegulations] = useState(false);
   const [openMediaUrlKey, setOpenMediaUrlKey] = useState<'optical' | 'ir_photo' | 'ir_video' | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !existingLeak?.id) return;
+    let active = true;
+    void getLdarMediaForRecord(existingLeak.id).then(items => {
+      if (!active || items.length === 0) return;
+      const restored: Partial<Record<'optical' | 'ir_photo' | 'ir_video', { id: string; previewUrl: string; fileName: string }>> = {};
+      for (const item of items) {
+        if (item.target === 'optical' || item.target === 'ir_photo' || item.target === 'ir_video') {
+          const previewUrl = URL.createObjectURL(item.blob);
+          objectUrlsRef.current.push(previewUrl);
+          restored[item.target] = { id: item.id, previewUrl, fileName: item.fileName };
+        }
+      }
+      if (Object.keys(restored).length > 0) {
+        setQueuedMedia(prev => ({ ...restored, ...prev }));
+      }
+    });
+    return () => { active = false; };
+  }, [isOpen, existingLeak?.id]);
 
   const subtypeOptions = useMemo(() => {
     const found = LDAR_COMPONENT_TYPES.find(c => c.type === componentType);
@@ -615,33 +643,75 @@ export default function LDARLeakModal({
         .filter((item): item is { id: string; previewUrl: string; fileName: string } => Boolean(item))
         .map(item => item.id);
 
-      if (existingLeak) {
-        const { data, error: updateErr } = await supabase
-          .from('ldar_leaks')
-          .update(payload)
-          .eq('id', existingLeak.id)
-          .select('*')
-          .single();
-        if (updateErr) throw updateErr;
+      const queueLeakOffline = async () => {
+        const localLeakId = existingLeak?.id ?? generateOfflineUuid();
+        const nowIso = payload.updated_at;
+        const offlineRowPayload = existingLeak
+          ? payload
+          : { ...payload, ...(_userId ? { created_by: _userId } : {}) };
+        const snapshotLeak: LDARLeak = {
+          ...(offlineRowPayload as unknown as LDARLeak),
+          id: localLeakId,
+          created_at: existingLeak?.created_at || nowIso,
+          updated_at: nowIso,
+        };
+        await enqueueLdarLeakSave({
+          accountId,
+          userId: _userId,
+          facilityId: selectedFacilityId,
+          facilityName: activeFacility?.name,
+          leakId: localLeakId,
+          surveyId: payload.survey_id,
+          payload: offlineRowPayload,
+          snapshotLeak,
+        });
         if (pendingMediaIds.length > 0) {
-          await attachRecordIdToQueuedMedia(pendingMediaIds, (data as LDARLeak).id);
+          await attachRecordIdToQueuedMedia(pendingMediaIds, localLeakId);
         }
-        onSaved(data as LDARLeak);
-      } else {
-        const { data: authRes } = await supabase.auth.getUser();
-        const authUid = authRes?.user?.id ?? null;
-        const { data, error: insertErr } = await supabase
-          .from('ldar_leaks')
-          .insert({ ...payload, ...(authUid ? { created_by: authUid } : {}) })
-          .select('*')
-          .single();
-        if (insertErr) throw insertErr;
-        if (pendingMediaIds.length > 0) {
-          await attachRecordIdToQueuedMedia(pendingMediaIds, (data as LDARLeak).id);
-        }
-        onSaved(data as LDARLeak);
+        onSaved(snapshotLeak);
+        onClose();
+      };
+
+      if (isOfflineNow()) {
+        await queueLeakOffline();
+        return;
       }
-      onClose();
+
+      try {
+        if (existingLeak) {
+          const { data, error: updateErr } = await supabase
+            .from('ldar_leaks')
+            .update(payload)
+            .eq('id', existingLeak.id)
+            .select('*')
+            .single();
+          if (updateErr) throw updateErr;
+          if (pendingMediaIds.length > 0) {
+            await attachRecordIdToQueuedMedia(pendingMediaIds, (data as LDARLeak).id);
+          }
+          onSaved(data as LDARLeak);
+        } else {
+          const { data: authRes } = await supabase.auth.getUser();
+          const authUid = authRes?.user?.id ?? null;
+          const { data, error: insertErr } = await supabase
+            .from('ldar_leaks')
+            .insert({ ...payload, ...(authUid ? { created_by: authUid } : {}) })
+            .select('*')
+            .single();
+          if (insertErr) throw insertErr;
+          if (pendingMediaIds.length > 0) {
+            await attachRecordIdToQueuedMedia(pendingMediaIds, (data as LDARLeak).id);
+          }
+          onSaved(data as LDARLeak);
+        }
+        onClose();
+      } catch (saveErr) {
+        if (isOfflineOrNetworkError(saveErr)) {
+          await queueLeakOffline();
+          return;
+        }
+        throw saveErr;
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save leak record.';
       setError(
@@ -659,7 +729,20 @@ export default function LDARLeakModal({
     if (!window.confirm(`Delete Leak Tag ${existingLeak.leak_tag_id}? This cannot be undone.`)) return;
     setDeleting(true);
     setError(null);
+    const deleteOffline = async () => {
+      await enqueueLdarLeakDelete({
+        accountId,
+        leakId: existingLeak.id,
+        leakTagId: existingLeak.leak_tag_id,
+      });
+      onDeleted(existingLeak.id);
+      onClose();
+    };
     try {
+      if (isOfflineNow()) {
+        await deleteOffline();
+        return;
+      }
       const { error: delErr } = await supabase
         .from('ldar_leaks')
         .delete()
@@ -668,6 +751,10 @@ export default function LDARLeakModal({
       onDeleted(existingLeak.id);
       onClose();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await deleteOffline();
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to delete leak.');
     } finally {
       setDeleting(false);

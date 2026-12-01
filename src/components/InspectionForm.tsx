@@ -16,21 +16,66 @@ import {
   parseInspectionDescriptionHistory,
   rememberInspectionDescription,
 } from '../utils/inspectionDescriptionHistory';
+import {
+  cacheAccountBranding,
+  cacheInspectionIdentity,
+  cacheInspectionPhotosMeta,
+  cacheUserSignatures,
+  enqueueInspectionPhoto,
+  enqueueInspectionPhotoDelete,
+  enqueueInspectionSave,
+  generateOfflineUuid,
+  getCachedAccountBranding,
+  getCachedInspectionIdentity,
+  getCachedInspectionPhotosMeta,
+  getCachedUserSignatures,
+  getQueuedInspectionPhotosForInspection,
+  getQueuedMediaBlobUrl,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 function PhotoPreview({ photo, onDelete }: { photo: InspectionPhoto; onDelete: () => void }) {
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  const [isQueuedLocal, setIsQueuedLocal] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
+    let active = true;
     const loadPhoto = async () => {
-      const { data } = await supabase.storage
-        .from('inspection-photos')
-        .createSignedUrl(photo.photo_url, 3600);
-      if (data?.signedUrl) {
-        setPhotoUrl(data.signedUrl);
+      setLoadFailed(false);
+      // Prefer local IndexedDB blob when this photo is waiting in the offline upload queue.
+      const localUrl = await getQueuedMediaBlobUrl(photo.id);
+      if (!active) return;
+      if (localUrl) {
+        setIsQueuedLocal(true);
+        setPhotoUrl(localUrl);
+        return;
+      }
+      setIsQueuedLocal(false);
+
+      if (isOfflineNow()) {
+        setLoadFailed(true);
+        return;
+      }
+
+      try {
+        const { data, error } = await supabase.storage
+          .from('inspection-photos')
+          .createSignedUrl(photo.photo_url, 3600);
+        if (!active) return;
+        if (error || !data?.signedUrl) {
+          setLoadFailed(true);
+        } else {
+          setPhotoUrl(data.signedUrl);
+        }
+      } catch {
+        if (active) setLoadFailed(true);
       }
     };
-    loadPhoto();
-  }, [photo.photo_url]);
+    void loadPhoto();
+    return () => { active = false; };
+  }, [photo.id, photo.photo_url]);
 
   return (
     <div className="relative group">
@@ -40,10 +85,21 @@ function PhotoPreview({ photo, onDelete }: { photo: InspectionPhoto; onDelete: (
           alt={photo.file_name}
           className="w-full h-24 object-cover rounded-md border border-gray-300 dark:border-gray-600"
         />
+      ) : loadFailed ? (
+        <div className="w-full h-24 bg-gray-100 dark:bg-gray-700 rounded-md border border-gray-300 dark:border-gray-600 flex items-center justify-center px-2 text-center">
+          <span className="text-[11px] text-gray-500 dark:text-gray-300">
+            {isOfflineNow() ? 'Saved on server (offline)' : 'Photo unavailable'}
+          </span>
+        </div>
       ) : (
         <div className="w-full h-24 bg-gray-100 dark:bg-gray-700 rounded-md border border-gray-300 dark:border-gray-600 flex items-center justify-center">
           <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-blue-600"></div>
         </div>
+      )}
+      {isQueuedLocal && (
+        <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-amber-500/95 text-white text-[10px] font-semibold shadow">
+          Queued
+        </span>
       )}
       <button
         type="button"
@@ -92,11 +148,8 @@ function readDeviceBackup(key: string): DeviceBackup | null {
     if (!stored) return null;
     const backup = JSON.parse(stored) as Partial<DeviceBackup>;
     if (!Array.isArray(backup.responses) || typeof backup.timestamp !== 'string') return null;
-    // Only restore if the backup is less than 24 hours old.
-    if (Date.now() - new Date(backup.timestamp).getTime() >= 86400000) {
-      localStorage.removeItem(key);
-      return null;
-    }
+    // Never silently delete unsaved field backups after 24 hours: crews working
+    // multi-day remote trips may stay offline longer before submitting.
     return backup as DeviceBackup;
   } catch (error) {
     console.error('[InspectionForm] Failed to check localStorage:', error);
@@ -337,9 +390,32 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
   // A signature is personal: use the one saved for this workspace, or else the
   // newest one saved in any other workspace (copied here so Settings in this
   // workspace shows it too). Reads a list so duplicate rows can't break it.
+  // Hydrates from IndexedDB cache first so offline completions always have the
+  // user's signature available without waiting for the network.
   const loadSignature = async (profileId: string) => {
+    const effectiveAccountId = accountId || userId;
+    let foundCached = false;
     try {
-      const effectiveAccountId = accountId || userId;
+      const cachedRows = await getCachedUserSignatures(profileId);
+      if (cachedRows && cachedRows.length > 0) {
+        const here = cachedRows.find(row => row.account_id === effectiveAccountId);
+        const chosen = here ?? cachedRows[0] ?? null;
+        if (chosen) {
+          setSignature(chosen);
+          setSignatureChecked(true);
+          foundCached = true;
+        }
+      }
+    } catch {
+      // Cache read is best-effort.
+    }
+
+    if (isOfflineNow()) {
+      setSignatureChecked(true);
+      return;
+    }
+
+    try {
       const { data, error } = await supabase
         .from('user_signatures')
         .select('*')
@@ -348,6 +424,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
 
       if (error) throw error;
       const rows = (data || []) as UserSignature[];
+      void cacheUserSignatures(profileId, rows);
       const here = rows.find(row => row.account_id === effectiveAccountId);
       const chosen = here ?? rows[0] ?? null;
       setSignature(chosen);
@@ -362,7 +439,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         if (copyError) console.warn('[InspectionForm] Could not copy signature into this workspace:', copyError);
       }
     } catch (err) {
-      console.error('Error loading signature:', err);
+      if (!foundCached) console.error('Error loading signature:', err);
     } finally {
       setSignatureChecked(true);
     }
@@ -370,23 +447,67 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
 
   const loadInspectionIdentity = async (profileId: string) => {
     try {
+      const cached = await getCachedInspectionIdentity(profileId);
+      if (cached) setInspectionIdentity(cached);
+    } catch {
+      // ignore cache errors
+    }
+
+    if (isOfflineNow()) return;
+
+    try {
       const { data, error } = await supabase
         .from('users')
         .select('full_name, inspection_email')
         .eq('id', profileId)
         .maybeSingle();
       if (error) throw error;
-      setInspectionIdentity(data ? {
+      const identity = data ? {
         fullName: data.full_name,
         inspectionEmail: data.inspection_email,
-      } : null);
+      } : null;
+      setInspectionIdentity(identity);
+      if (identity) void cacheInspectionIdentity(profileId, identity);
     } catch (error) {
       console.error('Error loading inspection profile:', error);
     }
   };
 
   const loadPhotosForInspection = async (inspectionId: string) => {
+    const mergeAndApply = (serverOrCached: InspectionPhoto[], queuedLocal: InspectionPhoto[]) => {
+      const byId = new Map<string, InspectionPhoto>();
+      for (const p of serverOrCached) byId.set(p.id, p);
+      for (const p of queuedLocal) byId.set(p.id, p);
+
+      const photosByQuestion: Record<string, InspectionPhoto[]> = {};
+      Array.from(byId.values())
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .forEach(photo => {
+          if (!photosByQuestion[photo.question_id]) {
+            photosByQuestion[photo.question_id] = [];
+          }
+          photosByQuestion[photo.question_id].push(photo);
+        });
+
+      setResponses(prev =>
+        prev.map(r => ({
+          ...r,
+          photos: photosByQuestion[r.question_id] || r.photos || [],
+        }))
+      );
+    };
+
     try {
+      const [cachedPhotos, queuedPhotos] = await Promise.all([
+        getCachedInspectionPhotosMeta(inspectionId),
+        getQueuedInspectionPhotosForInspection(inspectionId),
+      ]);
+      if (cachedPhotos.length > 0 || queuedPhotos.length > 0) {
+        mergeAndApply(cachedPhotos, queuedPhotos);
+      }
+
+      if (isOfflineNow()) return;
+
       const { data, error } = await supabase
         .from('inspection_photos')
         .select('*')
@@ -395,20 +516,10 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
 
       if (error) throw error;
 
-      const photosByQuestion: Record<string, InspectionPhoto[]> = {};
-      (data || []).forEach(photo => {
-        if (!photosByQuestion[photo.question_id]) {
-          photosByQuestion[photo.question_id] = [];
-        }
-        photosByQuestion[photo.question_id].push(photo);
-      });
-
-      setResponses(prev =>
-        prev.map(r => ({
-          ...r,
-          photos: photosByQuestion[r.question_id] || [],
-        }))
-      );
+      const freshServer = (data || []) as InspectionPhoto[];
+      void cacheInspectionPhotosMeta(inspectionId, freshServer);
+      const latestQueued = await getQueuedInspectionPhotosForInspection(inspectionId);
+      mergeAndApply(freshServer, latestQueued);
     } catch (err) {
       console.error('Error loading photos:', err);
     }
@@ -418,6 +529,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
   // newer than what the form is showing and the user hasn't started typing;
   // otherwise just links to it so saves update that draft, not a duplicate.
   const loadExistingInspection = async () => {
+    if (isOfflineNow()) return;
     try {
       const { data, error } = await supabase
         .from('inspections')
@@ -456,8 +568,17 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
   }, [existingInspection?.id, template?.id]);
 
   const loadAccountBranding = async () => {
+    const effectiveAccountId = accountId || userId;
     try {
-      const effectiveAccountId = accountId || userId;
+      const cached = await getCachedAccountBranding(effectiveAccountId);
+      if (cached) setAccountBranding(cached);
+    } catch {
+      // ignore cache errors
+    }
+
+    if (isOfflineNow()) return;
+
+    try {
       const { data, error } = await supabase
         .from('accounts')
         .select('company_name, logo_url')
@@ -465,10 +586,38 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         .maybeSingle();
 
       if (error) throw error;
-      setAccountBranding(data || {});
+      const branding = data || {};
+      setAccountBranding(branding);
+      void cacheAccountBranding(effectiveAccountId, branding);
     } catch (err) {
       console.error('Error loading account branding:', err);
     }
+  };
+
+  const buildLocalInspectionSnapshot = (
+    inspectionId: string,
+    status: 'draft' | 'completed',
+    inspectionData: Record<string, unknown>,
+  ): Inspection => {
+    const nowIso = (inspectionData.updated_at as string) || new Date().toISOString();
+    return {
+      id: inspectionId,
+      facility_id: facility.id,
+      user_id: existingInspection?.user_id || userId,
+      account_id: (inspectionData.account_id as string) || accountId || userId,
+      team_number: teamNumber,
+      template_id: (inspectionData.template_id as string) || template?.id || '',
+      inspector_name: (inspectionData.inspector_name as string) || 'Draft',
+      inspector_email: (inspectionData.inspector_email as string | null) ?? null,
+      conducted_at: existingInspection?.conducted_at || (inspectionData.conducted_at as string) || nowIso,
+      responses: (inspectionData.responses as InspectionResponse[]) || [],
+      signature_data: (inspectionData.signature_data as string | null) ?? null,
+      status,
+      flagged_items_count: Number(inspectionData.flagged_items_count ?? 0),
+      actions_count: Number(inspectionData.actions_count ?? 0),
+      created_at: existingInspection?.created_at || nowIso,
+      updated_at: nowIso,
+    };
   };
 
   const autoSaveDraft = useCallback(async () => {
@@ -484,6 +633,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         resolveInspectionIdentity(inspectionIdentity, signature?.signature_name),
         existingInspection,
       );
+      const nowIso = new Date().toISOString();
       const inspectionData = {
         facility_id: facility.id,
         account_id: effectiveAccountId,
@@ -491,30 +641,63 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         template_id: template.id,
         inspector_name: resolvedIdentity.inspectorName,
         inspector_email: resolvedIdentity.inspectorEmail,
-        conducted_at: new Date().toISOString(),
+        conducted_at: existingInspection?.conducted_at || nowIso,
         responses,
         signature_data: null,
         status: 'draft' as const,
         flagged_items_count: flaggedCount,
         actions_count: actionsCount,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       };
 
-      if (existingInspection) {
-        await supabase
-          .from('inspections')
-          .update(inspectionData)
-          .eq('id', existingInspection.id);
-      } else {
-        const { data } = await supabase
-          .from('inspections')
-          .insert(inspectionData)
-          .select()
-          .single();
+      const queueDraftOffline = async () => {
+        const localId = existingInspection?.id ?? generateOfflineUuid();
+        const snapshot = buildLocalInspectionSnapshot(localId, 'draft', inspectionData);
+        await enqueueInspectionSave({
+          accountId: effectiveAccountId,
+          userId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          inspectionId: localId,
+          inspectionData,
+          snapshotInspection: snapshot,
+          status: 'draft',
+        });
+        setExistingInspection(snapshot);
+        saveToLocalStorage();
+        setLastAutoSave(new Date());
+      };
 
-        if (data) {
-          setExistingInspection(data);
+      if (isOfflineNow()) {
+        await queueDraftOffline();
+        return;
+      }
+
+      try {
+        if (existingInspection) {
+          const { error } = await supabase
+            .from('inspections')
+            .update(inspectionData)
+            .eq('id', existingInspection.id);
+          if (error) throw error;
+        } else {
+          const { data, error } = await supabase
+            .from('inspections')
+            .insert(inspectionData)
+            .select()
+            .single();
+          if (error) throw error;
+
+          if (data) {
+            setExistingInspection(data);
+          }
         }
+      } catch (networkErr) {
+        if (isOfflineOrNetworkError(networkErr)) {
+          await queueDraftOffline();
+          return;
+        }
+        throw networkErr;
       }
 
       // Also save to localStorage as backup
@@ -533,7 +716,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
     } finally {
       setIsAutoSaving(false);
     }
-  }, [template, responses, isSaving, facility.id, accountId, userId, teamNumber, signature, inspectionIdentity, existingInspection, saveToLocalStorage]);
+  }, [template, responses, isSaving, facility.id, facility.name, accountId, userId, teamNumber, signature, inspectionIdentity, existingInspection, saveToLocalStorage]);
 
   // Auto-save effect - triggers 30 seconds after changes
   useEffect(() => {
@@ -741,42 +924,70 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
           continue;
         }
 
+        const createdAtIso = photoCreatedAtForBatch(batchStartedAt, i);
+        const effectiveAccountId = accountId || userId;
+
+        const queuePhotoOffline = async () => {
+          const { photo } = await enqueueInspectionPhoto({
+            accountId: effectiveAccountId,
+            facilityId: facility.id,
+            facilityName: facility.name,
+            inspectionId: existingInspection.id,
+            questionId,
+            eventId,
+            fileName: file.name,
+            fileSize: processedFile.size || file.size,
+            blob: processedFile,
+            createdAtIso,
+          });
+          uploadedPhotos.push(photo);
+        };
+
+        if (isOfflineNow()) {
+          await queuePhotoOffline();
+          continue;
+        }
+
         const fileName = `${existingInspection.id}/${questionId}/${Date.now()}_${i}.jpg`;
         console.log('[Photo Upload] Uploading to:', fileName);
 
-        const { error: uploadError } = await supabase.storage
-          .from('inspection-photos')
-          .upload(fileName, processedFile, {
-            contentType: 'image/jpeg',
-          });
+        try {
+          const { error: uploadError } = await supabase.storage
+            .from('inspection-photos')
+            .upload(fileName, processedFile, {
+              contentType: 'image/jpeg',
+            });
 
-        if (uploadError) {
-          console.error('[Photo Upload] Upload error:', uploadError);
+          if (uploadError) throw uploadError;
+
+          console.log('[Photo Upload] Upload successful');
+
+          const { data: photoData, error: insertError } = await supabase
+            .from('inspection_photos')
+            .insert({
+              inspection_id: existingInspection.id,
+              question_id: questionId,
+              photo_url: fileName,
+              file_name: file.name,
+              file_size: file.size,
+              created_at: photoCreatedAtForBatch(batchStartedAt, i),
+            })
+            .select()
+            .single();
+
+          if (insertError) throw insertError;
+
+          console.log('[Photo Upload] Database insert successful');
+          uploadedPhotos.push(photoData);
+        } catch (photoErr) {
+          if (isOfflineOrNetworkError(photoErr)) {
+            console.warn('[Photo Upload] Network error; queueing photo offline:', photoErr);
+            await queuePhotoOffline();
+            continue;
+          }
+          console.error('[Photo Upload] Upload/insert error:', photoErr);
           continue;
         }
-
-        console.log('[Photo Upload] Upload successful');
-
-        const { data: photoData, error: insertError } = await supabase
-          .from('inspection_photos')
-          .insert({
-            inspection_id: existingInspection.id,
-            question_id: questionId,
-            photo_url: fileName,
-            file_name: file.name,
-            file_size: file.size,
-            created_at: photoCreatedAtForBatch(batchStartedAt, i),
-          })
-          .select()
-          .single();
-
-        if (insertError) {
-          console.error('[Photo Upload] Insert error:', insertError);
-          continue;
-        }
-
-        console.log('[Photo Upload] Database insert successful');
-        uploadedPhotos.push(photoData);
       }
 
       if (uploadedPhotos.length > 0) {
@@ -795,11 +1006,49 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         // Which event a photo belongs to lives in the responses JSON; save it
         // now rather than at the next autosave so a closed form can't drop it.
         if (eventId) {
-          const { error: linkError } = await supabase
-            .from('inspections')
-            .update({ responses: next, updated_at: new Date().toISOString() })
-            .eq('id', existingInspection.id);
-          if (linkError) console.error('[Photo Upload] Could not save event photos:', linkError);
+          const updatedAt = new Date().toISOString();
+          if (isOfflineNow()) {
+            const effectiveAccountId = accountId || userId;
+            const author = inspectionAuthorship(
+              existingInspection.status,
+              resolveInspectionIdentity(inspectionIdentity, signature?.signature_name),
+              existingInspection,
+            );
+            const flaggedCount = next.filter(r => r.answer === 'no').length;
+            const actionsCount = next.filter(r => r.answer === 'no' && r.action_required).length;
+            const inspectionData = {
+              facility_id: facility.id,
+              account_id: effectiveAccountId,
+              team_number: teamNumber,
+              template_id: template?.id,
+              inspector_name: author.inspectorName,
+              inspector_email: author.inspectorEmail,
+              conducted_at: existingInspection.conducted_at || updatedAt,
+              responses: next,
+              signature_data: existingInspection.signature_data ?? null,
+              status: existingInspection.status,
+              flagged_items_count: flaggedCount,
+              actions_count: actionsCount,
+              updated_at: updatedAt,
+            };
+            const snapshot = buildLocalInspectionSnapshot(existingInspection.id, existingInspection.status, inspectionData);
+            await enqueueInspectionSave({
+              accountId: effectiveAccountId,
+              userId,
+              facilityId: facility.id,
+              facilityName: facility.name,
+              inspectionId: existingInspection.id,
+              inspectionData,
+              snapshotInspection: snapshot,
+              status: existingInspection.status,
+            });
+          } else {
+            const { error: linkError } = await supabase
+              .from('inspections')
+              .update({ responses: next, updated_at: updatedAt })
+              .eq('id', existingInspection.id);
+            if (linkError) console.error('[Photo Upload] Could not save event photos:', linkError);
+          }
         }
       } else {
         console.error('No photos were uploaded successfully');
@@ -818,11 +1067,36 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
       return false;
     }
 
+    const applyLocalPhotoRemoval = () => {
+      setResponses(prev =>
+        prev.map(r =>
+          r.question_id === questionId
+            ? { ...r, photos: (r.photos || []).filter(p => p.id !== photo.id), events: releasePhoto(r.events, photo.id) }
+            : r
+        )
+      );
+      userEditedRef.current = true;
+      setHasUnsavedChanges(true);
+    };
+
     try {
       // photo_url is the storage path; older rows may hold a full public URL.
       const fileName = photo.photo_url.includes('/inspection-photos/')
         ? photo.photo_url.split('/inspection-photos/')[1]
         : photo.photo_url;
+
+      if (isOfflineNow()) {
+        await enqueueInspectionPhotoDelete({
+          accountId: accountId || userId,
+          facilityId: facility.id,
+          inspectionId: photo.inspection_id || existingInspection?.id || '',
+          photoId: photo.id,
+          storagePath: fileName,
+          fileName: photo.file_name,
+        });
+        applyLocalPhotoRemoval();
+        return true;
+      }
 
       const { error: deleteError } = await supabase
         .from('inspection_photos')
@@ -835,17 +1109,24 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         .from('inspection-photos')
         .remove([fileName]);
 
-      setResponses(prev =>
-        prev.map(r =>
-          r.question_id === questionId
-            ? { ...r, photos: (r.photos || []).filter(p => p.id !== photo.id), events: releasePhoto(r.events, photo.id) }
-            : r
-        )
-      );
-      userEditedRef.current = true;
-      setHasUnsavedChanges(true);
+      applyLocalPhotoRemoval();
       return true;
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        const fileName = photo.photo_url.includes('/inspection-photos/')
+          ? photo.photo_url.split('/inspection-photos/')[1]
+          : photo.photo_url;
+        await enqueueInspectionPhotoDelete({
+          accountId: accountId || userId,
+          facilityId: facility.id,
+          inspectionId: photo.inspection_id || existingInspection?.id || '',
+          photoId: photo.id,
+          storagePath: fileName,
+          fileName: photo.file_name,
+        });
+        applyLocalPhotoRemoval();
+        return true;
+      }
       console.error('Error deleting photo:', err);
       alert('Failed to delete photo: ' + (err.message || 'Unknown error'));
       return false;
@@ -889,6 +1170,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         resolveInspectionIdentity(inspectionIdentity, signature?.signature_name),
         existingInspection,
       );
+      const nowIso = new Date().toISOString();
       const inspectionData = {
         facility_id: facility.id,
         account_id: effectiveAccountId,
@@ -896,66 +1178,99 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         template_id: template?.id,
         inspector_name: resolvedIdentity.inspectorName,
         inspector_email: resolvedIdentity.inspectorEmail,
-        conducted_at: new Date().toISOString(),
+        conducted_at: existingInspection?.conducted_at || nowIso,
         responses: responsesToSave,
         signature_data: status === 'completed' ? signature?.signature_data ?? null : null,
         status,
         flagged_items_count: flaggedCount,
         actions_count: actionsCount,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
       };
 
-      let savedInspection: Inspection;
-      if (existingInspection) {
-        const { data, error } = await supabase
-          .from('inspections')
-          .update(inspectionData)
-          .eq('id', existingInspection.id)
-          .select('*')
-          .single();
+      const finishSave = async (savedInspection: Inspection, savedOffline: boolean) => {
+        setExistingInspection(savedInspection);
 
-        if (error) throw error;
-        savedInspection = data as Inspection;
-      } else {
-        const { data, error } = await supabase
-          .from('inspections')
-          .insert(inspectionData)
-          .select('*')
-          .single();
-
-        if (error) throw error;
-        savedInspection = data as Inspection;
-      }
-
-      // Link the exact row returned by the write immediately. The old flow
-      // performed a second "find latest draft" request here, leaving the form
-      // stuck with photos and footer actions disabled whenever that lookup
-      // stalled on mobile even though the draft had already been created.
-      setExistingInspection(savedInspection);
-
-      // Clear localStorage backup on successful save
-      try {
-        localStorage.removeItem(localStorageKey);
-        console.log('[InspectionForm] Cleared localStorage backup after save');
-      } catch (error) {
-        console.error('[InspectionForm] Failed to clear localStorage:', error);
-      }
-
-      setHasUnsavedChanges(false);
-
-      // Only close the form if status is 'completed'
-      // Keep the form open for drafts so users can continue uploading photos
-      if (status === 'completed') {
-        if (onInspectionCompletedWithFacility) {
-          await onInspectionCompletedWithFacility(facility, savedInspection.id);
+        try {
+          localStorage.removeItem(localStorageKey);
+          console.log('[InspectionForm] Cleared localStorage backup after save');
+        } catch (error) {
+          console.error('[InspectionForm] Failed to clear localStorage:', error);
         }
-        if (onSaved) onSaved();
-        if (onClose) onClose();
-      } else {
-        setLastAutoSave(new Date());
-        // For drafts, just show a success message and keep form open
-        alert('Draft saved successfully! You can continue uploading photos.');
+
+        setHasUnsavedChanges(false);
+
+        if (status === 'completed') {
+          if (onInspectionCompletedWithFacility) {
+            await onInspectionCompletedWithFacility(facility, savedInspection.id);
+          }
+          if (onSaved) onSaved();
+          if (savedOffline) {
+            alert('Inspection completed offline and queued for sync! It will upload automatically when you reconnect.');
+          }
+          if (onClose) onClose();
+        } else {
+          setLastAutoSave(new Date());
+          alert(
+            savedOffline
+              ? 'Draft saved offline! You can continue adding photos — everything will sync automatically when you reconnect.'
+              : 'Draft saved successfully! You can continue uploading photos.'
+          );
+        }
+      };
+
+      const queueOfflineAndFinish = async () => {
+        const localId = existingInspection?.id ?? generateOfflineUuid();
+        const snapshot = buildLocalInspectionSnapshot(localId, status, inspectionData);
+        await enqueueInspectionSave({
+          accountId: effectiveAccountId,
+          userId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          inspectionId: localId,
+          inspectionData,
+          snapshotInspection: snapshot,
+          status,
+        });
+        await finishSave(snapshot, true);
+      };
+
+      if (isOfflineNow()) {
+        await queueOfflineAndFinish();
+        return;
       }
+
+      let savedInspection: Inspection;
+      try {
+        if (existingInspection) {
+          const { data, error } = await supabase
+            .from('inspections')
+            .update(inspectionData)
+            .eq('id', existingInspection.id)
+            .select('*')
+            .single();
+
+          if (error) throw error;
+          savedInspection = data as Inspection;
+        } else {
+          const { data, error } = await supabase
+            .from('inspections')
+            .insert(inspectionData)
+            .select('*')
+            .single();
+
+          if (error) throw error;
+          savedInspection = data as Inspection;
+        }
+      } catch (writeErr) {
+        if (isOfflineOrNetworkError(writeErr)) {
+          console.warn('[InspectionForm] Network error on save; queueing offline:', writeErr);
+          await queueOfflineAndFinish();
+          return;
+        }
+        throw writeErr;
+      }
+
+      await finishSave(savedInspection, false);
     } catch (err) {
       console.error('[InspectionForm] Error saving inspection:', err);
       alert('Failed to save inspection. Your progress has been saved locally.');
@@ -1186,7 +1501,12 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
       )}
 
       <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 sm:space-y-4 max-w-full">
-        <InspectionSignage inspectionId={existingInspection?.id} canEdit />
+        <InspectionSignage
+          inspectionId={existingInspection?.id}
+          accountId={accountId || userId}
+          facilityId={facility.id}
+          canEdit
+        />
         {template.questions.map((question: any, index: number) => {
           const response = responses.find(r => r.question_id === question.id);
           if (!response) return null;

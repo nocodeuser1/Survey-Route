@@ -5,6 +5,15 @@ import { supabase, type Inspection, type InspectionPhoto, type InspectionQuestio
 import { groupResponseEvents, reportableEvents } from '../utils/inspectionEvents';
 import { getInspectionFindings } from '../utils/inspectionFindings';
 import { getDisplayTimestamp } from '../utils/inspectionTimestamp';
+import { readCachedInspectionTemplate } from '../utils/inspectionTemplateCache';
+import {
+  enqueueInspectionFollowup,
+  getCachedInspectionPhotosMeta,
+  getQueuedInspectionPhotosForInspection,
+  getQueuedMediaBlobUrl,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 interface InspectionFindingsModalProps {
   inspection: Inspection;
@@ -22,18 +31,28 @@ function FindingPhoto({ photo, onOpen }: { photo: InspectionPhoto; onOpen: (url:
 
   useEffect(() => {
     let cancelled = false;
-    supabase.storage
-      .from('inspection-photos')
-      .createSignedUrl(photo.photo_url, 3600)
-      .then(({ data, error }) => {
-        if (cancelled) return;
-        if (error || !data?.signedUrl) setFailed(true);
-        else setUrl(data.signedUrl);
-      });
+    (async () => {
+      const localUrl = await getQueuedMediaBlobUrl(photo.id);
+      if (cancelled) return;
+      if (localUrl) {
+        setUrl(localUrl);
+        return;
+      }
+      if (isOfflineNow()) {
+        setFailed(true);
+        return;
+      }
+      const { data, error } = await supabase.storage
+        .from('inspection-photos')
+        .createSignedUrl(photo.photo_url, 3600);
+      if (cancelled) return;
+      if (error || !data?.signedUrl) setFailed(true);
+      else setUrl(data.signedUrl);
+    })();
     return () => {
       cancelled = true;
     };
-  }, [photo.photo_url]);
+  }, [photo.id, photo.photo_url]);
 
   if (failed) {
     return (
@@ -80,29 +99,69 @@ export default function InspectionFindingsModal({
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [templateRes, photosRes] = await Promise.all([
-        supabase.from('inspection_templates').select('questions').eq('id', inspection.template_id).maybeSingle(),
-        supabase
-          .from('inspection_photos')
-          .select('*')
-          .eq('inspection_id', inspection.id)
-          .order('created_at', { ascending: false }),
+      const cachedTemplate = readCachedInspectionTemplate(inspection.account_id);
+      const [cachedPhotos, queuedPhotos] = await Promise.all([
+        getCachedInspectionPhotosMeta(inspection.id),
+        getQueuedInspectionPhotosForInspection(inspection.id),
       ]);
       if (cancelled) return;
-      const qMap = new Map<string, InspectionQuestion>();
-      for (const q of (templateRes.data?.questions as InspectionQuestion[] | undefined) ?? []) qMap.set(q.id, q);
-      setQuestions(qMap);
-      const grouped: Record<string, InspectionPhoto[]> = {};
-      for (const photo of (photosRes.data as InspectionPhoto[] | null) ?? []) {
-        (grouped[photo.question_id] ||= []).push(photo);
+
+      const applyState = (
+        qs: InspectionQuestion[],
+        photoList: InspectionPhoto[],
+      ) => {
+        const qMap = new Map<string, InspectionQuestion>();
+        for (const q of qs) qMap.set(q.id, q);
+        if (qMap.size > 0) setQuestions(qMap);
+        const grouped: Record<string, InspectionPhoto[]> = {};
+        for (const photo of photoList) {
+          (grouped[photo.question_id] ||= []).push(photo);
+        }
+        setPhotosByQuestion(grouped);
+      };
+
+      const mergeList = (a: InspectionPhoto[], b: InspectionPhoto[]) => {
+        const byId = new Map<string, InspectionPhoto>();
+        for (const p of a) byId.set(p.id, p);
+        for (const p of b) byId.set(p.id, p);
+        return Array.from(byId.values());
+      };
+
+      const embedded = (inspection.responses || []).flatMap(r => r.photos || []);
+      applyState(
+        cachedTemplate?.questions ?? [],
+        mergeList(mergeList(embedded, cachedPhotos), queuedPhotos),
+      );
+
+      if (isOfflineNow()) {
+        setLoading(false);
+        return;
       }
-      setPhotosByQuestion(grouped);
-      setLoading(false);
+
+      try {
+        const [templateRes, photosRes] = await Promise.all([
+          supabase.from('inspection_templates').select('questions').eq('id', inspection.template_id).maybeSingle(),
+          supabase
+            .from('inspection_photos')
+            .select('*')
+            .eq('inspection_id', inspection.id)
+            .order('created_at', { ascending: false }),
+        ]);
+        if (cancelled) return;
+        applyState(
+          ((templateRes.data?.questions as InspectionQuestion[] | undefined) ?? cachedTemplate?.questions) ?? [],
+          mergeList((photosRes.data as InspectionPhoto[] | null) ?? [], queuedPhotos),
+        );
+      } catch {
+        // Keep cached findings/photos already displayed.
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [inspection.id, inspection.template_id]);
+  }, [inspection.account_id, inspection.id, inspection.responses, inspection.template_id]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -118,24 +177,53 @@ export default function InspectionFindingsModal({
     const wasDone = doneQuestionIds.has(questionId);
     setSavingId(questionId);
     setError(null);
-    const { error: writeError } = wasDone
-      ? await supabase
-          .from('inspection_item_followups')
-          .delete()
-          .eq('inspection_id', inspection.id)
-          .eq('question_id', questionId)
-      : await supabase
-          .from('inspection_item_followups')
-          .upsert({ inspection_id: inspection.id, question_id: questionId }, { onConflict: 'inspection_id,question_id' });
-    setSavingId(null);
-    if (writeError) {
-      setError(`Couldn't save that check-off: ${writeError.message}`);
-      return;
+    const applyNext = () => {
+      const next = new Set(doneQuestionIds);
+      if (wasDone) next.delete(questionId);
+      else next.add(questionId);
+      onDoneChange(inspection.id, next);
+    };
+
+    try {
+      if (isOfflineNow()) {
+        await enqueueInspectionFollowup({
+          accountId: inspection.account_id,
+          inspectionId: inspection.id,
+          questionId,
+          done: !wasDone,
+          facilityName,
+        });
+        applyNext();
+        return;
+      }
+
+      const { error: writeError } = wasDone
+        ? await supabase
+            .from('inspection_item_followups')
+            .delete()
+            .eq('inspection_id', inspection.id)
+            .eq('question_id', questionId)
+        : await supabase
+            .from('inspection_item_followups')
+            .upsert({ inspection_id: inspection.id, question_id: questionId }, { onConflict: 'inspection_id,question_id' });
+      if (writeError) throw writeError;
+      applyNext();
+    } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueInspectionFollowup({
+          accountId: inspection.account_id,
+          inspectionId: inspection.id,
+          questionId,
+          done: !wasDone,
+          facilityName,
+        });
+        applyNext();
+        return;
+      }
+      setError(`Couldn't save that check-off: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setSavingId(null);
     }
-    const next = new Set(doneQuestionIds);
-    if (wasDone) next.delete(questionId);
-    else next.add(questionId);
-    onDoneChange(inspection.id, next);
   };
 
   const doneCount = findings.filter((f) => doneQuestionIds.has(f.question_id)).length;

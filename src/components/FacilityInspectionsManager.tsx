@@ -5,6 +5,13 @@ import { Inspection, Facility, supabase } from '../lib/supabase';
 import InspectionViewer from './InspectionViewer';
 import { isInspectionValid } from '../utils/inspectionUtils';
 import { formatTimeTo12Hour } from '../utils/timeFormat';
+import {
+  enqueueInspectionDelete,
+  getCachedAccountInspections,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  mergeInspectionsWithOfflineQueue,
+} from '../lib/offlineSyncEngine';
 
 interface FacilityInspectionsManagerProps {
   facility: Facility;
@@ -39,6 +46,20 @@ export default function FacilityInspectionsManager({
   const loadInspections = async () => {
     try {
       setLoading(true);
+      const accountId = facility.account_id || '';
+      if (accountId) {
+        const cached = await getCachedAccountInspections(accountId);
+        const mergedLocal = await mergeInspectionsWithOfflineQueue(accountId, cached);
+        const forFacility = mergedLocal.filter(
+          i => i.facility_id === facility.id && (i.status === 'completed' || i.status === 'draft'),
+        );
+        if (forFacility.length > 0 || isOfflineNow()) {
+          setInspections(forFacility);
+        }
+      }
+
+      if (isOfflineNow()) return;
+
       const { data, error } = await supabase
         .from('inspections')
         .select('*')
@@ -47,7 +68,13 @@ export default function FacilityInspectionsManager({
         .order('conducted_at', { ascending: false });
 
       if (error) throw error;
-      setInspections(data || []);
+      const serverRows = (data || []) as Inspection[];
+      if (accountId) {
+        const merged = await mergeInspectionsWithOfflineQueue(accountId, serverRows);
+        setInspections(merged.filter(i => i.facility_id === facility.id));
+      } else {
+        setInspections(serverRows);
+      }
     } catch (err) {
       console.error('Error loading inspections:', err);
     } finally {
@@ -65,8 +92,23 @@ export default function FacilityInspectionsManager({
       return;
     }
 
+    const deleteOffline = async () => {
+      await enqueueInspectionDelete({
+        accountId: facility.account_id || '',
+        facilityName: facility.name,
+        inspectionId,
+      });
+      setInspections(prev => prev.filter(i => i.id !== inspectionId));
+      onInspectionUpdated();
+    };
+
     try {
       setDeletingId(inspectionId);
+      if (isOfflineNow()) {
+        await deleteOffline();
+        return;
+      }
+
       const { error } = await supabase
         .from('inspections')
         .delete()
@@ -77,6 +119,10 @@ export default function FacilityInspectionsManager({
       await loadInspections();
       onInspectionUpdated();
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await deleteOffline();
+        return;
+      }
       console.error('Error deleting inspection:', err);
       alert(err.message || 'Failed to delete inspection');
     } finally {

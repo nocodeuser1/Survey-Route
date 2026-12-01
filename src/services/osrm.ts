@@ -32,11 +32,31 @@ export async function calculateDistanceMatrix(
   return calculateLargeDistanceMatrix(locations);
 }
 
+function buildHaversineDistanceMatrix(locations: Location[]): DistanceMatrix {
+  const n = locations.length;
+  const distances: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
+  const durations: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const roadMiles = haversineDistance(locations[i], locations[j]) * 1.3;
+      distances[i][j] = roadMiles;
+      durations[i][j] = Math.round((roadMiles / 45) * 60);
+    }
+  }
+  return { distances, durations };
+}
+
 async function calculateDistanceMatrixBatch(
   locations: Location[]
 ): Promise<DistanceMatrix> {
   if (locations.length === 0) {
     return { distances: [], durations: [] };
+  }
+
+  // Offline fast-path: compute road-estimated matrix locally without waiting on network timeouts.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return buildHaversineDistanceMatrix(locations);
   }
 
   const coordinates = locations
@@ -56,7 +76,7 @@ async function calculateDistanceMatrixBatch(
           retries--;
           continue;
         }
-        throw new Error('OSRM rate limit exceeded. Please try again in a moment.');
+        return buildHaversineDistanceMatrix(locations);
       }
 
       if (!response.ok) {
@@ -80,14 +100,15 @@ async function calculateDistanceMatrixBatch(
       return { distances, durations };
     } catch (error) {
       if (retries === 1) {
-        throw error;
+        console.warn('[OSRM] Distance matrix unreachable; falling back to local road estimate:', error);
+        return buildHaversineDistanceMatrix(locations);
       }
       await sleep(1000);
       retries--;
     }
   }
 
-  throw new Error('Failed to calculate distance matrix after retries');
+  return buildHaversineDistanceMatrix(locations);
 }
 
 export interface RouteGeometry {
@@ -98,6 +119,9 @@ export async function getRouteGeometry(
   locations: Location[]
 ): Promise<RouteGeometry | null> {
   if (locations.length < 2) {
+    return null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return null;
   }
 

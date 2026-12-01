@@ -1,6 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { supabase, InspectionPhoto } from '../lib/supabase';
 import { FACILITY_SIGNAGE_QUESTION_ID, getFacilitySignagePhoto } from '../utils/inspectionSignage';
+import {
+  enqueueInspectionSignage,
+  getQueuedMediaBlobUrl,
+  getQueuedSignageForInspection,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 // Normalize camera images to a bounded, metadata-free JPEG for offline HTML/PDF.
 async function prepareSignageImage(file: File): Promise<Blob> {
@@ -25,7 +32,17 @@ async function prepareSignageImage(file: File): Promise<Blob> {
 }
 
 /** Independent photo-only writes: never saves/reopens the inspection or its responses. */
-export default function InspectionSignage({ inspectionId, canEdit = false }: { inspectionId?: string; canEdit?: boolean }) {
+export default function InspectionSignage({
+  inspectionId,
+  accountId = '',
+  facilityId = '',
+  canEdit = false,
+}: {
+  inspectionId?: string;
+  accountId?: string;
+  facilityId?: string;
+  canEdit?: boolean;
+}) {
   const inputId = useId();
   const [photo, setPhoto] = useState<InspectionPhoto | null>(null);
   const [url, setUrl] = useState('');
@@ -45,6 +62,19 @@ export default function InspectionSignage({ inspectionId, canEdit = false }: { i
     if (!inspectionId) { setLoaded(true); return; }
     void (async () => {
       try {
+        const queued = await getQueuedSignageForInspection(inspectionId);
+        if (generation.current !== current) return;
+        if (queued) {
+          setPhoto(queued.photo);
+          if (queued.previewUrl) setUrl(queued.previewUrl);
+          setMessage('Queued offline — will upload when back online.');
+          setLoaded(true);
+          return;
+        }
+        if (isOfflineNow()) {
+          setLoaded(true);
+          return;
+        }
         const { data, error: readError } = await supabase.from('inspection_photos').select('*').eq('inspection_id', inspectionId).eq('question_id', FACILITY_SIGNAGE_QUESTION_ID);
         if (readError) throw readError;
         if (generation.current !== current) return;
@@ -57,9 +87,18 @@ export default function InspectionSignage({ inspectionId, canEdit = false }: { i
   useEffect(() => {
     let active = true;
     setUrl('');
-    if (photo) void supabase.storage.from('inspection-photos').createSignedUrl(photo.photo_url, 3600).then(({ data, error: signError }) => {
+    if (!photo) return () => { active = false; };
+    void (async () => {
+      const localUrl = await getQueuedMediaBlobUrl(photo.id);
+      if (!active) return;
+      if (localUrl) {
+        setUrl(localUrl);
+        return;
+      }
+      if (isOfflineNow()) return;
+      const { data, error: signError } = await supabase.storage.from('inspection-photos').createSignedUrl(photo.photo_url, 3600);
       if (active && !signError && data) setUrl(data.signedUrl);
-    });
+    })();
     return () => { active = false; };
   }, [photo]);
 
@@ -81,10 +120,35 @@ export default function InspectionSignage({ inspectionId, canEdit = false }: { i
     let path: string | undefined;
     let committed = false;
     let saving = false;
+    let preparedBlob: Blob | null = null;
     setError(''); setMessage(''); setPhase('Preparing photo…');
     try {
       const blob = await prepareSignageImage(pending);
+      preparedBlob = blob;
       if (cancelled.current || generation.current !== current) return;
+
+      const queueSignageOffline = async () => {
+        const queued = await enqueueInspectionSignage({
+          accountId,
+          facilityId,
+          inspectionId,
+          blob,
+          replaceOldPhotoId: oldPhoto?.id ?? null,
+          replaceOldPhotoUrl: oldPhoto?.photo_url ?? null,
+        });
+        if (generation.current === current) {
+          setPhoto(queued.photo);
+          if (queued.previewUrl) setUrl(queued.previewUrl);
+          setPending(null);
+          setMessage('Signage saved offline — will upload when online.');
+        }
+      };
+
+      if (isOfflineNow()) {
+        await queueSignageOffline();
+        return;
+      }
+
       path = `${inspectionId}/${FACILITY_SIGNAGE_QUESTION_ID}/${crypto.randomUUID()}.jpg`;
       setPhase('Uploading signage…');
       const { error: uploadError } = await supabase.storage.from('inspection-photos').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
@@ -105,7 +169,29 @@ export default function InspectionSignage({ inspectionId, canEdit = false }: { i
         if (!deleteError && deleted?.length) await supabase.storage.from('inspection-photos').remove([oldPhoto.photo_url]);
         } catch { /* Replacement is saved; obsolete-photo cleanup is best effort. */ }
       }
-    } catch {
+    } catch (err) {
+      if (!saving && preparedBlob && isOfflineOrNetworkError(err)) {
+        try {
+          const queued = await enqueueInspectionSignage({
+            accountId,
+            facilityId,
+            inspectionId,
+            blob: preparedBlob,
+            replaceOldPhotoId: oldPhoto?.id ?? null,
+            replaceOldPhotoUrl: oldPhoto?.photo_url ?? null,
+          });
+          path = undefined;
+          if (generation.current === current) {
+            setPhoto(queued.photo);
+            if (queued.previewUrl) setUrl(queued.previewUrl);
+            setPending(null);
+            setMessage('Signage saved offline — will upload when online.');
+          }
+          return;
+        } catch {
+          // fall through to standard error
+        }
+      }
       if (generation.current === current) setError(saving ? 'The save could not be confirmed. Reopen the inspection to check before retrying.' : 'Signage could not be uploaded. Your existing photo is unchanged. Please retry.');
     } finally {
       if (path && !committed && !saving) await supabase.storage.from('inspection-photos').remove([path]).catch(() => {});

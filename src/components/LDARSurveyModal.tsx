@@ -49,8 +49,19 @@ import {
   enqueueLdarMediaUpload,
   attachRecordIdToQueuedMedia,
   removeQueuedLdarMedia,
+  getLdarMediaForRecord,
   isLikelyOfflineError,
 } from '../lib/ldarOfflineMedia';
+import {
+  cacheAccountLdarEquipment,
+  enqueueLdarSurveySave,
+  generateOfflineUuid,
+  getCachedAccountLdarEquipment,
+  getCachedAccountLdarLeaks,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  mergeLdarLeaksWithOfflineQueue,
+} from '../lib/offlineSyncEngine';
 
 interface LDARSurveyModalProps {
   isOpen: boolean;
@@ -283,48 +294,95 @@ export default function LDARSurveyModal({
   };
 
   useEffect(() => {
+    if (!isOpen || !existingSurvey?.id) return;
+    let active = true;
+    void getLdarMediaForRecord(existingSurvey.id).then(items => {
+      if (!active) return;
+      const siteItem = items.find(i => i.target === 'site_photo');
+      if (siteItem?.blob) {
+        const previewUrl = URL.createObjectURL(siteItem.blob);
+        objectUrlsRef.current.push(previewUrl);
+        setQueuedSitePhoto({ id: siteItem.id, previewUrl, fileName: siteItem.fileName });
+      }
+    });
+    return () => { active = false; };
+  }, [isOpen, existingSurvey?.id]);
+
+  useEffect(() => {
     if (!isOpen || !accountId) return;
-    supabase
-      .from('ldar_equipment_certifications')
-      .select('*')
-      .eq('account_id', accountId)
-      .in('item_category', ['ogi_camera', 'method21_analyzer'])
-      .order('name')
-      .then(({ data }) => {
-        if (data) {
-          const items = data as LDAREquipmentCertification[];
-          setEquipmentCatalog(items);
-          if (!existingSurvey && !equipmentId && items.length > 0) {
-            setEquipmentId(items[0].id);
-            setCameraModel(items[0].model || items[0].name);
-            setCameraSerial(items[0].serial_number || '');
-          }
+    let cancelled = false;
+    void (async () => {
+      const cached = await getCachedAccountLdarEquipment(accountId);
+      if (!cancelled && cached.length > 0) {
+        const filtered = cached.filter(
+          c => c.item_category === 'ogi_camera' || c.item_category === 'method21_analyzer',
+        );
+        setEquipmentCatalog(filtered);
+        if (!existingSurvey && !equipmentId && filtered.length > 0) {
+          setEquipmentId(filtered[0].id);
+          setCameraModel(filtered[0].model || filtered[0].name);
+          setCameraSerial(filtered[0].serial_number || '');
         }
-      });
+      }
+      if (isOfflineNow()) return;
+      const { data } = await supabase
+        .from('ldar_equipment_certifications')
+        .select('*')
+        .eq('account_id', accountId)
+        .in('item_category', ['ogi_camera', 'method21_analyzer'])
+        .order('name');
+      if (!cancelled && data) {
+        const items = data as LDAREquipmentCertification[];
+        setEquipmentCatalog(items);
+        void cacheAccountLdarEquipment(accountId, items);
+        if (!existingSurvey && !equipmentId && items.length > 0) {
+          setEquipmentId(items[0].id);
+          setCameraModel(items[0].model || items[0].name);
+          setCameraSerial(items[0].serial_number || '');
+        }
+      }
+    })();
+    return () => { cancelled = true; };
   }, [isOpen, accountId, existingSurvey, equipmentId]);
 
   useEffect(() => {
     if (!isOpen || !selectedFacilityId) return;
-    supabase
-      .from('ldar_leaks')
-      .select('*')
-      .eq('facility_id', selectedFacilityId)
-      .order('detected_at', { ascending: false })
-      .then(({ data }) => {
-        if (data) {
-          const loaded = data as LDARLeak[];
+    let cancelled = false;
+    void (async () => {
+      const cachedAll = await getCachedAccountLdarLeaks(accountId);
+      const localMerged = await mergeLdarLeaksWithOfflineQueue(accountId, cachedAll, selectedFacilityId);
+      if (!cancelled && localMerged.length > 0) {
+        setFacilityLeaks(localMerged);
+        if (!existingSurvey && localMerged.some(l => l.status !== 'repaired')) {
+          setEntryMode('full');
+        }
+      }
+      if (isOfflineNow()) return;
+      const { data } = await supabase
+        .from('ldar_leaks')
+        .select('*')
+        .eq('facility_id', selectedFacilityId)
+        .order('detected_at', { ascending: false });
+      if (!cancelled && data) {
+        const loaded = await mergeLdarLeaksWithOfflineQueue(
+          accountId,
+          data as LDARLeak[],
+          selectedFacilityId,
+        );
+        if (!cancelled) {
           setFacilityLeaks(loaded);
-          // Surface open leaks automatically so the tech doesn't miss re-monitoring
           if (!existingSurvey && loaded.some(l => l.status !== 'repaired')) {
             setEntryMode('full');
           }
         }
-      });
-  }, [isOpen, selectedFacilityId, existingSurvey]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [isOpen, accountId, selectedFacilityId, existingSurvey]);
 
   // Auto-fetch live site weather from GPS when opening a new survey
   useEffect(() => {
-    if (!isOpen || existingSurvey) return;
+    if (!isOpen || existingSurvey || isOfflineNow()) return;
     if (!activeFacility?.latitude || !activeFacility?.longitude) return;
     let cancelled = false;
     setFetchingWeather(true);
@@ -519,43 +577,6 @@ export default function LDARSurveyModal({
         updated_at: new Date().toISOString(),
       };
 
-      let savedSurvey: LDARSurvey;
-      if (existingSurvey) {
-        const { data, error: upErr } = await supabase
-          .from('ldar_surveys')
-          .update(payload)
-          .eq('id', existingSurvey.id)
-          .select('*')
-          .single();
-        if (upErr) throw upErr;
-        savedSurvey = data as LDARSurvey;
-      } else {
-        const { data: authRes } = await supabase.auth.getUser();
-        const authUid = authRes?.user?.id ?? null;
-        const { data, error: insErr } = await supabase
-          .from('ldar_surveys')
-          .insert({ ...payload, ...(authUid ? { created_by: authUid } : {}) })
-          .select('*')
-          .single();
-        if (insErr) throw insErr;
-        savedSurvey = data as LDARSurvey;
-
-        // Link any leaks tagged during this new survey session to savedSurvey.id
-        if (sessionTaggedLeaks.length > 0) {
-          await supabase
-            .from('ldar_leaks')
-            .update({ survey_id: savedSurvey.id })
-            .in(
-              'id',
-              sessionTaggedLeaks.map(l => l.id),
-            );
-        }
-      }
-
-      if (queuedSitePhoto) {
-        await attachRecordIdToQueuedMedia([queuedSitePhoto.id], savedSurvey.id);
-      }
-
       // Compute optimistic facility patch when a Routine/Initial survey completes
       let facilityPatch: Partial<Facility> | undefined;
       if (
@@ -579,22 +600,102 @@ export default function LDARSurveyModal({
         }
       }
 
-      // Save technician & instrument preferences for subsequent sites today
-      saveLdarShiftPrefs(accountId, {
-        inspectorName: inspectorName.trim(),
-        additionalInspectorsText: additionalInspectorsText.trim(),
-        equipmentId,
-        cameraModel: cameraModel.trim(),
-        cameraSerial: cameraSerial.trim(),
-        dailyQaMode,
-        deltaTF,
-        maxViewingDistanceFt,
-        qaGasFlowGhr,
-        qaVideoReference: qaVideoReference.trim(),
-      });
+      const saveShiftAndFinish = async (savedSurvey: LDARSurvey) => {
+        if (queuedSitePhoto) {
+          await attachRecordIdToQueuedMedia([queuedSitePhoto.id], savedSurvey.id);
+        }
 
-      onSaved(savedSurvey, facilityPatch);
-      onClose();
+        // Save technician & instrument preferences for subsequent sites today
+        saveLdarShiftPrefs(accountId, {
+          inspectorName: inspectorName.trim(),
+          additionalInspectorsText: additionalInspectorsText.trim(),
+          equipmentId,
+          cameraModel: cameraModel.trim(),
+          cameraSerial: cameraSerial.trim(),
+          dailyQaMode,
+          deltaTF,
+          maxViewingDistanceFt,
+          qaGasFlowGhr,
+          qaVideoReference: qaVideoReference.trim(),
+        });
+
+        onSaved(savedSurvey, facilityPatch);
+        onClose();
+      };
+
+      const queueSurveyOffline = async () => {
+        const localSurveyId = existingSurvey?.id ?? generateOfflineUuid();
+        const nowIso = payload.updated_at;
+        const offlineRowPayload = existingSurvey
+          ? payload
+          : { ...payload, ...(userId ? { created_by: userId } : {}) };
+        const snapshotSurvey: LDARSurvey = {
+          ...(offlineRowPayload as unknown as LDARSurvey),
+          id: localSurveyId,
+          created_at: existingSurvey?.created_at || nowIso,
+          updated_at: nowIso,
+        };
+        await enqueueLdarSurveySave({
+          accountId,
+          userId,
+          facilityId: selectedFacilityId,
+          facilityName: activeFacility?.name || 'Facility',
+          surveyId: localSurveyId,
+          payload: offlineRowPayload,
+          snapshotSurvey,
+          sessionLeakIds: sessionTaggedLeaks.map(l => l.id),
+          facilityPatch,
+        });
+        await saveShiftAndFinish(snapshotSurvey);
+      };
+
+      if (isOfflineNow()) {
+        await queueSurveyOffline();
+        return;
+      }
+
+      let savedSurvey: LDARSurvey;
+      try {
+        if (existingSurvey) {
+          const { data, error: upErr } = await supabase
+            .from('ldar_surveys')
+            .update(payload)
+            .eq('id', existingSurvey.id)
+            .select('*')
+            .single();
+          if (upErr) throw upErr;
+          savedSurvey = data as LDARSurvey;
+        } else {
+          const { data: authRes } = await supabase.auth.getUser();
+          const authUid = authRes?.user?.id ?? null;
+          const { data, error: insErr } = await supabase
+            .from('ldar_surveys')
+            .insert({ ...payload, ...(authUid ? { created_by: authUid } : {}) })
+            .select('*')
+            .single();
+          if (insErr) throw insErr;
+          savedSurvey = data as LDARSurvey;
+
+          // Link any leaks tagged during this new survey session to savedSurvey.id
+          if (sessionTaggedLeaks.length > 0) {
+            await supabase
+              .from('ldar_leaks')
+              .update({ survey_id: savedSurvey.id })
+              .in(
+                'id',
+                sessionTaggedLeaks.map(l => l.id),
+              );
+          }
+        }
+      } catch (saveErr) {
+        if (isOfflineOrNetworkError(saveErr)) {
+          await queueSurveyOffline();
+          return;
+        }
+        throw saveErr;
+      }
+
+      await saveShiftAndFinish(savedSurvey);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save LDAR survey.';
       setError(

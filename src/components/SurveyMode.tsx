@@ -23,6 +23,16 @@ import { getBermDisplayLabel } from '../utils/spccPlans';
 import { getCoords } from '../utils/coordinates';
 import { draftStarterName, formatDraftTimestamp, pickLatestDraft } from '../utils/inspectionDraft';
 import { prefetchInspectionTemplate } from '../utils/inspectionTemplateCache';
+import {
+  cacheAccountInspections,
+  cacheAccountSpccPlans,
+  getCachedAccountInspections,
+  getCachedAccountSpccPlans,
+  mergeInspectionsWithOfflineQueue,
+  mergeSpccPlansWithOfflineQueue,
+  onOfflineSyncChange,
+  onOfflineSyncCompleted,
+} from '../lib/offlineSyncEngine';
 
 const COLORS = [
   '#3B82F6', // Blue
@@ -362,8 +372,22 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       void loadPlans();
     };
 
+    const unsubChange = onOfflineSyncChange(() => {
+      void loadInspections();
+    });
+    const unsubCompleted = onOfflineSyncCompleted((res) => {
+      if (res.syncedMutations + res.syncedMedia > 0 && navigator.onLine !== false) {
+        void loadInspections();
+        void loadPlans();
+      }
+    });
+
     window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      unsubChange();
+      unsubCompleted();
+    };
     // Rebind when the active account or route facility set changes so the
     // reconnect refresh cannot apply data to a previous field workspace.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -381,7 +405,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         // Try to find the most recent draft
         let mostRecentDraft: any = null;
         let mostRecentTime = 0;
-        let mostRecentKey = '';
 
         for (const key of draftKeys) {
           try {
@@ -390,7 +413,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
             if (time > mostRecentTime) {
               mostRecentTime = time;
               mostRecentDraft = data;
-              mostRecentKey = key;
             }
           } catch (err) {
             console.error('[SurveyMode] Failed to parse draft:', key, err);
@@ -398,24 +420,11 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         }
 
         if (mostRecentDraft) {
-          // Check if draft is less than 24 hours old
-          const draftAge = Date.now() - mostRecentTime;
-          if (draftAge < 86400000) {
-            console.log('[SurveyMode] Found recent draft', {
-              facilityId: mostRecentDraft.facilityId,
-              facilityName: mostRecentDraft.facilityName,
-              age: Math.round(draftAge / 60000) + ' minutes'
-            });
-
-            // Find the facility
-            const facility = facilities.find(f => f.id === mostRecentDraft.facilityId);
-            if (facility) {
-              setRecoveredDraftFacility(facility);
-              setShowDraftRecovery(true);
-            }
-          } else {
-            // Clean up old draft
-            localStorage.removeItem(mostRecentKey);
+          // Never delete unsynced local drafts after 24h — preserve offline work.
+          const facility = facilities.find(f => f.id === mostRecentDraft.facilityId);
+          if (facility) {
+            setRecoveredDraftFacility(facility);
+            setShowDraftRecovery(true);
           }
         }
       }
@@ -441,6 +450,16 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   }
 
   async function loadInspections() {
+    try {
+      const cached = await getCachedAccountInspections(accountId);
+      const localMerged = await mergeInspectionsWithOfflineQueue(accountId, cached);
+      if (localMerged.length > 0 || navigator.onLine === false) {
+        setInspections(localMerged);
+      }
+    } catch {
+      // ignore cache errors
+    }
+
     if (navigator.onLine === false) return;
     try {
       const { data, error } = await supabase
@@ -450,7 +469,9 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         .order('conducted_at', { ascending: false });
 
       if (error) throw error;
-      setInspections(data || []);
+      const merged = await mergeInspectionsWithOfflineQueue(accountId, (data || []) as Inspection[]);
+      setInspections(merged);
+      void cacheAccountInspections(accountId, merged);
     } catch (err) {
       console.error('Error loading inspections:', err);
     }
@@ -461,6 +482,28 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   // when surveyType === 'spcc_plan' or 'all'. Keep it cheap by only
   // selecting the columns we actually render in the dropdown.
   async function loadPlans() {
+    const groupPlans = (list: SPCCPlan[]) => {
+      const grouped: Record<string, SPCCPlan[]> = {};
+      list.forEach(p => {
+        if (!grouped[p.facility_id]) grouped[p.facility_id] = [];
+        grouped[p.facility_id].push(p);
+      });
+      Object.keys(grouped).forEach(fid => {
+        grouped[fid].sort((a, b) => a.berm_index - b.berm_index);
+      });
+      return grouped;
+    };
+
+    try {
+      const cached = await getCachedAccountSpccPlans(accountId);
+      const localMerged = await mergeSpccPlansWithOfflineQueue(accountId, cached);
+      if (localMerged.length > 0 || navigator.onLine === false) {
+        setPlansByFacility(groupPlans(localMerged));
+      }
+    } catch {
+      // ignore cache errors
+    }
+
     if (navigator.onLine === false) return;
     try {
       const facilityIds = facilities.map(f => f.id);
@@ -473,16 +516,9 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         .select('id, facility_id, berm_index, berm_label, plan_url, pe_stamp_date, recertified_date, workflow_status, photos_taken, field_visit_date, recertification_decision, recertification_decision_at, recertification_pdf_generated_at, assigned_well_indices, workflow_status_overridden, recertification_decision_notes, created_at, updated_at')
         .in('facility_id', facilityIds);
       if (error) throw error;
-      const grouped: Record<string, SPCCPlan[]> = {};
-      (data || []).forEach(p => {
-        if (!grouped[p.facility_id]) grouped[p.facility_id] = [];
-        grouped[p.facility_id].push(p as SPCCPlan);
-      });
-      // Sort each facility's plans by berm_index ascending for stable display.
-      Object.keys(grouped).forEach(fid => {
-        grouped[fid].sort((a, b) => a.berm_index - b.berm_index);
-      });
-      setPlansByFacility(grouped);
+      const merged = await mergeSpccPlansWithOfflineQueue(accountId, (data || []) as SPCCPlan[]);
+      void cacheAccountSpccPlans(accountId, merged);
+      setPlansByFacility(groupPlans(merged));
     } catch (err) {
       console.error('Error loading SPCC plans:', err);
     }

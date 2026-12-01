@@ -2,6 +2,11 @@ import { useState, useRef } from 'react';
 import { Upload, FileText, X } from 'lucide-react';
 import { supabase, type Facility } from '../lib/supabase';
 import { compressPDF, formatBytesMB } from '../utils/compressPDF';
+import {
+  enqueueLdarSitePlanPdfUpload,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 /**
  * Inline drag-and-drop upload zone for the LDAR site plan PDF on a facility.
@@ -148,6 +153,34 @@ export default function InlineLDARSitePlanUpload({
       // Deterministic path: re-uploads overwrite the prior file at the same
       // location with upsert:true. Matches the SPCC pattern.
       const storagePath = `${facility.id}/site-plan.pdf`;
+      const nowIso = new Date().toISOString();
+
+      const queuePdfOffline = async () => {
+        await enqueueLdarSitePlanPdfUpload({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          storagePath,
+          fileName: staged.name,
+          blob: staged.blob,
+          completedBy: null,
+          uploadedAt: nowIso,
+          existingCompletedAt: facility.ldar_site_plan_completed_at,
+          existingCompletedBy: facility.ldar_site_plan_completed_by,
+        });
+        Object.assign(facility, {
+          ldar_site_plan_filename: staged.name,
+          ldar_site_plan_uploaded_at: nowIso,
+          ldar_site_plan_completed: true,
+          ldar_site_plan_completed_at: facility.ldar_site_plan_completed_at ?? nowIso,
+        });
+        onUploaded();
+      };
+
+      if (isOfflineNow()) {
+        await queuePdfOffline();
+        return;
+      }
 
       const { error: uploadError } = await supabase.storage
         .from('ldar-site-plans')
@@ -166,7 +199,6 @@ export default function InlineLDARSitePlanUpload({
 
       // Uploading the file auto-completes the LDAR side. The user can still
       // toggle completed=false later from the LDARSitePlanSection.
-      const nowIso = new Date().toISOString();
       const { data: userData } = await supabase.auth.getUser();
       const completedBy = userData?.user?.id ?? null;
 
@@ -195,6 +227,34 @@ export default function InlineLDARSitePlanUpload({
 
       onUploaded();
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        try {
+          const storagePath = `${facility.id}/site-plan.pdf`;
+          const nowIso = new Date().toISOString();
+          await enqueueLdarSitePlanPdfUpload({
+            accountId: facility.account_id || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            storagePath,
+            fileName: staged.name,
+            blob: staged.blob,
+            completedBy: null,
+            uploadedAt: nowIso,
+            existingCompletedAt: facility.ldar_site_plan_completed_at,
+            existingCompletedBy: facility.ldar_site_plan_completed_by,
+          });
+          Object.assign(facility, {
+            ldar_site_plan_filename: staged.name,
+            ldar_site_plan_uploaded_at: nowIso,
+            ldar_site_plan_completed: true,
+            ldar_site_plan_completed_at: facility.ldar_site_plan_completed_at ?? nowIso,
+          });
+          onUploaded();
+          return;
+        } catch {
+          // fall through
+        }
+      }
       console.error('Error uploading LDAR site plan:', err);
       setError(err.message || 'Failed to upload site plan.');
     } finally {

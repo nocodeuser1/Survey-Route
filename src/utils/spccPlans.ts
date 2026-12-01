@@ -7,6 +7,11 @@
 import { supabase } from '../lib/supabase';
 import type { Facility, SPCCPlan } from '../lib/supabase';
 import { APP_TIME_ZONE, zonedPartsToInstant } from './dateUtils';
+import {
+  enqueueFacilityPatch,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 export interface FacilityWell {
   /** 1-based index (matches well_name_N / well_api_N columns). */
@@ -533,43 +538,66 @@ export function formatVisitTimeDisplay(time: string | null | undefined): string 
 export async function saveFieldVisitTime(
   facilityId: string,
   isoDate: string | null,
-  time: string | null
+  time: string | null,
+  accountId = '',
 ): Promise<string | null> {
   if (time !== null && !isValidVisitTime(time)) {
     throw new Error(`Invalid visit time "${time}" — expected HH:MM`);
   }
 
-  const { error } = await supabase
-    .from('facilities')
-    .update({ field_visit_time: time })
-    .eq('id', facilityId);
-  if (error) throw error;
+  const queueVisitTimeOffline = async () => {
+    await enqueueFacilityPatch({
+      accountId,
+      facilityId,
+      patch: { field_visit_time: time },
+      visitTimeSync: { isoDate, time },
+      label: 'Field visit time',
+    });
+    return isoDate && time ? zonedPartsToInstant(isoDate, time).toISOString() : null;
+  };
 
-  // Nothing to stamp on the event log without both halves of the instant.
-  if (!isoDate || !time) return null;
-
-  const { data: latestEvent, error: fetchError } = await supabase
-    .from('route_visit_events')
-    .select('id')
-    .eq('facility_id', facilityId)
-    .order('visited_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  // The events table postdates some deployments. A missing table is not a
-  // reason to fail the edit the user just made — the time itself is saved.
-  if (fetchError && !fetchError.message.includes('does not exist')) throw fetchError;
-
-  // The date and time are wall-clock in the ACCOUNT's zone, so the instant
-  // has to be built with that zone — `new Date("...T14:15:00")` would read it
-  // as the viewer's local time and put the event log hours off the facility.
-  const visitedAt = zonedPartsToInstant(isoDate, time);
-  if (latestEvent?.id) {
-    const { error: updateError } = await supabase
-      .from('route_visit_events')
-      .update({ visited_at: visitedAt.toISOString() })
-      .eq('id', latestEvent.id);
-    if (updateError) throw updateError;
+  if (isOfflineNow()) {
+    return queueVisitTimeOffline();
   }
 
-  return visitedAt.toISOString();
+  try {
+    const { error } = await supabase
+      .from('facilities')
+      .update({ field_visit_time: time })
+      .eq('id', facilityId);
+    if (error) throw error;
+
+    // Nothing to stamp on the event log without both halves of the instant.
+    if (!isoDate || !time) return null;
+
+    const { data: latestEvent, error: fetchError } = await supabase
+      .from('route_visit_events')
+      .select('id')
+      .eq('facility_id', facilityId)
+      .order('visited_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    // The events table postdates some deployments. A missing table is not a
+    // reason to fail the edit the user just made — the time itself is saved.
+    if (fetchError && !fetchError.message.includes('does not exist')) throw fetchError;
+
+    // The date and time are wall-clock in the ACCOUNT's zone, so the instant
+    // has to be built with that zone — `new Date("...T14:15:00")` would read it
+    // as the viewer's local time and put the event log hours off the facility.
+    const visitedAt = zonedPartsToInstant(isoDate, time);
+    if (latestEvent?.id) {
+      const { error: updateError } = await supabase
+        .from('route_visit_events')
+        .update({ visited_at: visitedAt.toISOString() })
+        .eq('id', latestEvent.id);
+      if (updateError) throw updateError;
+    }
+
+    return visitedAt.toISOString();
+  } catch (err) {
+    if (isOfflineOrNetworkError(err)) {
+      return queueVisitTimeOffline();
+    }
+    throw err;
+  }
 }

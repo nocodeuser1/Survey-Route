@@ -47,6 +47,21 @@ import {
   type FacilityLdarComplianceStatus,
 } from '../utils/ldar';
 import { formatDate } from '../utils/dateUtils';
+import {
+  cacheAccountBranding,
+  cacheAccountLdarEquipment,
+  cacheAccountLdarLeaks,
+  cacheAccountLdarSurveys,
+  enqueueLdarLeakSave,
+  getCachedAccountBranding,
+  getCachedAccountLdarEquipment,
+  getCachedAccountLdarLeaks,
+  getCachedAccountLdarSurveys,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  mergeLdarLeaksWithOfflineQueue,
+  mergeLdarSurveysWithOfflineQueue,
+} from '../lib/offlineSyncEngine';
 
 interface LDAROverviewModalProps {
   isOpen: boolean;
@@ -168,6 +183,23 @@ export default function LDAROverviewModal({
     if (!accountId) return;
     setLoading(true);
     try {
+      const [cachedSurveys, cachedLeaks, cachedEq, cachedBrand] = await Promise.all([
+        getCachedAccountLdarSurveys(accountId),
+        getCachedAccountLdarLeaks(accountId),
+        getCachedAccountLdarEquipment(accountId),
+        getCachedAccountBranding(accountId),
+      ]);
+      const [localSurveys, localLeaks] = await Promise.all([
+        mergeLdarSurveysWithOfflineQueue(accountId, cachedSurveys),
+        mergeLdarLeaksWithOfflineQueue(accountId, cachedLeaks),
+      ]);
+      if (localSurveys.length > 0 || isOfflineNow()) setSurveys(localSurveys);
+      if (localLeaks.length > 0 || isOfflineNow()) setLeaks(localLeaks);
+      if (cachedEq.length > 0 || isOfflineNow()) setEquipment(cachedEq);
+      if (cachedBrand) setAccountBranding(cachedBrand);
+
+      if (isOfflineNow()) return;
+
       const [survRes, leakRes, eqRes, brandRes] = await Promise.all([
         supabase
           .from('ldar_surveys')
@@ -190,10 +222,26 @@ export default function LDAROverviewModal({
           .eq('id', accountId)
           .maybeSingle(),
       ]);
-      if (survRes.data) setSurveys(survRes.data as LDARSurvey[]);
-      if (leakRes.data) setLeaks(leakRes.data as LDARLeak[]);
-      if (eqRes.data) setEquipment(eqRes.data as LDAREquipmentCertification[]);
-      if (brandRes.data) setAccountBranding(brandRes.data);
+      if (survRes.data) {
+        const mergedSurveys = await mergeLdarSurveysWithOfflineQueue(accountId, survRes.data as LDARSurvey[]);
+        setSurveys(mergedSurveys);
+        void cacheAccountLdarSurveys(accountId, mergedSurveys);
+      }
+      if (leakRes.data) {
+        const mergedLeaks = await mergeLdarLeaksWithOfflineQueue(accountId, leakRes.data as LDARLeak[]);
+        setLeaks(mergedLeaks);
+        void cacheAccountLdarLeaks(accountId, mergedLeaks);
+      }
+      if (eqRes.data) {
+        setEquipment(eqRes.data as LDAREquipmentCertification[]);
+        void cacheAccountLdarEquipment(accountId, eqRes.data as LDAREquipmentCertification[]);
+      }
+      if (brandRes.data) {
+        setAccountBranding(brandRes.data);
+        void cacheAccountBranding(accountId, brandRes.data);
+      }
+    } catch {
+      // Keep local cached records already displayed above.
     } finally {
       setLoading(false);
     }
@@ -481,13 +529,38 @@ export default function LDAROverviewModal({
             dor_reviewed_by: defaultInspectorName || 'Admin',
             dor_reviewed_at: new Date().toISOString(),
           };
-    const { error } = await supabase.from('ldar_leaks').update(patch).eq('id', leak.id);
-    if (error) {
-      setActionError(error.message);
+    const queueDorOffline = async () => {
+      const updatedLeak: LDARLeak = { ...leak, ...patch, updated_at: new Date().toISOString() };
+      await enqueueLdarLeakSave({
+        accountId,
+        facilityId: leak.facility_id,
+        facilityName: fac?.name,
+        leakId: leak.id,
+        surveyId: leak.survey_id,
+        payload: { ...updatedLeak },
+        snapshotLeak: updatedLeak,
+      });
+      setLeaks(prev => prev.map(l => (l.id === leak.id ? updatedLeak : l)));
+      onFacilitiesChanged?.();
+    };
+
+    if (isOfflineNow()) {
+      await queueDorOffline();
       return;
     }
-    void loadAll();
-    onFacilitiesChanged?.();
+
+    try {
+      const { error } = await supabase.from('ldar_leaks').update(patch).eq('id', leak.id);
+      if (error) throw error;
+      void loadAll();
+      onFacilitiesChanged?.();
+    } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueDorOffline();
+        return;
+      }
+      setActionError(err?.message || 'Unable to update DOR status.');
+    }
   };
 
   const handleAddEquipment = async () => {

@@ -27,6 +27,13 @@ import { canUserAccessLdarMode, facilityNeedsLdarAttention, getFacilityLdarCompl
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { requestMapLocation } from '../utils/mapLocation';
+import {
+  enqueueFacilityCreate,
+  enqueueFacilityPatch,
+  generateOfflineUuid,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 interface RouteMapProps {
   result: OptimizationResult | null;
@@ -1941,31 +1948,59 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                     if (newVal) {
                       updateData.field_visit_date = today;
                     }
-                    const { error } = await supabase
-                      .from('facilities')
-                      .update(updateData)
-                      .eq('id', facId);
-                    if (error) throw error;
-                    // Update button appearance immediately
-                    togglePhotosBtn.dataset.current = String(newVal);
-                    togglePhotosBtn.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
-                    togglePhotosBtn.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
-                    const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
-                    togglePhotosBtn.innerHTML = `
-                      <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
-                      <div>
-                        <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
-                          ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
+                    const applyPhotoToggleUI = () => {
+                      togglePhotosBtn.dataset.current = String(newVal);
+                      togglePhotosBtn.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
+                      togglePhotosBtn.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
+                      const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
+                      togglePhotosBtn.innerHTML = `
+                        <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
+                        <div>
+                          <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
+                            ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
+                          </div>
+                          ${visitLabel}
                         </div>
-                        ${visitLabel}
-                      </div>
-                    `;
-                    // Silent state patch — keeps user's map view, zoom, and open popup intact.
-                    // Falls back to full refresh if the silent patch handler isn't wired in.
-                    if (onFacilityPatch && facId) {
-                      onFacilityPatch(facId, updateData);
-                    } else if (onFacilitiesChange) {
-                      onFacilitiesChange();
+                      `;
+                      if (onFacilityPatch && facId) {
+                        onFacilityPatch(facId, updateData);
+                      } else if (onFacilitiesChange) {
+                        onFacilitiesChange();
+                      }
+                    };
+
+                    if (isOfflineNow() && facId) {
+                      await enqueueFacilityPatch({
+                        accountId: accountId || '',
+                        facilityId: facId,
+                        facilityName: facility.name,
+                        patch: updateData,
+                        label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+                      });
+                      applyPhotoToggleUI();
+                      return;
+                    }
+
+                    try {
+                      const { error } = await supabase
+                        .from('facilities')
+                        .update(updateData)
+                        .eq('id', facId);
+                      if (error) throw error;
+                      applyPhotoToggleUI();
+                    } catch (err) {
+                      if (facId && isOfflineOrNetworkError(err)) {
+                        await enqueueFacilityPatch({
+                          accountId: accountId || '',
+                          facilityId: facId,
+                          facilityName: facility.name,
+                          patch: updateData,
+                          label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+                        });
+                        applyPhotoToggleUI();
+                        return;
+                      }
+                      throw err;
                     }
                   } catch (err) {
                     console.error('Error toggling photos_taken:', err);
@@ -2441,31 +2476,79 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                   if (newVal) {
                     updateData.field_visit_date = today;
                   }
+                  const applyNonRoutePhotoToggleUI = () => {
+                    togglePhotosNR.dataset.current = String(newVal);
+                    togglePhotosNR.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
+                    togglePhotosNR.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
+                    const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
+                    togglePhotosNR.innerHTML = `
+                      <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
+                      <div>
+                        <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
+                          ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
+                        </div>
+                        ${visitLabel}
+                      </div>
+                    `;
+                    // Silent state patch — keeps user's map view and open popup intact.
+                    if (onFacilityPatch && facId) {
+                      onFacilityPatch(facId, updateData);
+                    } else if (onFacilitiesChange) {
+                      onFacilitiesChange();
+                    }
+                  };
+
+                  if (isOfflineNow() && facId) {
+                    await enqueueFacilityPatch({
+                      accountId: accountId || '',
+                      facilityId: facId,
+                      facilityName: facility.name,
+                      patch: updateData,
+                      label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+                    });
+                    applyNonRoutePhotoToggleUI();
+                    return;
+                  }
+
                   const { error } = await supabase
                     .from('facilities')
                     .update(updateData)
                     .eq('id', facId);
                   if (error) throw error;
-                  togglePhotosNR.dataset.current = String(newVal);
-                  togglePhotosNR.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
-                  togglePhotosNR.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
-                  const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
-                  togglePhotosNR.innerHTML = `
-                    <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
-                    <div>
-                      <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
-                        ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
-                      </div>
-                      ${visitLabel}
-                    </div>
-                  `;
-                  // Silent state patch — keeps user's map view and open popup intact.
-                  if (onFacilityPatch && facId) {
-                    onFacilityPatch(facId, updateData);
-                  } else if (onFacilitiesChange) {
-                    onFacilitiesChange();
-                  }
+                  applyNonRoutePhotoToggleUI();
                 } catch (err) {
+                  if (facId && isOfflineOrNetworkError(err)) {
+                    const updateData: any = { photos_taken: newVal };
+                    if (newVal) {
+                      updateData.field_visit_date = today;
+                    }
+                    await enqueueFacilityPatch({
+                      accountId: accountId || '',
+                      facilityId: facId,
+                      facilityName: facility.name,
+                      patch: updateData,
+                      label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+                    });
+                    togglePhotosNR.dataset.current = String(newVal);
+                    togglePhotosNR.style.border = `1px solid ${newVal ? '#059669' : '#D1D5DB'}`;
+                    togglePhotosNR.style.background = newVal ? '#ECFDF5' : '#F9FAFB';
+                    const visitLabel = newVal ? `<div style="font-size: 10px; color: #6B7280; margin-top: 1px;">Visited: ${new Date(today + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</div>` : '';
+                    togglePhotosNR.innerHTML = `
+                      <span style="font-size: 16px;">${newVal ? '✅' : '📷'}</span>
+                      <div>
+                        <div style="color: ${newVal ? '#059669' : '#6B7280'}; font-weight: 600;">
+                          ${newVal ? 'Photos Taken' : 'Mark Photos Taken'}
+                        </div>
+                        ${visitLabel}
+                      </div>
+                    `;
+                    if (onFacilityPatch) {
+                      onFacilityPatch(facId, updateData);
+                    } else if (onFacilitiesChange) {
+                      onFacilitiesChange();
+                    }
+                    return;
+                  }
                   console.error('Error toggling photos_taken:', err);
                 }
               });
@@ -4098,16 +4181,53 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       return;
     }
 
+    const insertPayload = {
+      name: newFacilityName.trim(),
+      latitude: lat,
+      longitude: lng,
+      visit_duration_minutes: 30,
+      account_id: accountId,
+    };
+
+    const queueFacilityOffline = async () => {
+      const localId = generateOfflineUuid();
+      const nowIso = new Date().toISOString();
+      const localFacility: Facility = {
+        id: localId,
+        user_id: userId || '',
+        account_id: accountId,
+        name: insertPayload.name,
+        latitude: lat,
+        longitude: lng,
+        visit_duration_minutes: 30,
+        upload_batch_id: '',
+        day_assignment: null,
+        created_at: nowIso,
+      };
+      await enqueueFacilityCreate({
+        accountId: accountId || '',
+        userId,
+        facility: localFacility,
+        insertPayload,
+      });
+      setShowAddFacilityModal(false);
+      setNewFacilityName('');
+      setNewFacilityLat('');
+      setNewFacilityLng('');
+      setAddFacilityError(null);
+      setSurveyFacility(localFacility);
+      alert('Facility saved offline and queued for sync!');
+    };
+
     try {
+      if (isOfflineNow()) {
+        await queueFacilityOffline();
+        return;
+      }
+
       const { data, error } = await supabase
         .from('facilities')
-        .insert({
-          name: newFacilityName.trim(),
-          latitude: lat,
-          longitude: lng,
-          visit_duration_minutes: 30,
-          account_id: accountId
-        })
+        .insert(insertPayload)
         .select()
         .single();
 
@@ -4129,6 +4249,10 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
 
       alert('Facility added successfully!');
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueFacilityOffline();
+        return;
+      }
       console.error('Error adding facility:', err);
       setAddFacilityError('Failed to add facility');
     }

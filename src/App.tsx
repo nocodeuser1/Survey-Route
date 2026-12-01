@@ -65,6 +65,20 @@ import {
   getAccountSnapshot,
   type OfflineAccountSnapshot,
 } from './lib/offlineDb';
+import {
+  cacheAccountBranding,
+  cacheAccountInspections,
+  cacheInspectionIdentity,
+  cacheSiteVisitChecklistTemplate,
+  cacheUserSignatures,
+  flushAllOfflineQueues,
+  mergeFacilitiesWithOfflineQueue,
+  mergeInspectionsWithOfflineQueue,
+  onOfflineSyncChange,
+  onOfflineSyncCompleted,
+} from './lib/offlineSyncEngine';
+import { prefetchInspectionTemplate } from './utils/inspectionTemplateCache';
+import { normalizeChecklist } from './utils/siteVisitChecklist';
 
 const DEMO_USER_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -1491,11 +1505,17 @@ function App() {
       && stateOwnerScopeRef.current === scopeKey
       && !!optimizationResult;
 
-    const applySnapshot = (snapshot: OfflineAccountSnapshot) => {
+    const applySnapshot = async (snapshot: OfflineAccountSnapshot) => {
+      const [mergedSnapshotFacilities, mergedSnapshotInspections] = await Promise.all([
+        mergeFacilitiesWithOfflineQueue(accountId, snapshot.facilities),
+        mergeInspectionsWithOfflineQueue(accountId, snapshot.inspections),
+      ]);
+      if (!requestIsCurrent()) return;
+
       stateOwnerScopeRef.current = scopeKey;
-      setFacilities(snapshot.facilities);
+      setFacilities(mergedSnapshotFacilities);
       setHomeBases(snapshot.homeBases);
-      setInspections(snapshot.inspections);
+      setInspections(mergedSnapshotInspections);
       setTeamCount(snapshot.teamCount || snapshot.homeBases.length || 1);
       setUserTeamAssignment(snapshot.userTeamAssignment);
 
@@ -1504,13 +1524,13 @@ function App() {
         try {
           const hydrated = hydrateSavedRoutePlan(
             snapshotRoute.plan_data as SavedRoutePlanData,
-            snapshot.facilities,
+            mergedSnapshotFacilities,
             snapshot.homeBases,
           );
           const assignmentsByFacilityId = new Map(
             hydrated.assignments.map(assignment => [assignment.facility_id, assignment]),
           );
-          setFacilities(snapshot.facilities.map(facility => {
+          setFacilities(mergedSnapshotFacilities.map(facility => {
             const assignment = assignmentsByFacilityId.get(facility.id);
             if (assignment) {
               return {
@@ -1537,7 +1557,7 @@ function App() {
           setShowOnlyRouteFacilities(snapshot.showOnlyRouteFacilities);
         } catch (snapshotRouteError: any) {
           setError(snapshotRouteError?.message || 'The offline saved route could not be loaded safely.');
-          setFacilities(snapshot.facilities.map(facility =>
+          setFacilities(mergedSnapshotFacilities.map(facility =>
             facility.day_assignment != null && facility.day_assignment > 0
               ? { ...facility, day_assignment: null }
               : facility
@@ -1580,7 +1600,7 @@ function App() {
         }
         if (snapshot) {
           console.log('[loadData] Restoring account snapshot from', new Date(snapshot.savedAt).toISOString());
-          applySnapshot(snapshot);
+          await applySnapshot(snapshot);
           hydratedLocally = true;
           preserveActiveRoute = !!snapshot.routePlan?.plan_data;
         }
@@ -1689,10 +1709,21 @@ function App() {
       }
 
       const settingsData = settingsResult.data;
-      const facilitiesData = facilitiesResult.data;
+      const rawFacilitiesData = facilitiesResult.data;
       const homeBaseData = homeBaseResult.data;
-      const inspectionsData = inspectionsResult.data;
+      const rawInspectionsData = inspectionsResult.data;
       const lastRoutePlan = routePlanResult.data;
+
+      // Preserve any locally queued offline edits/submissions that have not finished
+      // syncing yet so a server refresh can never overwrite or hide offline work.
+      const facilitiesData = rawFacilitiesData
+        ? await mergeFacilitiesWithOfflineQueue(accountId, rawFacilitiesData)
+        : rawFacilitiesData;
+      const inspectionsData = rawInspectionsData
+        ? await mergeInspectionsWithOfflineQueue(accountId, rawInspectionsData)
+        : rawInspectionsData;
+
+      if (!requestIsCurrent()) return;
 
       const autoRefresh = settingsData?.auto_refresh_route ?? false;
       const currentSettings = settingsData;
@@ -1734,6 +1765,7 @@ function App() {
 
       if (inspectionsData) {
         setInspections(inspectionsData);
+        void cacheAccountInspections(accountId, inspectionsData);
       }
 
       console.log('[loadData] Route plan query result:', {
@@ -1998,14 +2030,16 @@ function App() {
           const snapshot = await getAccountSnapshot(accountId, userId);
           if (!requestIsCurrent()) return;
           if (snapshot) {
-            applySnapshot(snapshot);
+            await applySnapshot(snapshot);
             hydratedLocally = true;
           } else {
             const cachedFacilities = await getOfflineFacilities(accountId);
             if (!requestIsCurrent()) return;
             if (cachedFacilities.length > 0) {
+              const mergedFacilities = await mergeFacilitiesWithOfflineQueue(accountId, cachedFacilities);
+              if (!requestIsCurrent()) return;
               stateOwnerScopeRef.current = scopeKey;
-              setFacilities(cachedFacilities);
+              setFacilities(mergedFacilities);
               hydratedLocally = true;
             }
           }
@@ -2024,15 +2058,111 @@ function App() {
     }
   };
 
+  // Pre-warm offline caches (inspection template, user signature, identity,
+  // branding, site-visit checklist template) whenever online so every field
+  // form works immediately offline even if it wasn't opened beforehand.
+  useEffect(() => {
+    if (!isOnline || !currentAccount?.id || !user?.id) return;
+    const accountId = currentAccount.id;
+    const profileId = user.id;
+
+    prefetchInspectionTemplate(accountId);
+    void cacheInspectionIdentity(profileId, {
+      fullName: user.fullName ?? null,
+      inspectionEmail: user.inspectionEmail ?? null,
+    });
+
+    void (async () => {
+      try {
+        const [sigRes, accountRes] = await Promise.all([
+          supabase
+            .from('user_signatures')
+            .select('*')
+            .eq('user_id', profileId)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('accounts')
+            .select('company_name, logo_url, site_visit_checklist')
+            .eq('id', accountId)
+            .maybeSingle(),
+        ]);
+
+        if (!sigRes.error && sigRes.data) {
+          await cacheUserSignatures(profileId, sigRes.data as any);
+        }
+        if (!accountRes.error && accountRes.data) {
+          await cacheAccountBranding(accountId, {
+            company_name: accountRes.data.company_name,
+            logo_url: accountRes.data.logo_url,
+          });
+          await cacheSiteVisitChecklistTemplate(
+            accountId,
+            normalizeChecklist(accountRes.data.site_visit_checklist),
+          );
+        }
+      } catch {
+        // Best-effort offline warmup
+      }
+    })();
+  }, [isOnline, currentAccount?.id, user?.id, user?.fullName, user?.inspectionEmail]);
+
+  const facilitiesForSyncRef = useRef(facilities);
+  facilitiesForSyncRef.current = facilities;
+  const inspectionsForSyncRef = useRef(inspections);
+  inspectionsForSyncRef.current = inspections;
+
+  // Keep in-memory facilities & inspections aligned with newly queued offline writes
+  // so Map, Route Results, Survey Mode, and Facilities Table update immediately offline.
+  useEffect(() => {
+    const accountId = currentAccount?.id;
+    if (!accountId) return;
+
+    const unsubChange = onOfflineSyncChange(() => {
+      void (async () => {
+        const currentFacs = facilitiesForSyncRef.current;
+        const currentInsps = inspectionsForSyncRef.current;
+        const [mergedFacs, mergedInsps] = await Promise.all([
+          mergeFacilitiesWithOfflineQueue(accountId, currentFacs),
+          mergeInspectionsWithOfflineQueue(accountId, currentInsps),
+        ]);
+        if (JSON.stringify(mergedFacs) !== JSON.stringify(currentFacs)) {
+          setFacilities(mergedFacs);
+        }
+        if (JSON.stringify(mergedInsps) !== JSON.stringify(currentInsps)) {
+          setInspections(mergedInsps);
+        }
+      })();
+    });
+
+    const unsubCompleted = onOfflineSyncCompleted((result) => {
+      const totalSynced =
+        result.syncedMutations + result.syncedMedia + result.syncedLdarMedia + result.syncedLegacy;
+      if (totalSynced > 0 && navigator.onLine) {
+        console.log('[loadData] Offline sync flushed items; revalidating workspace:', result);
+        lastLoadTimeRef.current = Date.now();
+        void loadData({ mode: 'background-revalidate' });
+      }
+    });
+
+    return () => {
+      unsubChange();
+      unsubCompleted();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentAccount?.id]);
+
   const wasOnlineRef = useRef(isOnline);
   useEffect(() => {
     const reconnected = isOnline && !wasOnlineRef.current;
     wasOnlineRef.current = isOnline;
 
     if (reconnected && currentAccount) {
-      console.log('[loadData] Connectivity restored; revalidating the local workspace');
+      console.log('[loadData] Connectivity restored; flushing offline queue before revalidating');
       lastLoadTimeRef.current = Date.now();
-      loadData({ mode: 'background-revalidate' });
+      void (async () => {
+        await flushAllOfflineQueues();
+        await loadData({ mode: 'background-revalidate' });
+      })();
     }
     // loadData intentionally remains outside the dependency list. It is scoped
     // to the current render and this effect should run only on connectivity or
@@ -5583,7 +5713,7 @@ function App() {
         userFullName={user?.fullName || null}
       />
 
-      <OfflineIndicator />
+      <OfflineIndicator accountId={currentAccount?.id} />
 
       {/* Floating AI assistant, bottom-right bubble. Lets the user query
           their account-wide facility data in natural language ("how many

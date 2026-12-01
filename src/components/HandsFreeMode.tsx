@@ -6,6 +6,11 @@ import {
 } from 'lucide-react';
 import { supabase, Facility, SurveyType, SurveyField, FacilitySurveyData } from '../lib/supabase';
 import { Capacitor } from '@capacitor/core';
+import {
+  enqueueFacilitySurveyData,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 
@@ -622,6 +627,15 @@ export default function HandsFreeMode({
       setSaving(true);
       setSaveError(null);
 
+      const completedAt = new Date().toISOString();
+      const entriesToSave: Array<{
+        existing?: FacilitySurveyData;
+        field_id: string;
+        value: unknown;
+        photos?: unknown;
+        completed_at: string;
+      }> = [];
+
       for (const field of voiceFields) {
         const fd = fieldData[field.id];
         if (!fd) continue;
@@ -638,32 +652,74 @@ export default function HandsFreeMode({
         }));
 
         const existing = existingData.find(d => d.field_id === field.id);
+        entriesToSave.push({
+          existing,
+          field_id: field.id,
+          value: fd.value,
+          photos: hasPhotos ? photoPayload : (existing ? existing.photos : null),
+          completed_at: completedAt,
+        });
+      }
 
-        if (existing) {
-          const { error } = await supabase
-            .from('facility_survey_data')
-            .update({
-              value: fd.value,
-              photos: hasPhotos ? photoPayload : existing.photos,
-              completed_by: userId,
-              completed_at: new Date().toISOString(),
-            })
-            .eq('id', existing.id);
-          if (error) throw error;
-        } else {
-          const { error } = await supabase
-            .from('facility_survey_data')
-            .insert({
-              facility_id: facility.id,
-              survey_type_id: surveyType.id,
-              field_id: field.id,
-              value: fd.value,
-              photos: hasPhotos ? photoPayload : null,
-              completed_by: userId,
-              completed_at: new Date().toISOString(),
-            });
-          if (error) throw error;
+      const queueOffline = async () => {
+        await enqueueFacilitySurveyData({
+          accountId: facility.account_id || surveyType.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          surveyTypeId: surveyType.id,
+          surveyTypeName: surveyType.name,
+          userId,
+          entries: entriesToSave.map(item => ({
+            existingId: item.existing?.id ?? null,
+            field_id: item.field_id,
+            value: item.value,
+            photos: item.photos,
+            completed_at: item.completed_at,
+          })),
+        });
+        setSaved(true);
+        onSaved?.();
+      };
+
+      if (isOfflineNow()) {
+        await queueOffline();
+        return;
+      }
+
+      try {
+        for (const item of entriesToSave) {
+          if (item.existing) {
+            const { error } = await supabase
+              .from('facility_survey_data')
+              .update({
+                value: item.value,
+                photos: item.photos,
+                completed_by: userId,
+                completed_at: item.completed_at,
+              })
+              .eq('id', item.existing.id);
+            if (error) throw error;
+          } else {
+            const { error } = await supabase
+              .from('facility_survey_data')
+              .insert({
+                facility_id: facility.id,
+                survey_type_id: surveyType.id,
+                field_id: item.field_id,
+                value: item.value,
+                photos: item.photos,
+                completed_by: userId,
+                completed_at: item.completed_at,
+              });
+            if (error) throw error;
+          }
         }
+      } catch (saveErr) {
+        if (isOfflineOrNetworkError(saveErr)) {
+          await queueOffline();
+          return;
+        }
+        throw saveErr;
       }
 
       setSaved(true);

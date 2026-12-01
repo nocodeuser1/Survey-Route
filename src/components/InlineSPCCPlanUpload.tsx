@@ -3,6 +3,11 @@ import { Upload, FileText, Calendar, X } from 'lucide-react';
 import { supabase, type SPCCPlan, type Facility } from '../lib/supabase';
 import { compressPDF, formatBytesMB } from '../utils/compressPDF';
 import { buildPlanStoragePath, getBermShortLabel } from '../utils/spccPlans';
+import {
+  enqueueSpccPlanPdfUpload,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 /**
  * Inline drag-and-drop upload zone for a single SPCC plan row (one berm).
@@ -165,6 +170,30 @@ export default function InlineSPCCPlanUpload({
         kind: 'plan',
         date: peStampDate,
       });
+
+      const queuePdfOffline = async () => {
+        await enqueueSpccPlanPdfUpload({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          spccPlanId: plan.id,
+          bermIndex: plan.berm_index,
+          storagePath: fileName,
+          peStampDate,
+          fileName: staged.name,
+          blob: staged.blob,
+        });
+        plan.pe_stamp_date = peStampDate;
+        plan.workflow_status = 'pe_stamped';
+        plan.management_signature_applied_at = null;
+        onUploaded();
+      };
+
+      if (isOfflineNow()) {
+        await queuePdfOffline();
+        return;
+      }
+
       // upsert:true so the Replace flow can overwrite the prior PDF at the
       // same deterministic storage path. Without it Supabase returns "The
       // resource already exists" the moment a user tries to swap the file.
@@ -201,6 +230,35 @@ export default function InlineSPCCPlanUpload({
 
       onUploaded();
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        try {
+          const fileName = buildPlanStoragePath({
+            facilityId: facility.id,
+            bermIndex: plan.berm_index,
+            facility,
+            kind: 'plan',
+            date: peStampDate,
+          });
+          await enqueueSpccPlanPdfUpload({
+            accountId: facility.account_id || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            spccPlanId: plan.id,
+            bermIndex: plan.berm_index,
+            storagePath: fileName,
+            peStampDate,
+            fileName: staged.name,
+            blob: staged.blob,
+          });
+          plan.pe_stamp_date = peStampDate;
+          plan.workflow_status = 'pe_stamped';
+          plan.management_signature_applied_at = null;
+          onUploaded();
+          return;
+        } catch {
+          // fall through
+        }
+      }
       console.error('Error uploading SPCC plan:', err);
       setError(err.message || 'Failed to upload plan.');
     } finally {

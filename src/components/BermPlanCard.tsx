@@ -27,6 +27,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { FilePlus2, RefreshCw } from 'lucide-react';
 import { stampManagementSignature, NoSignaturePagesFoundError } from '../utils/managementSignaturePDF';
 import ManagementSignaturePagePickerModal from './ManagementSignaturePagePickerModal';
+import {
+  enqueueSpccPlanPatch,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 /** Parse mm/dd/yy or mm/dd/yyyy → ISO YYYY-MM-DD. Mirrors the helper used in
  *  SPCCPlanDetailModal so the per-berm and facility-level visit-date editors
@@ -175,7 +180,24 @@ export default function BermPlanCard({
       return;
     }
     setSavingLabel(true);
+    const queueOffline = async () => {
+      await enqueueSpccPlanPatch({
+        accountId: facility.account_id || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        planId: plan.id,
+        patch: { berm_label: next },
+        label: `Berm label · ${facility.name}`,
+      });
+      plan.berm_label = next;
+      setEditingLabel(false);
+      onPlanChange();
+    };
     try {
+      if (isOfflineNow()) {
+        await queueOffline();
+        return;
+      }
       const { error } = await supabase
         .from('spcc_plans')
         .update({ berm_label: next })
@@ -184,6 +206,10 @@ export default function BermPlanCard({
       setEditingLabel(false);
       onPlanChange();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueOffline();
+        return;
+      }
       console.error('Error saving berm label:', err);
     } finally {
       setSavingLabel(false);
@@ -196,7 +222,24 @@ export default function BermPlanCard({
       return;
     }
     setSavingPeDate(true);
+    const queueOffline = async () => {
+      await enqueueSpccPlanPatch({
+        accountId: facility.account_id || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        planId: plan.id,
+        patch: { pe_stamp_date: peDateDraft || null },
+        label: `PE stamp date · ${facility.name}`,
+      });
+      plan.pe_stamp_date = peDateDraft || null;
+      setEditingPeDate(false);
+      onPlanChange();
+    };
     try {
+      if (isOfflineNow()) {
+        await queueOffline();
+        return;
+      }
       const { error } = await supabase
         .from('spcc_plans')
         .update({ pe_stamp_date: peDateDraft || null })
@@ -205,6 +248,10 @@ export default function BermPlanCard({
       setEditingPeDate(false);
       onPlanChange();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueOffline();
+        return;
+      }
       console.error('Error saving PE stamp date:', err);
     } finally {
       setSavingPeDate(false);
@@ -435,9 +482,28 @@ export default function BermPlanCard({
     setPhotosTaken(newVal);
     if (seedDate) setVisitDateInput(formatDateMmddyy(seedDate));
 
+    const updateData: Record<string, any> = { photos_taken: newVal };
+    if (seedDate) updateData.field_visit_date = seedDate;
+
+    const queueToggleOffline = async () => {
+      await enqueueSpccPlanPatch({
+        accountId: facility.account_id || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        planId: plan.id,
+        patch: updateData,
+        label: `Berm photos · ${facility.name}`,
+      });
+      plan.photos_taken = newVal;
+      if (seedDate) plan.field_visit_date = seedDate;
+      onPlanChange();
+    };
+
     try {
-      const updateData: Record<string, any> = { photos_taken: newVal };
-      if (seedDate) updateData.field_visit_date = seedDate;
+      if (isOfflineNow()) {
+        await queueToggleOffline();
+        return;
+      }
       const { error } = await supabase
         .from('spcc_plans')
         .update(updateData)
@@ -445,6 +511,10 @@ export default function BermPlanCard({
       if (error) throw error;
       onPlanChange();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueToggleOffline();
+        return;
+      }
       console.error('Error toggling per-berm photos_taken:', err);
       // Revert on failure.
       setPhotosTaken(!newVal);
@@ -460,7 +530,23 @@ export default function BermPlanCard({
 
     if (trimmed === '') {
       if (!plan.field_visit_date) return;
+      const queueClearOffline = async () => {
+        await enqueueSpccPlanPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          planId: plan.id,
+          patch: { field_visit_date: null },
+          label: `Clear berm visit date · ${facility.name}`,
+        });
+        plan.field_visit_date = null;
+        onPlanChange();
+      };
       try {
+        if (isOfflineNow()) {
+          await queueClearOffline();
+          return;
+        }
         const { error } = await supabase
           .from('spcc_plans')
           .update({ field_visit_date: null })
@@ -468,6 +554,10 @@ export default function BermPlanCard({
         if (error) throw error;
         onPlanChange();
       } catch (err) {
+        if (isOfflineOrNetworkError(err)) {
+          await queueClearOffline();
+          return;
+        }
         console.error('Error clearing per-berm visit date:', err);
         setVisitDateInput(plan.field_visit_date ? formatDateMmddyy(plan.field_visit_date) : '');
       }
@@ -499,7 +589,25 @@ export default function BermPlanCard({
       photos_taken: true,
     };
 
+    const queueDateOffline = async () => {
+      await enqueueSpccPlanPatch({
+        accountId: facility.account_id || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        planId: plan.id,
+        patch: updateData,
+        label: `Berm visit date · ${facility.name}`,
+      });
+      plan.field_visit_date = parsedIso;
+      plan.photos_taken = true;
+      onPlanChange();
+    };
+
     try {
+      if (isOfflineNow()) {
+        await queueDateOffline();
+        return;
+      }
       const { error } = await supabase
         .from('spcc_plans')
         .update(updateData)
@@ -507,6 +615,10 @@ export default function BermPlanCard({
       if (error) throw error;
       onPlanChange();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueDateOffline();
+        return;
+      }
       console.error('Error saving per-berm visit date:', err);
       setVisitDateInput(plan.field_visit_date ? formatDateMmddyy(plan.field_visit_date) : '');
       setPhotosTaken(plan.photos_taken);

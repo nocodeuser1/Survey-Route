@@ -2,6 +2,11 @@ import { useState, useEffect } from 'react';
 import { Save, FolderOpen, Edit2, Trash2, X, Check, Clock } from 'lucide-react';
 import { supabase, RoutePlan } from '../lib/supabase';
 import LoadingSpinner from './LoadingSpinner';
+import {
+  cacheAccountSavedRoutes,
+  getCachedAccountSavedRoutes,
+  isOfflineNow,
+} from '../lib/offlineSyncEngine';
 
 interface SavedRoutesManagerProps {
   accountId: string;
@@ -77,6 +82,12 @@ export default function SavedRoutesManager({
     // "No saved routes yet" flash while the query is in flight.
     setIsLoading(true);
     try {
+      const cached = await getCachedAccountSavedRoutes(accountId);
+      if (cached.length > 0 || isOfflineNow()) {
+        setSavedRoutes(cached);
+      }
+      if (isOfflineNow()) return;
+
       const { data, error } = await supabase
         .from('route_plans')
         .select('*')
@@ -84,7 +95,9 @@ export default function SavedRoutesManager({
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      setSavedRoutes(data || []);
+      const loaded = (data || []) as RoutePlan[];
+      setSavedRoutes(loaded);
+      void cacheAccountSavedRoutes(accountId, loaded);
     } catch (err) {
       console.error('Error loading saved routes:', err);
     } finally {

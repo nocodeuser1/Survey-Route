@@ -1,23 +1,24 @@
-import { supabase } from './supabase';
-import { flushLdarMediaQueue } from './ldarOfflineMedia';
 import {
-  getSyncQueue,
-  removeSyncQueueEntry,
-  updateSyncQueueEntry,
   addToSyncQueue,
-  saveFacility,
-  saveRoutePlan,
-  saveHomeBase,
   deleteFacility,
-  deleteRoutePlan,
   deleteHomeBase,
+  deleteRoutePlan,
+  getSyncQueue,
+  requestPersistentStorage,
+  saveFacility,
+  saveHomeBase,
+  saveRoutePlan,
+  updateSyncQueueEntry,
   type SyncQueueEntry,
 } from './offlineDb';
-import type { Facility, RoutePlan, HomeBase } from './supabase';
+import { onLdarMediaQueueChange } from './ldarOfflineMedia';
+import {
+  flushAllOfflineQueues,
+  notifyOfflineSyncChange,
+  onOfflineSyncChange,
+} from './offlineSyncEngine';
+import type { Facility, HomeBase, RoutePlan } from './supabase';
 
-const MAX_RETRIES = 5;
-let isSyncing = false;
-let syncListeners: Array<() => void> = [];
 let syncFailedListeners: Array<(entry: SyncQueueEntry) => void> = [];
 
 export function onSyncFailed(listener: (entry: SyncQueueEntry) => void): () => void {
@@ -28,14 +29,12 @@ export function onSyncFailed(listener: (entry: SyncQueueEntry) => void): () => v
 }
 
 export function onSyncChange(listener: () => void): () => void {
-  syncListeners.push(listener);
+  const unsubUnified = onOfflineSyncChange(listener);
+  const unsubLdar = onLdarMediaQueueChange(listener);
   return () => {
-    syncListeners = syncListeners.filter((l) => l !== listener);
+    unsubUnified();
+    unsubLdar();
   };
-}
-
-function notifySyncListeners(): void {
-  syncListeners.forEach((l) => l());
 }
 
 /**
@@ -45,9 +44,8 @@ function notifySyncListeners(): void {
 export async function queueRouteChange(
   table: SyncQueueEntry['table'],
   operation: SyncQueueEntry['operation'],
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
 ): Promise<void> {
-  // Save locally first (optimistic update)
   if (operation === 'upsert') {
     switch (table) {
       case 'facilities':
@@ -74,157 +72,102 @@ export async function queueRouteChange(
     }
   }
 
-  // Deduplicate: update existing pending entry for same table+record instead of creating a new one
   const recordId = data.id as string | undefined;
   if (recordId) {
     const queue = await getSyncQueue();
     const existing = queue.find(
-      (e) => e.table === table && (e.data as Record<string, unknown>).id === recordId
+      (e) => e.table === table && (e.data as Record<string, unknown>).id === recordId,
     );
     if (existing) {
-      await updateSyncQueueEntry({ ...existing, operation, data, timestamp: Date.now() });
-      notifySyncListeners();
-      if (navigator.onLine) processQueue();
+      await updateSyncQueueEntry({
+        ...existing,
+        operation,
+        data,
+        timestamp: Date.now(),
+        status: 'pending',
+        retries: 0,
+        lastError: null,
+      });
+      notifyOfflineSyncChange();
+      if (navigator.onLine) void flushAllOfflineQueues();
       return;
     }
   }
 
-  // Add to sync queue
   await addToSyncQueue({ table, operation, data });
-  notifySyncListeners();
+  notifyOfflineSyncChange();
 
-  // Try to sync immediately if online
   if (navigator.onLine) {
-    processQueue();
+    void flushAllOfflineQueues();
   }
 }
 
 /**
- * Process all pending sync queue entries.
- * Uses last-write-wins conflict resolution based on timestamps.
+ * Process all pending offline queues (forms, photos/media, LDAR, route progress, legacy).
  */
-export async function processQueue(): Promise<{ processed: number; failed: number }> {
-  if (isSyncing) return { processed: 0, failed: 0 };
-  isSyncing = true;
-
-  let processed = 0;
-  let failed = 0;
-
-  try {
-    const queue = await getSyncQueue();
-
-    for (const entry of queue) {
-      if (entry.retries >= MAX_RETRIES) {
-        console.warn(
-          `[syncQueue] Permanently failed sync entry after ${MAX_RETRIES} retries:`,
-          { table: entry.table, operation: entry.operation, id: (entry.data as Record<string, unknown>).id }
-        );
-        syncFailedListeners.forEach((l) => l(entry));
-        await removeSyncQueueEntry(entry.id);
-        failed++;
-        continue;
-      }
-
-      try {
-        await processEntry(entry);
-        await removeSyncQueueEntry(entry.id);
-        processed++;
-      } catch {
-        // Increment retry count on failure
-        await updateSyncQueueEntry({ ...entry, retries: entry.retries + 1 });
-        failed++;
-      }
-    }
-  } finally {
-    isSyncing = false;
-    if (processed > 0) {
-      notifySyncListeners();
-    }
-  }
-
-  return { processed, failed };
-}
-
-async function processEntry(entry: SyncQueueEntry): Promise<void> {
-  const { table, operation, data, timestamp } = entry;
-  const supabaseTable = getSupabaseTable(table);
-
-  if (operation === 'delete') {
-    const { error } = await supabase.from(supabaseTable).delete().eq('id', data.id as string);
-    if (error) throw error;
-    return;
-  }
-
-  // Upsert with last-write-wins conflict resolution
-  // Check server version first
-  const { data: serverRecord, error: fetchError } = await supabase
-    .from(supabaseTable)
-    .select('*')
-    .eq('id', data.id as string)
-    .maybeSingle();
-
-  if (fetchError) throw fetchError;
-
-  if (serverRecord) {
-    // Compare timestamps for conflict resolution (last-write-wins)
-    const serverTime = new Date(
-      (serverRecord as Record<string, string>).updated_at ||
-      (serverRecord as Record<string, string>).created_at
-    ).getTime();
-    if (serverTime > timestamp) {
-      // Server version is newer - skip this update (server wins)
-      return;
-    }
-  }
-
-  // Our version is newer or record doesn't exist on server - push our changes
-  const cleanData: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(data)) {
-    if (!key.startsWith('_')) {
-      cleanData[key] = value;
-    }
-  }
-
-  const { error } = await supabase
-    .from(supabaseTable)
-    .upsert(cleanData, { onConflict: 'id' });
-
-  if (error) throw error;
-}
-
-function getSupabaseTable(table: SyncQueueEntry['table']): string {
-  switch (table) {
-    case 'facilities': return 'facilities';
-    case 'route_plans': return 'route_plans';
-    case 'home_bases': return 'home_bases';
-  }
+export async function processQueue(options?: { force?: boolean }): Promise<{ processed: number; failed: number }> {
+  const res = await flushAllOfflineQueues(options);
+  return {
+    processed: res.syncedMutations + res.syncedMedia + res.syncedLdarMedia + res.syncedLegacy,
+    failed: res.failed,
+  };
 }
 
 /**
- * Set up automatic sync when coming back online.
+ * Set up automatic sync across desktop & mobile web browsers (including iOS Safari
+ * resume after lock, desktop tab focus, Background Sync messages from sw.js, and
+ * periodic retry heartbeat).
  */
 export function initAutoSync(): () => void {
-  const handleOnline = () => {
-    processQueue();
-    void flushLdarMediaQueue();
+  // Ask the browser to persist IndexedDB so queued forms & photos survive storage pressure.
+  void requestPersistentStorage();
+
+  const triggerSync = (force = false) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      void flushAllOfflineQueues({ force });
+    }
+  };
+
+  const handleOnline = () => triggerSync(false);
+  const handleVisibilityChange = () => {
+    if (!document.hidden) triggerSync(false);
+  };
+  const handlePageShow = () => triggerSync(false);
+  const handleFocus = () => triggerSync(false);
+
+  const handleSwMessage = (event: MessageEvent) => {
+    if (event.data && event.data.type === 'FLUSH_OFFLINE_SYNC') {
+      triggerSync(false);
+    }
   };
 
   window.addEventListener('online', handleOnline);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('pageshow', handlePageShow);
+  window.addEventListener('focus', handleFocus);
 
-  if (navigator.onLine) {
-    void flushLdarMediaQueue();
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
   }
 
-  // Also try to sync periodically when online (every 30 seconds)
-  const interval = setInterval(() => {
-    if (navigator.onLine) {
-      processQueue();
-      void flushLdarMediaQueue();
-    }
+  // Attempt an initial flush shortly after startup if online
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    void flushAllOfflineQueues();
+  }
+
+  // Periodic retry heartbeat (respects exponential backoff per entry)
+  const interval = window.setInterval(() => {
+    triggerSync(false);
   }, 30_000);
 
   return () => {
     window.removeEventListener('online', handleOnline);
-    clearInterval(interval);
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pageshow', handlePageShow);
+    window.removeEventListener('focus', handleFocus);
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    }
+    window.clearInterval(interval);
   };
 }

@@ -16,6 +16,13 @@ import {
   type ChecklistItem,
   type ChecklistProgress,
 } from '../utils/siteVisitChecklist';
+import {
+  cacheSiteVisitChecklistTemplate,
+  enqueueFacilityPatch,
+  getCachedSiteVisitChecklistTemplate,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 interface SiteVisitChecklistProps {
   facility: Facility;
@@ -64,6 +71,16 @@ export default function SiteVisitChecklist({ facility, defaultOpen = false, onCh
         return;
       }
       try {
+        const cached = await getCachedSiteVisitChecklistTemplate(currentAccount.id);
+        if (!cancelled && cached) {
+          setItems(cached);
+          setLoading(false);
+        }
+        if (isOfflineNow()) {
+          if (!cancelled && !cached) setItems(normalizeChecklist(undefined));
+          if (!cancelled) setLoading(false);
+          return;
+        }
         const { data, error: err } = await supabase
           .from('accounts')
           .select('site_visit_checklist')
@@ -71,10 +88,15 @@ export default function SiteVisitChecklist({ facility, defaultOpen = false, onCh
           .maybeSingle();
         if (cancelled) return;
         if (err) throw err;
-        setItems(normalizeChecklist(data?.site_visit_checklist));
+        const normalized = normalizeChecklist(data?.site_visit_checklist);
+        setItems(normalized);
+        void cacheSiteVisitChecklistTemplate(currentAccount.id, normalized);
       } catch (err) {
         console.error('[SiteVisitChecklist] template load failed:', err);
-        if (!cancelled) setItems(normalizeChecklist(undefined));
+        if (!cancelled) {
+          const cached = await getCachedSiteVisitChecklistTemplate(currentAccount.id);
+          if (!cancelled) setItems(cached ?? normalizeChecklist(undefined));
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -93,7 +115,28 @@ export default function SiteVisitChecklist({ facility, defaultOpen = false, onCh
     setProgress(next);
     setBusyId(busyItemId);
     setError(null);
+
+    const queueChecklistOffline = async () => {
+      await enqueueFacilityPatch({
+        accountId: currentAccount?.id || facility.account_id || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        patch: { site_visit_checklist_progress: next as Record<string, string> },
+        label: `Site visit checklist · ${facility.name}`,
+      });
+      Object.assign(facility, { site_visit_checklist_progress: next });
+      if (isCurrent()) {
+        onChange?.();
+        if (busyItemId === '__reset__') setResetEpoch(value => value + 1);
+      }
+    };
+
     try {
+      if (isOfflineNow()) {
+        await queueChecklistOffline();
+        return true;
+      }
+
       const { error: err } = await supabase
         .from('facilities')
         .update({ site_visit_checklist_progress: next })
@@ -109,6 +152,14 @@ export default function SiteVisitChecklist({ facility, defaultOpen = false, onCh
       }
       return true;
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        try {
+          await queueChecklistOffline();
+          return true;
+        } catch {
+          // fall through to revert
+        }
+      }
       console.error('[SiteVisitChecklist] save failed:', err);
       // A slow failure for a previous facility must not replace the next one.
       if (isCurrent()) {

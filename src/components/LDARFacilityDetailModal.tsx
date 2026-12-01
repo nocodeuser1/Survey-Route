@@ -52,6 +52,15 @@ import {
   normalizeLdarInventory,
 } from '../utils/ldar';
 import { formatDate } from '../utils/dateUtils';
+import {
+  enqueueFacilityPatch,
+  getCachedAccountLdarLeaks,
+  getCachedAccountLdarSurveys,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  mergeLdarLeaksWithOfflineQueue,
+  mergeLdarSurveysWithOfflineQueue,
+} from '../lib/offlineSyncEngine';
 
 interface LDARFacilityDetailModalProps {
   facility: Facility;
@@ -160,6 +169,19 @@ export default function LDARFacilityDetailModal({
   const loadRecords = async () => {
     setLoadingRecords(true);
     try {
+      const [cachedSurveys, cachedLeaks] = await Promise.all([
+        getCachedAccountLdarSurveys(accountId),
+        getCachedAccountLdarLeaks(accountId),
+      ]);
+      const [localSurveys, localLeaks] = await Promise.all([
+        mergeLdarSurveysWithOfflineQueue(accountId, cachedSurveys.filter(s => s.facility_id === facility.id), facility.id),
+        mergeLdarLeaksWithOfflineQueue(accountId, cachedLeaks.filter(l => l.facility_id === facility.id), facility.id),
+      ]);
+      if (localSurveys.length > 0 || isOfflineNow()) setSurveys(localSurveys);
+      if (localLeaks.length > 0 || isOfflineNow()) setLeaks(localLeaks);
+
+      if (isOfflineNow()) return;
+
       const [survRes, leakRes] = await Promise.all([
         supabase
           .from('ldar_surveys')
@@ -172,8 +194,14 @@ export default function LDARFacilityDetailModal({
           .eq('facility_id', facility.id)
           .order('detected_at', { ascending: false }),
       ]);
-      if (survRes.data) setSurveys(survRes.data as LDARSurvey[]);
-      if (leakRes.data) setLeaks(leakRes.data as LDARLeak[]);
+      if (survRes.data) {
+        setSurveys(await mergeLdarSurveysWithOfflineQueue(accountId, survRes.data as LDARSurvey[], facility.id));
+      }
+      if (leakRes.data) {
+        setLeaks(await mergeLdarLeaksWithOfflineQueue(accountId, leakRes.data as LDARLeak[], facility.id));
+      }
+    } catch {
+      // Keep local cached records already hydrated above.
     } finally {
       setLoadingRecords(false);
     }
@@ -278,13 +306,61 @@ export default function LDARFacilityDetailModal({
         ldar_applicable_regulations: regulations,
       };
 
+      const applyScheduleSaved = () => {
+        Object.assign(facility, patch);
+        onFacilityUpdated(patch);
+        setScheduleSavedToast(true);
+        setTimeout(() => setScheduleSavedToast(false), 2500);
+      };
+
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `LDAR schedule · ${facility.name}`,
+        });
+        applyScheduleSaved();
+        return;
+      }
+
       const { error } = await supabase.from('facilities').update(patch).eq('id', facility.id);
       if (error) throw error;
-      Object.assign(facility, patch);
-      onFacilityUpdated(patch);
-      setScheduleSavedToast(true);
-      setTimeout(() => setScheduleSavedToast(false), 2500);
+      applyScheduleSaved();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        let computedNext = nextSurveyDue || null;
+        let computedWindow: string | null = null;
+        if (frequency !== 'exempt' && lastSurveyDate) {
+          const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
+          if (!computedNext) computedNext = addDaysToIso(lastSurveyDate, cfg.dueDays);
+          computedWindow = addDaysToIso(lastSurveyDate, cfg.windowOpenDays);
+        }
+        const patch: Partial<Facility> = {
+          ldar_survey_frequency: frequency,
+          ldar_primary_method: primaryMethod,
+          ldar_facility_type: facilityType,
+          ldar_region_basin: regionBasin.trim() || null,
+          ldar_last_survey_date: lastSurveyDate || null,
+          ldar_next_survey_due: frequency === 'exempt' ? null : computedNext,
+          ldar_earliest_window_date: frequency === 'exempt' ? null : computedWindow,
+          ldar_planned_shutdown_date: plannedShutdownDate || null,
+          ldar_applicable_regulations: regulations,
+        };
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `LDAR schedule · ${facility.name}`,
+        });
+        Object.assign(facility, patch);
+        onFacilityUpdated(patch);
+        setScheduleSavedToast(true);
+        setTimeout(() => setScheduleSavedToast(false), 2500);
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to save LDAR schedule.';
       setSaveError(
         /column .*ldar_.* does not exist|PGRST204/i.test(msg)
@@ -299,23 +375,48 @@ export default function LDARFacilityDetailModal({
   const handleSaveInventory = async () => {
     setSavingInventory(true);
     setSaveError(null);
-    try {
-      const inv = {
-        sub_facilities: subFacilities,
-        equipment_units: equipmentUnits,
-        component_counts: componentCounts,
-      };
-      const { error } = await supabase
-        .from('facilities')
-        .update({ ldar_equipment_inventory: inv })
-        .eq('id', facility.id);
-      if (error) throw error;
+    const inv = {
+      sub_facilities: subFacilities,
+      equipment_units: equipmentUnits,
+      component_counts: componentCounts,
+    };
+    const applyInvSaved = () => {
       facility.ldar_equipment_inventory = inv;
       setHasSavedCounts(true);
       onFacilityUpdated({ ldar_equipment_inventory: inv });
       setInventorySavedToast(true);
       setTimeout(() => setInventorySavedToast(false), 2500);
+    };
+    try {
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { ldar_equipment_inventory: inv },
+          label: `LDAR inventory · ${facility.name}`,
+        });
+        applyInvSaved();
+        return;
+      }
+      const { error } = await supabase
+        .from('facilities')
+        .update({ ldar_equipment_inventory: inv })
+        .eq('id', facility.id);
+      if (error) throw error;
+      applyInvSaved();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { ldar_equipment_inventory: inv },
+          label: `LDAR inventory · ${facility.name}`,
+        });
+        applyInvSaved();
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to save LDAR inventory.';
       setSaveError(
         /column .*ldar_equipment_inventory.* does not exist|PGRST204/i.test(msg)

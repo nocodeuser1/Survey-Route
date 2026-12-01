@@ -3,6 +3,13 @@ import { supabase, SurveyType, SurveyField, FacilitySurveyData } from '../lib/su
 import { useOnlineStatus } from './useOnlineStatus';
 import { useAuth } from '../contexts/AuthContext';
 import { canUserAccessLdarMode } from '../utils/ldar';
+import {
+  cacheAccountSurveyTypes,
+  getCachedAccountSurveyTypes,
+  mergeSurveyDataWithOfflineQueue,
+  onOfflineSyncChange,
+  onOfflineSyncCompleted,
+} from '../lib/offlineSyncEngine';
 
 interface UseSurveyTypesResult {
   surveyTypes: SurveyType[];
@@ -36,6 +43,24 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
       setLoading(false);
       return;
     }
+
+    // Hydrate from IndexedDB cache first so custom survey modes and fields work offline.
+    try {
+      const cached = await getCachedAccountSurveyTypes(accountId);
+      if (cached) {
+        setSurveyTypes(cached.surveyTypes || []);
+        const map = new Map<string, SurveyField[]>();
+        for (const [typeId, fields] of Object.entries(cached.fieldsByType || {})) {
+          map.set(typeId, fields);
+        }
+        setAllFields(map);
+        const mergedData = await mergeSurveyDataWithOfflineQueue(accountId, cached.surveyData || []);
+        setAllSurveyData(mergedData);
+      }
+    } catch {
+      // ignore cache errors
+    }
+
     if (!isOnline) {
       setLoading(false);
       return;
@@ -53,11 +78,14 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
         .order('sort_order', { ascending: true });
 
       if (typesError) throw typesError;
-      setSurveyTypes(types || []);
+      const loadedTypes = types || [];
+      setSurveyTypes(loadedTypes);
 
       // Load fields for all enabled types
-      if (types && types.length > 0) {
-        const typeIds = types.map(t => t.id);
+      const fieldsMap = new Map<string, SurveyField[]>();
+      const fieldsRecord: Record<string, SurveyField[]> = {};
+      if (loadedTypes.length > 0) {
+        const typeIds = loadedTypes.map(t => t.id);
         const { data: fields, error: fieldsError } = await supabase
           .from('survey_fields')
           .select('*')
@@ -66,14 +94,20 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
 
         if (fieldsError) throw fieldsError;
 
-        const fieldsMap = new Map<string, SurveyField[]>();
         for (const typeId of typeIds) {
-          fieldsMap.set(typeId, (fields || []).filter(f => f.survey_type_id === typeId));
+          const list = (fields || []).filter(f => f.survey_type_id === typeId);
+          fieldsMap.set(typeId, list);
+          fieldsRecord[typeId] = list;
         }
-        setAllFields(fieldsMap);
-      } else {
-        setAllFields(new Map());
       }
+      setAllFields(fieldsMap);
+
+      const existingCached = await getCachedAccountSurveyTypes(accountId);
+      void cacheAccountSurveyTypes(accountId, {
+        surveyTypes: loadedTypes,
+        fieldsByType: fieldsRecord,
+        surveyData: existingCached?.surveyData || [],
+      });
     } catch (err: any) {
       console.error('[useSurveyTypes] Error loading survey types:', err);
       setError(err.message || 'Failed to load survey types');
@@ -83,14 +117,33 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
   }, [accountId, isOnline]);
 
   const loadSurveyData = useCallback(async () => {
-    if (!accountId || !isOnline) return;
+    if (!accountId) return;
+    if (!isOnline) {
+      try {
+        const cached = await getCachedAccountSurveyTypes(accountId);
+        const merged = await mergeSurveyDataWithOfflineQueue(accountId, cached?.surveyData || []);
+        setAllSurveyData(merged);
+      } catch {
+        // ignore
+      }
+      return;
+    }
     try {
       const { data, error: dataError } = await supabase
         .from('facility_survey_data')
         .select('*');
 
       if (dataError) throw dataError;
-      setAllSurveyData(data || []);
+      const merged = await mergeSurveyDataWithOfflineQueue(accountId, (data || []) as FacilitySurveyData[]);
+      setAllSurveyData(merged);
+
+      const existingCached = await getCachedAccountSurveyTypes(accountId);
+      if (existingCached) {
+        void cacheAccountSurveyTypes(accountId, {
+          ...existingCached,
+          surveyData: merged,
+        });
+      }
     } catch (err: any) {
       console.error('[useSurveyTypes] Error loading survey data:', err);
     }
@@ -100,6 +153,21 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
     loadSurveyTypes();
     loadSurveyData();
   }, [loadSurveyTypes, loadSurveyData]);
+
+  useEffect(() => {
+    const unsubChange = onOfflineSyncChange(() => {
+      void loadSurveyData();
+    });
+    const unsubComplete = onOfflineSyncCompleted((res) => {
+      if (res.syncedMutations > 0 && isOnline) {
+        void loadSurveyData();
+      }
+    });
+    return () => {
+      unsubChange();
+      unsubComplete();
+    };
+  }, [isOnline, loadSurveyData]);
 
   const getFieldsForType = useCallback((surveyTypeId: string): SurveyField[] => {
     return allFields.get(surveyTypeId) || [];

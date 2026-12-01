@@ -4,6 +4,18 @@ import LDARFacilityDetailModal from './LDARFacilityDetailModal';
 import { useFacilityIdLabel } from '../hooks/useFacilityIdLabel';
 import { createPortal } from 'react-dom';
 import {
+  cacheFacilitySpccPlans,
+  enqueueFacilityPatch,
+  enqueueInspectionDelete,
+  enqueueSpccPlanPatch,
+  getCachedAccountInspections,
+  getCachedFacilitySpccPlans,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  mergeInspectionsWithOfflineQueue,
+  mergeSpccPlansWithOfflineQueue,
+} from '../lib/offlineSyncEngine';
+import {
   X,
   FileText,
   Plus,
@@ -369,7 +381,20 @@ export default function FacilityDetailModal({
 
   const loadInspections = async () => {
     const facilityId = facility.id;
+    const effectiveAccountId = facility.account_id || accountId;
     try {
+      if (effectiveAccountId) {
+        const cached = await getCachedAccountInspections(effectiveAccountId);
+        const mergedLocal = await mergeInspectionsWithOfflineQueue(effectiveAccountId, cached);
+        const forFac = mergedLocal.filter(i => i.facility_id === facilityId);
+        if (currentFacilityIdRef.current !== facilityId) return;
+        if (forFac.length > 0 || isOfflineNow()) {
+          setInspections(forFac);
+          setInspectionsFacilityId(facilityId);
+        }
+      }
+      if (isOfflineNow()) return;
+
       const { data, error } = await supabase
         .from('inspections')
         .select('*')
@@ -379,11 +404,25 @@ export default function FacilityDetailModal({
       if (error) throw error;
       // Ignore a slow response for a facility the user already moved off of.
       if (currentFacilityIdRef.current !== facilityId) return;
-      setInspections(data || []);
+      const serverRows = (data || []) as Inspection[];
+      if (effectiveAccountId) {
+        const merged = await mergeInspectionsWithOfflineQueue(effectiveAccountId, serverRows);
+        if (currentFacilityIdRef.current !== facilityId) return;
+        setInspections(merged.filter(i => i.facility_id === facilityId));
+      } else {
+        setInspections(serverRows);
+      }
     } catch (err) {
       console.error('Error loading inspections:', err);
       if (currentFacilityIdRef.current !== facilityId) return;
-      setInspections([]);
+      if (effectiveAccountId) {
+        const cached = await getCachedAccountInspections(effectiveAccountId);
+        const merged = await mergeInspectionsWithOfflineQueue(effectiveAccountId, cached);
+        if (currentFacilityIdRef.current !== facilityId) return;
+        setInspections(merged.filter(i => i.facility_id === facilityId));
+      } else {
+        setInspections([]);
+      }
     }
     setInspectionsFacilityId(facilityId);
   };
@@ -638,11 +677,29 @@ export default function FacilityDetailModal({
     }
 
     try {
+      if (isOfflineNow()) {
+        await enqueueInspectionDelete({
+          accountId: facility.account_id || '',
+          facilityName: facility.name,
+          inspectionId,
+        });
+        await loadInspections();
+        return;
+      }
       const { error } = await supabase.from('inspections').delete().eq('id', inspectionId);
 
       if (error) throw error;
       await loadInspections();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueInspectionDelete({
+          accountId: facility.account_id || '',
+          facilityName: facility.name,
+          inspectionId,
+        });
+        await loadInspections();
+        return;
+      }
       console.error('Error deleting inspection:', err);
       alert('Failed to delete inspection');
     }
@@ -679,21 +736,39 @@ export default function FacilityDetailModal({
 
   const refetchBermPlans = useCallback(async () => {
     try {
+      const cached = await getCachedFacilitySpccPlans(facility.id);
+      if (cached.length > 0 || isOfflineNow()) {
+        setBermPlans(await mergeSpccPlansWithOfflineQueue(facility.account_id || '', cached));
+        setBermPlansError(null);
+      }
+      if (isOfflineNow()) return;
+
       const { data, error } = await supabase
         .from('spcc_plans')
         .select('*')
         .eq('facility_id', facility.id)
         .order('berm_index', { ascending: true });
       if (error) throw error;
-      setBermPlans((data || []) as SPCCPlan[]);
+      const merged = await mergeSpccPlansWithOfflineQueue(
+        facility.account_id || '',
+        (data || []) as SPCCPlan[],
+      );
+      setBermPlans(merged);
+      void cacheFacilitySpccPlans(facility.id, merged);
       setBermPlansError(null);
     } catch (err: any) {
       console.error('[FacilityDetailModal] Error loading berm plans:', err);
-      setBermPlansError(err?.message || 'Could not load SPCC plans for this facility.');
+      const cached = await getCachedFacilitySpccPlans(facility.id);
+      if (cached.length > 0) {
+        setBermPlans(await mergeSpccPlansWithOfflineQueue(facility.account_id || '', cached));
+        setBermPlansError(null);
+      } else {
+        setBermPlansError(err?.message || 'Could not load SPCC plans for this facility.');
+      }
     } finally {
       setBermPlansLoading(false);
     }
-  }, [facility.id]);
+  }, [facility.account_id, facility.id]);
 
   useEffect(() => {
     setBermPlansLoading(true);
@@ -761,13 +836,42 @@ export default function FacilityDetailModal({
     field: K,
     value: Facility[K] | null
   ) => {
-    const { error } = await supabase
-      .from('facilities')
-      .update({ [field]: value as Facility[K] | null })
-      .eq('id', facility.id);
-    if (error) throw error;
-    (facility as any)[field] = value;
-    bumpFacilityRender();
+    const patch = { [field]: value as Facility[K] | null } as Partial<Facility>;
+    if (isOfflineNow()) {
+      await enqueueFacilityPatch({
+        accountId: facility.account_id || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        patch,
+        label: `Update ${String(field)} · ${facility.name}`,
+      });
+      (facility as any)[field] = value;
+      bumpFacilityRender();
+      return;
+    }
+    try {
+      const { error } = await supabase
+        .from('facilities')
+        .update(patch)
+        .eq('id', facility.id);
+      if (error) throw error;
+      (facility as any)[field] = value;
+      bumpFacilityRender();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Update ${String(field)} · ${facility.name}`,
+        });
+        (facility as any)[field] = value;
+        bumpFacilityRender();
+        return;
+      }
+      throw err;
+    }
   };
 
   /**
@@ -909,22 +1013,55 @@ export default function FacilityDetailModal({
         updateData.spcc_due_date = spccDueDate;
       }
 
+      const applyIpSaved = () => {
+        facility.first_prod_date = isoDate;
+        if (spccDueDate !== undefined) {
+          facility.spcc_due_date = spccDueDate;
+        }
+        bumpFacilityRender();
+        setEditingIpDate(false);
+      };
+
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || accountId || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: updateData as Partial<Facility>,
+          label: `IP date · ${facility.name}`,
+        });
+        applyIpSaved();
+        return;
+      }
+
       const { error } = await supabase
         .from('facilities')
         .update(updateData)
         .eq('id', facility.id);
       if (error) throw error;
-      facility.first_prod_date = isoDate;
-      if (spccDueDate !== undefined) {
-        facility.spcc_due_date = spccDueDate;
-      }
-      // Trigger a re-render so the auto-calculated SPCC due date appears
-      // immediately in the modal — without this the user has to close and
-      // reopen the modal to see the new due date even though the DB write
-      // succeeded.
-      bumpFacilityRender();
-      setEditingIpDate(false);
+      applyIpSaved();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        const updateData: Partial<Facility> = { first_prod_date: isoDate };
+        if (isoDate && !facility.spcc_due_date) {
+          const d = parseLocalDate(isoDate);
+          d.setMonth(d.getMonth() + 6);
+          updateData.spcc_due_date = d.toISOString().split('T')[0];
+        } else if (!isoDate) {
+          updateData.spcc_due_date = null;
+        }
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || accountId || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: updateData,
+          label: `IP date · ${facility.name}`,
+        });
+        Object.assign(facility, updateData);
+        bumpFacilityRender();
+        setEditingIpDate(false);
+        return;
+      }
       console.error('Error saving IP date:', err);
     } finally {
       setSavingDate(false);
@@ -951,18 +1088,50 @@ export default function FacilityDetailModal({
     } else if (!isoDate) {
       spccDueDate = null;
     }
-    const updateData: Record<string, unknown> = { first_prod_date: isoDate };
+    const updateData: Partial<Facility> = { first_prod_date: isoDate };
     if (spccDueDate !== undefined) updateData.spcc_due_date = spccDueDate;
-    const { error } = await supabase
-      .from('facilities')
-      .update(updateData)
-      .eq('id', facility.id);
-    if (error) throw error;
-    (facility as any).first_prod_date = isoDate;
-    if (spccDueDate !== undefined) {
-      (facility as any).spcc_due_date = spccDueDate;
+
+    const applySaved = () => {
+      (facility as any).first_prod_date = isoDate;
+      if (spccDueDate !== undefined) {
+        (facility as any).spcc_due_date = spccDueDate;
+      }
+      bumpFacilityRender();
+    };
+
+    if (isOfflineNow()) {
+      await enqueueFacilityPatch({
+        accountId: facility.account_id || accountId || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        patch: updateData,
+        label: `First prod date · ${facility.name}`,
+      });
+      applySaved();
+      return;
     }
-    bumpFacilityRender();
+
+    try {
+      const { error } = await supabase
+        .from('facilities')
+        .update(updateData)
+        .eq('id', facility.id);
+      if (error) throw error;
+      applySaved();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || accountId || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: updateData,
+          label: `First prod date · ${facility.name}`,
+        });
+        applySaved();
+        return;
+      }
+      throw err;
+    }
   };
 
   // Writes both coordinate columns in one update and mutates the prop in place
@@ -971,17 +1140,42 @@ export default function FacilityDetailModal({
   const writeCoordinates = async (lat: number | null, lng: number | null) => {
     setSavingCoords(true);
     setCoordsError(null);
+    const applyCoords = () => {
+      (facility as any).latitude = lat;
+      (facility as any).longitude = lng;
+      bumpFacilityRender();
+      setEditingCoords(false);
+    };
     try {
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || accountId || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { latitude: lat, longitude: lng },
+          label: `Coordinates · ${facility.name}`,
+        });
+        applyCoords();
+        return;
+      }
       const { error } = await supabase
         .from('facilities')
         .update({ latitude: lat, longitude: lng })
         .eq('id', facility.id);
       if (error) throw error;
-      (facility as any).latitude = lat;
-      (facility as any).longitude = lng;
-      bumpFacilityRender();
-      setEditingCoords(false);
+      applyCoords();
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || accountId || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { latitude: lat, longitude: lng },
+          label: `Coordinates · ${facility.name}`,
+        });
+        applyCoords();
+        return;
+      }
       console.error('[FacilityDetailModal] Error saving coordinates:', err);
       // 23502 = not_null_violation. Until the drop-not-null migration is run,
       // clearing fails at the DB; say so instead of leaking raw Postgres text.
@@ -1112,19 +1306,38 @@ export default function FacilityDetailModal({
     if (visitDateValue && !isoDate) return;
     setSavingDate(true);
     try {
-      // Prefer writing through spcc_plans for single-berm facilities so the
-      // mirror trigger keeps facilities.field_visit_date AND the per-berm
-      // photos_taken aggregate in sync. The previous direct facilities-write
-      // bypassed the trigger entirely, which could leave berms_with_photos_count
-      // stale relative to facilities.photos_taken — the user-reported "edit
-      // the date, photos_taken flips off" symptom traces back here when a
-      // later spcc_plans touch (anything else on the page) fired the trigger
-      // and re-mirrored from the stale spcc_plans row.
-      //
-      // Also asserts photos_taken = true on a non-null date for the same
-      // reason as the other date-edit paths (BermPlanCard / FieldOperationsSection):
-      // editing a visit date implies photos were taken on that date.
       const single = (facility.berms_total_count ?? 0) === 1;
+      const queueVisitDateOffline = async () => {
+        const update: Record<string, any> = { field_visit_date: isoDate };
+        if (isoDate) update.photos_taken = true;
+        if (single && bermPlans[0]?.id) {
+          await enqueueSpccPlanPatch({
+            accountId: facility.account_id || accountId || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            planId: bermPlans[0].id,
+            patch: update,
+            label: `Visit date · ${facility.name}`,
+          });
+        } else {
+          await enqueueFacilityPatch({
+            accountId: facility.account_id || accountId || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            patch: single ? update : { field_visit_date: isoDate },
+            label: `Visit date · ${facility.name}`,
+          });
+        }
+        facility.field_visit_date = isoDate;
+        if (isoDate) facility.photos_taken = true;
+        setEditingVisitDate(false);
+      };
+
+      if (isOfflineNow()) {
+        await queueVisitDateOffline();
+        return;
+      }
+
       let writeError: any = null;
       if (single) {
         const { data: planRow, error: fetchErr } = await supabase
@@ -1168,6 +1381,33 @@ export default function FacilityDetailModal({
       if (isoDate) facility.photos_taken = true;
       setEditingVisitDate(false);
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        const single = (facility.berms_total_count ?? 0) === 1;
+        const update: Record<string, any> = { field_visit_date: isoDate };
+        if (isoDate) update.photos_taken = true;
+        if (single && bermPlans[0]?.id) {
+          await enqueueSpccPlanPatch({
+            accountId: facility.account_id || accountId || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            planId: bermPlans[0].id,
+            patch: update,
+            label: `Visit date · ${facility.name}`,
+          });
+        } else {
+          await enqueueFacilityPatch({
+            accountId: facility.account_id || accountId || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            patch: single ? update : { field_visit_date: isoDate },
+            label: `Visit date · ${facility.name}`,
+          });
+        }
+        facility.field_visit_date = isoDate;
+        if (isoDate) facility.photos_taken = true;
+        setEditingVisitDate(false);
+        return;
+      }
       console.error('Error saving visit date:', err);
     } finally {
       setSavingDate(false);
@@ -1212,22 +1452,58 @@ export default function FacilityDetailModal({
       const roundedDate = newVal
         ? (facility.field_visit_date || nowInAccountTimeZone().date)
         : null;
+      const patch = { photos_taken: newVal, field_visit_date: roundedDate, field_visit_time: roundedTime };
+      const applyToggle = () => {
+        facility.photos_taken = newVal;
+        facility.field_visit_date = roundedDate;
+        facility.field_visit_time = roundedTime;
+        setLatestVisitAt(
+          roundedDate && roundedTime
+            ? zonedPartsToInstant(roundedDate, roundedTime).toISOString()
+            : null
+        );
+        setVisitDateValue(roundedDate ? formatDate(roundedDate) : '');
+        setVisitTimeValue(roundedTime || '');
+      };
+
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+        });
+        applyToggle();
+        return;
+      }
+
       const { error } = await supabase
         .from('facilities')
-        .update({ photos_taken: newVal, field_visit_date: roundedDate, field_visit_time: roundedTime })
+        .update(patch)
         .eq('id', facility.id);
       if (error) throw error;
-      facility.photos_taken = newVal;
-      facility.field_visit_date = roundedDate;
-      facility.field_visit_time = roundedTime;
-      setLatestVisitAt(
-        roundedDate && roundedTime
-          ? zonedPartsToInstant(roundedDate, roundedTime).toISOString()
-          : null
-      );
-      setVisitDateValue(roundedDate ? formatDate(roundedDate) : '');
-      setVisitTimeValue(roundedTime || '');
+      applyToggle();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        const roundedTime = newVal ? (facility.field_visit_time?.slice(0, 5) || getRoundedLocalTime()) : null;
+        const roundedDate = newVal
+          ? (facility.field_visit_date || nowInAccountTimeZone().date)
+          : null;
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { photos_taken: newVal, field_visit_date: roundedDate, field_visit_time: roundedTime },
+          label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+        });
+        facility.photos_taken = newVal;
+        facility.field_visit_date = roundedDate;
+        facility.field_visit_time = roundedTime;
+        setVisitDateValue(roundedDate ? formatDate(roundedDate) : '');
+        setVisitTimeValue(roundedTime || '');
+        return;
+      }
       console.error('Error toggling photos taken:', err);
     } finally {
       setSavingDate(false);

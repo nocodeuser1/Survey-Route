@@ -11,6 +11,16 @@ import {
   type RouteStatusScope,
 } from '../lib/supabase';
 import { useOnlineStatus } from './useOnlineStatus';
+import {
+  enqueueManualInspectionCompletion,
+  enqueueRouteInspectionStopComplete,
+  enqueueRouteLdarStopComplete,
+  enqueueRoutePlanStopComplete,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  onOfflineSyncCompleted,
+} from '../lib/offlineSyncEngine';
+import { nowInAccountTimeZone } from '../utils/dateUtils';
 
 interface Options {
   accountId?: string;
@@ -221,6 +231,11 @@ export function useRouteStatusRuns({
 
   useEffect(() => { void reload(); }, [reload]);
   useEffect(() => { setPendingInspectionCompletions([]); }, [identityKey]);
+  useEffect(() => onOfflineSyncCompleted((res) => {
+    if (res.syncedMutations > 0 && isOnline) {
+      void reload();
+    }
+  }), [isOnline, reload]);
 
   const resetRouteStatus = useCallback(async (scope: ResetRouteStatusScope, requestId: string) => {
     if (!accountId || !routePlanId) throw new Error('Save this route before resetting route status.');
@@ -306,10 +321,47 @@ export function useRouteStatusRuns({
       setError('Save this route before changing Plan route status.');
       return false;
     }
-    if (!isOnline) { setError('Route progress changes need a connection.'); return false; }
     let run = runsByScope.spcc_plan;
     if (run && (run.account_id !== accountId || run.route_plan_id !== routePlanId || run.team_number !== teamNumber)) {
       run = undefined;
+    }
+    const targetFacility = facilities.find(f => f.id === facilityId);
+    const applyPlanStopOffline = async () => {
+      const occurredAt = new Date().toISOString();
+      const requestId = crypto.randomUUID();
+      await enqueueRoutePlanStopComplete({
+        accountId,
+        routePlanId,
+        teamNumber,
+        runId: run?.id ?? null,
+        facilityId,
+        facilityName: targetFacility?.name,
+        completed,
+        occurredAt,
+        requestId,
+        source: 'route_planning',
+        plannedStops,
+      });
+      const status: PlanRouteRunStop['status'] = completed ? 'completed' : 'pending';
+      if (run) {
+        const next = stopsByScope.spcc_plan.map(stop => stop.facility_id === facilityId
+          ? { ...stop, status, completed_at: completed ? occurredAt : null }
+          : stop);
+        adoptScope('spcc_plan', run, next);
+      }
+      if (completed && onFacilityPatch) {
+        const zonedNow = nowInAccountTimeZone();
+        onFacilityPatch(facilityId, {
+          photos_taken: true,
+          field_visit_date: targetFacility?.field_visit_date || zonedNow.date,
+          field_visit_time: targetFacility?.field_visit_time || zonedNow.time,
+        });
+      }
+      return true;
+    };
+
+    if (!isOnline || isOfflineNow()) {
+      return applyPlanStopOffline();
     }
     setSavingFacilityIdByScope(current => ({ ...current, spcc_plan: facilityId }));
     try {
@@ -338,13 +390,16 @@ export function useRouteStatusRuns({
       });
       return true;
     } catch (saveError: unknown) {
+      if (isOfflineOrNetworkError(saveError)) {
+        return applyPlanStopOffline();
+      }
       setError(errorDetails(saveError).message ?? 'Unable to update route progress.');
       void reload();
       return false;
     } finally {
       setSavingFacilityIdByScope(current => ({ ...current, spcc_plan: undefined }));
     }
-  }, [accountId, adoptScope, isOnline, onFacilityPatch, reload, routePlanId, runsByScope.spcc_plan, startPlanRun, stopsByScope.spcc_plan, teamNumber]);
+  }, [accountId, adoptScope, facilities, isOnline, onFacilityPatch, plannedStops, reload, routePlanId, runsByScope.spcc_plan, startPlanRun, stopsByScope.spcc_plan, teamNumber]);
 
   const completeInspectionStop = useCallback(async (
     facilityId: string,
@@ -364,11 +419,32 @@ export function useRouteStatusRuns({
       stop.facility_id === facilityId && !stop.removed_at && stop.status !== 'removed'
     );
     if (!activeStop) return true;
-    if (!isOnline) {
-      const message = 'Inspection saved, but route status needs a network connection. Retry when online.';
-      setError(message);
-      queuePendingInspectionCompletion({ facilityId, source, sourceRecordId, requestId, message });
-      return false;
+
+    const queueInspectionStopOffline = async () => {
+      const targetFacility = facilities.find(f => f.id === facilityId);
+      await enqueueRouteInspectionStopComplete({
+        accountId: accountId!,
+        runId: run.id,
+        facilityId,
+        facilityName: targetFacility?.name,
+        source,
+        sourceRecordId,
+        requestId,
+      });
+      setStopsByScope(current => {
+        const nextStops = current.spcc_inspection.map(stop => stop.facility_id === facilityId
+          ? { ...stop, status: 'completed' as const, completed_at: new Date().toISOString() }
+          : stop);
+        if (accountId && routePlanId) {
+          writeCache({ version: 2, accountId, routePlanId, teamNumber, scope: 'spcc_inspection', run, stops: nextStops });
+        }
+        return { ...current, spcc_inspection: nextStops };
+      });
+      return true;
+    };
+
+    if (!isOnline || isOfflineNow()) {
+      return queueInspectionStopOffline();
     }
     setSavingFacilityIdByScope(current => ({ ...current, spcc_inspection: facilityId }));
     try {
@@ -389,6 +465,9 @@ export function useRouteStatusRuns({
       setPendingInspectionCompletions(current => current.filter(item => item.requestId !== requestId));
       return true;
     } catch (completionError: unknown) {
+      if (isOfflineOrNetworkError(completionError)) {
+        return queueInspectionStopOffline();
+      }
       const message = `Inspection saved, but route status could not be updated: ${errorDetails(completionError).message ?? 'unknown error'}`;
       setError(message);
       queuePendingInspectionCompletion({ facilityId, source, sourceRecordId, requestId, message });
@@ -397,15 +476,49 @@ export function useRouteStatusRuns({
     } finally {
       setSavingFacilityIdByScope(current => ({ ...current, spcc_inspection: undefined }));
     }
-  }, [accountId, isOnline, queuePendingInspectionCompletion, reload, routePlanId, runsByScope.spcc_inspection, stopsByScope.spcc_inspection, teamNumber]);
+  }, [accountId, facilities, isOnline, queuePendingInspectionCompletion, reload, routePlanId, runsByScope.spcc_inspection, stopsByScope.spcc_inspection, teamNumber]);
 
   const recordManualInspectionCompletion = useCallback(async (
     facilityId: string,
     completionType: 'internal' | 'external',
   ) => {
-    if (!isOnline) {
-      setError('A network connection is required to save manual inspection completion.');
-      return false;
+    const queueManualOffline = async () => {
+      const targetFacility = facilities.find(f => f.id === facilityId);
+      const run = runsByScope.spcc_inspection;
+      const hasActiveStop = Boolean(
+        run && stopsByScope.spcc_inspection.some(
+          stop => stop.facility_id === facilityId && !stop.removed_at && stop.status !== 'removed',
+        ),
+      );
+      await enqueueManualInspectionCompletion({
+        accountId: accountId || targetFacility?.account_id || '',
+        facilityId,
+        facilityName: targetFacility?.name,
+        completionType,
+        evidenceRequestId: crypto.randomUUID(),
+        runId: hasActiveStop ? run?.id : null,
+        stopRequestId: hasActiveStop ? crypto.randomUUID() : null,
+      });
+      onFacilityPatch?.(facilityId, {
+        spcc_completion_type: completionType,
+        spcc_inspection_date: new Date().toISOString().slice(0, 10),
+      });
+      if (hasActiveStop && run) {
+        setStopsByScope(current => {
+          const nextStops = current.spcc_inspection.map(stop => stop.facility_id === facilityId
+            ? { ...stop, status: 'completed' as const, completed_at: new Date().toISOString() }
+            : stop);
+          if (accountId && routePlanId) {
+            writeCache({ version: 2, accountId, routePlanId, teamNumber, scope: 'spcc_inspection', run, stops: nextStops });
+          }
+          return { ...current, spcc_inspection: nextStops };
+        });
+      }
+      return true;
+    };
+
+    if (!isOnline || isOfflineNow()) {
+      return queueManualOffline();
     }
     try {
       const evidenceRequestId = crypto.randomUUID();
@@ -431,10 +544,13 @@ export function useRouteStatusRuns({
       }
       return true;
     } catch (manualError: unknown) {
+      if (isOfflineOrNetworkError(manualError)) {
+        return queueManualOffline();
+      }
       setError(errorDetails(manualError).message ?? 'Unable to save manual inspection completion.');
       return false;
     }
-  }, [completeInspectionStop, isOnline, onFacilityPatch, runsByScope.spcc_inspection]);
+  }, [accountId, completeInspectionStop, facilities, isOnline, onFacilityPatch, routePlanId, runsByScope.spcc_inspection, stopsByScope.spcc_inspection, teamNumber]);
 
   const pendingInspectionCompletion = pendingInspectionCompletions[0] ?? null;
 
@@ -459,9 +575,31 @@ export function useRouteStatusRuns({
       stop.facility_id === facilityId && !stop.removed_at && stop.status !== 'removed'
     );
     if (!activeStop) return true;
-    if (!isOnline) {
-      setError('A network connection is required to update LDAR route status.');
-      return false;
+
+    const queueLdarStopOffline = async () => {
+      const targetFacility = facilities.find(f => f.id === facilityId);
+      await enqueueRouteLdarStopComplete({
+        accountId: accountId!,
+        runId: run.id,
+        facilityId,
+        facilityName: targetFacility?.name,
+        surveyId,
+        requestId,
+      });
+      setStopsByScope(current => {
+        const nextStops = current.ldar.map(stop => stop.facility_id === facilityId
+          ? { ...stop, status: 'completed' as const, completed_at: new Date().toISOString() }
+          : stop);
+        if (accountId && routePlanId) {
+          writeCache({ version: 2, accountId, routePlanId, teamNumber, scope: 'ldar', run, stops: nextStops });
+        }
+        return { ...current, ldar: nextStops };
+      });
+      return true;
+    };
+
+    if (!isOnline || isOfflineNow()) {
+      return queueLdarStopOffline();
     }
     setSavingFacilityIdByScope(current => ({ ...current, ldar: facilityId }));
     try {
@@ -483,13 +621,16 @@ export function useRouteStatusRuns({
       });
       return true;
     } catch (err: unknown) {
+      if (isOfflineOrNetworkError(err)) {
+        return queueLdarStopOffline();
+      }
       setError(errorDetails(err).message ?? 'Unable to complete LDAR route stop.');
       void reload();
       return false;
     } finally {
       setSavingFacilityIdByScope(current => ({ ...current, ldar: undefined }));
     }
-  }, [accountId, isOnline, reload, routePlanId, runsByScope.ldar, stopsByScope.ldar, teamNumber]);
+  }, [accountId, facilities, isOnline, reload, routePlanId, runsByScope.ldar, stopsByScope.ldar, teamNumber]);
 
   const stopsMapByScope = useMemo(() => ({
     spcc_inspection: new Map(stopsByScope.spcc_inspection.filter(stop => stop.facility_id && !stop.removed_at && stop.status !== 'removed').map(stop => [stop.facility_id as string, stop])),

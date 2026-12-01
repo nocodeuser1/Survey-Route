@@ -12,6 +12,11 @@ import {
   formatVisitTimeDisplay,
   saveFieldVisitTime,
 } from '../utils/spccPlans';
+import {
+  enqueueFacilityPatch,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 /**
  * The small editor that opens from a stop in the Visit Route Summary.
@@ -207,23 +212,57 @@ export default function VisitActionsPopover({
       const seeded = nowInAccountTimeZone();
       const date = next ? facility.field_visit_date || seeded.date : null;
       const time = next ? facility.field_visit_time?.slice(0, 5) || seeded.time : null;
+      const patch = { photos_taken: next, field_visit_date: date, field_visit_time: time };
+
+      const finishToggle = async () => {
+        facility.photos_taken = next;
+        facility.field_visit_date = date;
+        facility.field_visit_time = time;
+        setDateInput(formatDateDisplay(date));
+        setTimeInput(formatVisitTimeDisplay(time));
+        await onSaved();
+        if (!next) onClose();
+      };
+
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `${next ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+        });
+        await finishToggle();
+        return;
+      }
 
       const { error } = await supabase
         .from('facilities')
-        .update({ photos_taken: next, field_visit_date: date, field_visit_time: time })
+        .update(patch)
         .eq('id', facility.id);
       if (error) throw error;
-
-      facility.photos_taken = next;
-      facility.field_visit_date = date;
-      facility.field_visit_time = time;
-      setDateInput(formatDateDisplay(date));
-      setTimeInput(formatVisitTimeDisplay(time));
-      await onSaved();
-      // Turning it off removes this stop from the list the popover is
-      // anchored to, so there's nothing left to stay open beside.
-      if (!next) onClose();
+      await finishToggle();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        const seeded = nowInAccountTimeZone();
+        const date = next ? facility.field_visit_date || seeded.date : null;
+        const time = next ? facility.field_visit_time?.slice(0, 5) || seeded.time : null;
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { photos_taken: next, field_visit_date: date, field_visit_time: time },
+          label: `${next ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+        });
+        facility.photos_taken = next;
+        facility.field_visit_date = date;
+        facility.field_visit_time = time;
+        setDateInput(formatDateDisplay(date));
+        setTimeInput(formatVisitTimeDisplay(time));
+        await onSaved();
+        if (!next) onClose();
+        return;
+      }
       console.error('[VisitActionsPopover] Error toggling photos_taken:', err);
       setPhotosTaken(!next);
     } finally {
@@ -241,6 +280,20 @@ export default function VisitActionsPopover({
     setSaving(true);
     committingFieldRef.current = 'date';
     try {
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { field_visit_date: parsed },
+          label: `Visit date · ${facility.name}`,
+        });
+        facility.field_visit_date = parsed;
+        setDateInput(formatDateDisplay(parsed));
+        await onSaved();
+        return;
+      }
+
       const { error } = await supabase
         .from('facilities')
         .update({ field_visit_date: parsed })
@@ -249,6 +302,19 @@ export default function VisitActionsPopover({
       setDateInput(formatDateDisplay(parsed));
       await onSaved();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: { field_visit_date: parsed },
+          label: `Visit date · ${facility.name}`,
+        });
+        facility.field_visit_date = parsed;
+        setDateInput(formatDateDisplay(parsed));
+        await onSaved();
+        return;
+      }
       console.error('[VisitActionsPopover] Error saving field_visit_date:', err);
       setDateInput(formatDateDisplay(facility.field_visit_date));
     } finally {

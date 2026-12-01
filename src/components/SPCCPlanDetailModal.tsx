@@ -12,6 +12,15 @@ import BermWellAssignmentModal from './BermWellAssignmentModal';
 import LDARSitePlanSection from './LDARSitePlanSection';
 import LDARObservationPathSection from './LDARObservationPathSection';
 import PhotoHistoryManager from './PhotoHistoryManager';
+import {
+  cacheFacilitySpccPlans,
+  enqueueFacilityPatch,
+  enqueueSpccPlanPatch,
+  getCachedFacilitySpccPlans,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  mergeSpccPlansWithOfflineQueue,
+} from '../lib/offlineSyncEngine';
 
 interface SPCCPlanDetailModalProps {
   facility: Facility;
@@ -132,15 +141,48 @@ function FieldOperationsSection({
     // (the trigger mirrors back to facility.*); otherwise fall back to
     // updating the facility directly to avoid losing the toggle on a
     // not-yet-backfilled facility.
+    const updateData: any = { photos_taken: newVal };
+    if (seedDate) updateData.field_visit_date = seedDate;
+
+    const queueToggleOffline = async () => {
+      if (singlePlan) {
+        await enqueueSpccPlanPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          planId: singlePlan.id,
+          patch: updateData,
+          label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+        });
+      } else {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: updateData,
+          label: `${newVal ? 'Mark photos taken' : 'Clear photos taken'} · ${facility.name}`,
+        });
+      }
+      facility.photos_taken = newVal;
+      if (seedDate) facility.field_visit_date = seedDate;
+      onFacilitiesChange();
+    };
+
     try {
-      const updateData: any = { photos_taken: newVal };
-      if (seedDate) updateData.field_visit_date = seedDate;
+      if (isOfflineNow()) {
+        await queueToggleOffline();
+        return;
+      }
       const { error } = singlePlan
         ? await supabase.from('spcc_plans').update(updateData).eq('id', singlePlan.id)
         : await supabase.from('facilities').update(updateData).eq('id', facility.id);
       if (error) throw error;
       onFacilitiesChange();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueToggleOffline();
+        return;
+      }
       console.error('Error toggling photos_taken:', err);
       // Revert on failure
       setPhotosTaken(!newVal);
@@ -162,7 +204,33 @@ function FieldOperationsSection({
     // Empty input → clear the date if one was set, but don't touch photos.
     if (trimmed === '') {
       if (!facility.field_visit_date) return; // nothing to save
+      const queueClearOffline = async () => {
+        if (singlePlan) {
+          await enqueueSpccPlanPatch({
+            accountId: facility.account_id || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            planId: singlePlan.id,
+            patch: { field_visit_date: null },
+            label: `Clear visit date · ${facility.name}`,
+          });
+        } else {
+          await enqueueFacilityPatch({
+            accountId: facility.account_id || '',
+            facilityId: facility.id,
+            facilityName: facility.name,
+            patch: { field_visit_date: null },
+            label: `Clear visit date · ${facility.name}`,
+          });
+        }
+        facility.field_visit_date = null;
+        onFacilitiesChange();
+      };
       try {
+        if (isOfflineNow()) {
+          await queueClearOffline();
+          return;
+        }
         const { error } = singlePlan
           ? await supabase
               .from('spcc_plans')
@@ -175,6 +243,10 @@ function FieldOperationsSection({
         if (error) throw error;
         onFacilitiesChange();
       } catch (err) {
+        if (isOfflineOrNetworkError(err)) {
+          await queueClearOffline();
+          return;
+        }
         console.error('Error clearing visit date:', err);
         setVisitDateInput(facility.field_visit_date ? formatDateDisplay(facility.field_visit_date) : '');
       }
@@ -207,13 +279,45 @@ function FieldOperationsSection({
       photos_taken: true,
     };
 
+    const queueDateOffline = async () => {
+      if (singlePlan) {
+        await enqueueSpccPlanPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          planId: singlePlan.id,
+          patch: updateData,
+          label: `Visit date · ${facility.name}`,
+        });
+      } else {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch: updateData,
+          label: `Visit date · ${facility.name}`,
+        });
+      }
+      facility.field_visit_date = parsedIso;
+      facility.photos_taken = true;
+      onFacilitiesChange();
+    };
+
     try {
+      if (isOfflineNow()) {
+        await queueDateOffline();
+        return;
+      }
       const { error } = singlePlan
         ? await supabase.from('spcc_plans').update(updateData).eq('id', singlePlan.id)
         : await supabase.from('facilities').update(updateData).eq('id', facility.id);
       if (error) throw error;
       onFacilitiesChange();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await queueDateOffline();
+        return;
+      }
       console.error('Error updating field_visit_date:', err);
       setVisitDateInput(facility.field_visit_date ? formatDateDisplay(facility.field_visit_date) : '');
       setPhotosTaken(facility.photos_taken || false);
@@ -455,21 +559,40 @@ export default function SPCCPlanDetailModal({ facility, onClose, onFacilitiesCha
 
   const refetchPlans = useCallback(async () => {
     try {
+      const cached = await getCachedFacilitySpccPlans(facility.id);
+      if (cached.length > 0 || isOfflineNow()) {
+        const mergedLocal = await mergeSpccPlansWithOfflineQueue(facility.account_id || '', cached);
+        setPlans(mergedLocal);
+        setPlansError(null);
+      }
+      if (isOfflineNow()) return;
+
       const { data, error } = await supabase
         .from('spcc_plans')
         .select('*')
         .eq('facility_id', facility.id)
         .order('berm_index', { ascending: true });
       if (error) throw error;
-      setPlans((data || []) as SPCCPlan[]);
+      const merged = await mergeSpccPlansWithOfflineQueue(
+        facility.account_id || '',
+        (data || []) as SPCCPlan[],
+      );
+      setPlans(merged);
+      void cacheFacilitySpccPlans(facility.id, merged);
       setPlansError(null);
     } catch (err: any) {
       console.error('Error loading SPCC plans:', err);
-      setPlansError(err?.message || 'Could not load SPCC plans for this facility.');
+      const cached = await getCachedFacilitySpccPlans(facility.id);
+      if (cached.length > 0) {
+        setPlans(await mergeSpccPlansWithOfflineQueue(facility.account_id || '', cached));
+        setPlansError(null);
+      } else {
+        setPlansError(err?.message || 'Could not load SPCC plans for this facility.');
+      }
     } finally {
       setPlansLoading(false);
     }
-  }, [facility.id]);
+  }, [facility.account_id, facility.id]);
 
   useEffect(() => {
     setPlansLoading(true);

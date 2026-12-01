@@ -4,6 +4,11 @@ import { supabase, Facility } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import { compressPDF, formatBytesMB } from '../utils/compressPDF';
 import { buildPlanStoragePath } from '../utils/spccPlans';
+import {
+    enqueueSpccPlanPdfUpload,
+    isOfflineNow,
+    isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 const MAX_FILE_SIZE_MB = 4;
 const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
@@ -124,9 +129,6 @@ export default function SPCCPlanUploadModal({ isOpen, onClose, facility, onUploa
         setError(null);
 
         try {
-            // 1. Upload to Supabase Storage. This modal predates the
-            // multi-berm refactor — it writes the legacy facilities.spcc_*
-            // columns directly. Treat it as berm 1 for storage organization.
             const fileName = buildPlanStoragePath({
                 facilityId: facility.id,
                 bermIndex: 1,
@@ -134,6 +136,30 @@ export default function SPCCPlanUploadModal({ isOpen, onClose, facility, onUploa
                 kind: 'plan',
                 date: peStampDate,
             });
+
+            const queuePdfOffline = async () => {
+                await enqueueSpccPlanPdfUpload({
+                    accountId: facility.account_id || '',
+                    facilityId: facility.id,
+                    facilityName: facility.name,
+                    spccPlanId: null,
+                    bermIndex: 1,
+                    storagePath: fileName,
+                    peStampDate,
+                    fileName: staged.name,
+                    blob: staged.blob,
+                });
+                facility.spcc_pe_stamp_date = peStampDate;
+                facility.spcc_workflow_status = 'pe_stamped';
+                onUploadComplete();
+                onClose();
+            };
+
+            if (isOfflineNow()) {
+                await queuePdfOffline();
+                return;
+            }
+
             const { error: uploadError } = await supabase.storage
                 .from('spcc-plans')
                 .upload(fileName, staged.blob, { contentType: 'application/pdf' });
@@ -162,6 +188,35 @@ export default function SPCCPlanUploadModal({ isOpen, onClose, facility, onUploa
             onUploadComplete();
             onClose();
         } catch (err: any) {
+            if (isOfflineOrNetworkError(err)) {
+                try {
+                    const fileName = buildPlanStoragePath({
+                        facilityId: facility.id,
+                        bermIndex: 1,
+                        facility,
+                        kind: 'plan',
+                        date: peStampDate,
+                    });
+                    await enqueueSpccPlanPdfUpload({
+                        accountId: facility.account_id || '',
+                        facilityId: facility.id,
+                        facilityName: facility.name,
+                        spccPlanId: null,
+                        bermIndex: 1,
+                        storagePath: fileName,
+                        peStampDate,
+                        fileName: staged.name,
+                        blob: staged.blob,
+                    });
+                    facility.spcc_pe_stamp_date = peStampDate;
+                    facility.spcc_workflow_status = 'pe_stamped';
+                    onUploadComplete();
+                    onClose();
+                    return;
+                } catch {
+                    // fall through
+                }
+            }
             console.error('Error uploading SPCC plan:', err);
             setError(err.message || 'Failed to upload plan. Please try again.');
         } finally {

@@ -7,6 +7,13 @@ import {
   type PlanRouteRunStop,
 } from '../lib/supabase';
 import { useOnlineStatus } from './useOnlineStatus';
+import {
+  enqueueRoutePlanStopComplete,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+  onOfflineSyncCompleted,
+} from '../lib/offlineSyncEngine';
+import { nowInAccountTimeZone } from '../utils/dateUtils';
 
 export interface PlannedRouteStopInput {
   facility_id: string;
@@ -269,6 +276,12 @@ export function usePlanRouteRun({
     void loadActiveRun();
   }, [loadActiveRun]);
 
+  useEffect(() => onOfflineSyncCompleted((res) => {
+    if (res.syncedMutations > 0 && isOnline) {
+      void loadActiveRun();
+    }
+  }), [isOnline, loadActiveRun]);
+
   const startRun = useCallback(
     async (forceNew = false): Promise<PlanRouteRun | null> => {
       if (!enabled || !accountId || !routePlanId || plannedStops.length === 0) return null;
@@ -345,9 +358,52 @@ export function usePlanRouteRun({
 
   const setFacilityCompleted = useCallback(
     async (facilityId: string, completed: boolean) => {
-      if (!isOnline) {
-        setError('Route progress changes need a connection. Saved progress is available read-only.');
-        return false;
+      const queueStopOffline = async () => {
+        if (!accountId || !routePlanId) return false;
+        const occurredAt = new Date().toISOString();
+        const targetFacility = facilities.find(f => f.id === facilityId);
+        await enqueueRoutePlanStopComplete({
+          accountId,
+          routePlanId,
+          teamNumber,
+          runId: run?.id ?? null,
+          facilityId,
+          facilityName: targetFacility?.name,
+          completed,
+          occurredAt,
+          requestId: crypto.randomUUID(),
+          source: 'route_planning',
+          plannedStops,
+        });
+        if (run) {
+          setStops(current => {
+            const nextStops: PlanRouteRunStop[] = current.map(stop =>
+              stop.facility_id === facilityId
+                ? {
+                    ...stop,
+                    status: completed ? 'completed' : 'pending',
+                    completed_at: completed ? occurredAt : null,
+                    updated_at: occurredAt,
+                  }
+                : stop,
+            );
+            writeCachedRouteRun(accountId, routePlanId, teamNumber, run, nextStops);
+            return nextStops;
+          });
+        }
+        if (completed && onFacilityPatch) {
+          const zonedNow = nowInAccountTimeZone();
+          onFacilityPatch(facilityId, {
+            photos_taken: true,
+            field_visit_date: targetFacility?.field_visit_date || zonedNow.date,
+            field_visit_time: targetFacility?.field_visit_time || zonedNow.time,
+          });
+        }
+        return true;
+      };
+
+      if (!isOnline || isOfflineNow()) {
+        return queueStopOffline();
       }
       let activeRun = run;
       if (!activeRun) activeRun = await startRun(false);
@@ -403,6 +459,9 @@ export function usePlanRouteRun({
         }
         return true;
       } catch (saveError: any) {
+        if (isOfflineOrNetworkError(saveError)) {
+          return queueStopOffline();
+        }
         console.error('[PlanRouteRun] Unable to update stop:', saveError);
         setError(saveError?.message ?? 'Unable to update route progress.');
         // Another administrator may have reset this outing while this tab was
@@ -415,7 +474,7 @@ export function usePlanRouteRun({
         setSavingFacilityId(null);
       }
     },
-    [accountId, isOnline, loadActiveRun, onFacilityPatch, routePlanId, run, startRun, teamNumber],
+    [accountId, facilities, isOnline, loadActiveRun, onFacilityPatch, plannedStops, routePlanId, run, startRun, teamNumber],
   );
 
   const stopsByFacilityId = useMemo(

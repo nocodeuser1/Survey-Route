@@ -7,6 +7,7 @@ import { useAccount } from '../contexts/AccountContext';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import { autocropSignature } from '../utils/signatureAutocrop';
 import ConfirmDialog from './ConfirmDialog';
+import { cacheUserSignatures, getCachedUserSignatures } from '../lib/offlineSyncEngine';
 
 /**
  * Build a human-readable label for a user record where `full_name` and/or
@@ -168,8 +169,23 @@ export default function UserSignatureManagement() {
 
       if (data) {
         setSignature(data);
+        // Keep the offline signature cache in sync so field inspections can be
+        // completed offline right after creating or updating a signature.
+        getCachedUserSignatures(userProfile.id)
+          .then((existing) => {
+            const others = (existing || []).filter((sig) => sig.account_id !== currentAccount.id);
+            return cacheUserSignatures(userProfile.id, [data, ...others]);
+          })
+          .catch(() => {});
       } else {
         setEditing(true);
+        getCachedUserSignatures(userProfile.id)
+          .then((existing) => {
+            if (!existing) return;
+            const filtered = existing.filter((sig) => sig.account_id !== currentAccount.id);
+            return cacheUserSignatures(userProfile.id, filtered);
+          })
+          .catch(() => {});
       }
     } catch (err: any) {
       console.error('Error loading signature:', err);

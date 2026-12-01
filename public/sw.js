@@ -8,7 +8,7 @@ const APP_SHELL_CACHE = 'app-shell-' + SAFE_BUILD_VERSION;
 const TILE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_TILE_CACHE_ENTRIES = 2000;
 
-const APP_SHELL_URLS = ['/favicon.svg'];
+const APP_SHELL_URLS = ['/favicon.svg', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 // Tile URL patterns to cache
 const TILE_PATTERNS = [
@@ -180,8 +180,21 @@ self.addEventListener('fetch', function (event) {
   // Everything else passes through to the network.
 });
 
+self.addEventListener('sync', function (event) {
+  if (event.tag !== 'survey-route-offline-sync') return;
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(function (clients) {
+        clients.forEach(function (client) {
+          client.postMessage({ type: 'FLUSH_OFFLINE_SYNC' });
+        });
+      })
+  );
+});
+
 function isCacheableStatic(pathname) {
-  return /\.(?:js|mjs|css|svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|otf|wasm|pdf)$/i.test(
+  return /\.(?:js|mjs|css|svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|otf|wasm|pdf|webmanifest)$/i.test(
     pathname
   );
 }

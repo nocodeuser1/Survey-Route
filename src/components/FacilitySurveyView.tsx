@@ -2,6 +2,11 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { Save, CheckCircle, X, Camera, MapPin, Star, Loader2, Trash2, ChevronDown, ClipboardList, Mic } from 'lucide-react';
 import { supabase, Facility, SurveyType, SurveyField, FacilitySurveyData } from '../lib/supabase';
 import HandsFreeMode from './HandsFreeMode';
+import {
+  enqueueFacilitySurveyData,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 
 interface FacilitySurveyViewProps {
   facility: Facility;
@@ -91,37 +96,70 @@ export default function FacilitySurveyView({
       }
 
       // Upsert each field value
+      const completedAt = new Date().toISOString();
       const upserts = fields.map(field => ({
         facility_id: facility.id,
         survey_type_id: surveyType.id,
         field_id: field.id,
         value: values[field.id] ?? null,
         completed_by: userId,
-        completed_at: new Date().toISOString(),
+        completed_at: completedAt,
       }));
 
-      for (const upsert of upserts) {
-        // Check if record exists
-        const existing = existingData.find(
-          d => d.field_id === upsert.field_id
-        );
+      const queueOffline = async () => {
+        await enqueueFacilitySurveyData({
+          accountId: facility.account_id || surveyType.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          surveyTypeId: surveyType.id,
+          surveyTypeName: surveyType.name,
+          userId,
+          entries: upserts.map(u => ({
+            existingId: existingData.find(d => d.field_id === u.field_id)?.id ?? null,
+            field_id: u.field_id,
+            value: u.value,
+            completed_at: u.completed_at,
+          })),
+        });
+        setSaved(true);
+        if (onSaved) onSaved();
+      };
 
-        if (existing) {
-          const { error: updateError } = await supabase
-            .from('facility_survey_data')
-            .update({
-              value: upsert.value,
-              completed_by: upsert.completed_by,
-              completed_at: upsert.completed_at,
-            })
-            .eq('id', existing.id);
-          if (updateError) throw updateError;
-        } else {
-          const { error: insertError } = await supabase
-            .from('facility_survey_data')
-            .insert(upsert);
-          if (insertError) throw insertError;
+      if (isOfflineNow()) {
+        await queueOffline();
+        return;
+      }
+
+      try {
+        for (const upsert of upserts) {
+          // Check if record exists
+          const existing = existingData.find(
+            d => d.field_id === upsert.field_id
+          );
+
+          if (existing) {
+            const { error: updateError } = await supabase
+              .from('facility_survey_data')
+              .update({
+                value: upsert.value,
+                completed_by: upsert.completed_by,
+                completed_at: upsert.completed_at,
+              })
+              .eq('id', existing.id);
+            if (updateError) throw updateError;
+          } else {
+            const { error: insertError } = await supabase
+              .from('facility_survey_data')
+              .insert(upsert);
+            if (insertError) throw insertError;
+          }
         }
+      } catch (saveErr) {
+        if (isOfflineOrNetworkError(saveErr)) {
+          await queueOffline();
+          return;
+        }
+        throw saveErr;
       }
 
       setSaved(true);
