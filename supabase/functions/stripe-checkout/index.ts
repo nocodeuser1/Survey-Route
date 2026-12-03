@@ -43,7 +43,11 @@ Deno.serve(async (req) => {
       return corsResponse({ error: 'Method not allowed' }, 405);
     }
 
-    const { price_id, success_url, cancel_url, mode } = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return corsResponse({ error: 'Invalid request body' }, 400);
+    }
+    const { price_id, success_url, cancel_url, mode } = body;
 
     const error = validateParameters(
       { price_id, success_url, cancel_url, mode },
@@ -59,7 +63,10 @@ Deno.serve(async (req) => {
       return corsResponse({ error }, 400);
     }
 
-    const authHeader = req.headers.get('Authorization')!;
+    const authHeader = req.headers.get('Authorization');
+    if (!authHeader) {
+      return corsResponse({ error: 'Missing Authorization header' }, 401);
+    }
     const token = authHeader.replace('Bearer ', '');
     const {
       data: { user },

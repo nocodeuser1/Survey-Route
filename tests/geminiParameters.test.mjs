@@ -12,15 +12,42 @@ function handler(name, { authorized = true } = {}) {
   const client = {
     auth: { getUser: async () => ({ data: { user: { id: 'fixture', email: 'owner@example.test' } } }) },
     from(table) {
-      const values = {
+      const singleValues = {
         users: authorized ? { id: 'fixture', email: 'owner@example.test', is_agency_owner: true } : null,
-        accounts: { agencies: { owner_email: 'owner@example.test' } },
+        accounts: { id: 'account', agencies: { owner_email: 'owner@example.test' } },
         facilities: { account_id: 'account' },
+        user_settings: null,
+        agency_co_owners: null,
       };
-      assert.ok(Object.hasOwn(values, table), `Unexpected table ${table}`);
-      return { select() { return this; }, eq() { return this; },
-        maybeSingle: async () => ({ data: values[table] }),
-        order: async () => ({ data: [] }),
+      const listValues = {
+        facilities: [],
+        accounts: [],
+        inspections: [],
+        ldar_leaks: [],
+        ldar_surveys: [],
+        ldar_equipment_certifications: [],
+        route_plans: [],
+        home_base: [],
+        survey_types: [],
+        spcc_plans: [],
+        facility_comments: [],
+        inspection_item_followups: [],
+      };
+      assert.ok(
+        Object.hasOwn(singleValues, table) || Object.hasOwn(listValues, table),
+        `Unexpected table ${table}`,
+      );
+      return {
+        select() { return this; },
+        eq() { return this; },
+        in() { return this; },
+        is() { return this; },
+        order() { return this; },
+        limit() { return this; },
+        maybeSingle: async () => ({ data: singleValues[table] ?? null }),
+        then(resolve, reject) {
+          return Promise.resolve({ data: listValues[table] ?? [] }).then(resolve, reject);
+        },
       };
     },
   };

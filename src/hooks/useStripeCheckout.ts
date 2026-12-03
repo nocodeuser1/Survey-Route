@@ -27,8 +27,9 @@ export function useStripeCheckout() {
       }
 
       const currentUrl = window.location.origin;
-      const successUrl = `${currentUrl}/dashboard?checkout=success`;
-      const cancelUrl = `${currentUrl}/dashboard?checkout=cancelled`;
+      const returnBasePath = window.location.pathname.startsWith('/agency') ? '/agency' : '/app';
+      const successUrl = `${currentUrl}${returnBasePath}?checkout=success`;
+      const cancelUrl = `${currentUrl}${returnBasePath}?checkout=cancelled`;
 
       const response = await fetch(
         `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/stripe-checkout`,

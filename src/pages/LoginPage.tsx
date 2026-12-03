@@ -7,7 +7,7 @@ import { safeReturnPath } from '../lib/passwordRecovery';
 export default function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { signIn, resetPassword, user, loading: authLoading } = useAuth();
+  const { signIn, resetPassword, user, supabaseUser, loading: authLoading } = useAuth();
   const [email, setEmail] = useState(() => searchParams.get('email') || '');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -18,8 +18,17 @@ export default function LoginPage() {
   const [resetSent, setResetSent] = useState(false);
 
   useEffect(() => {
-    if (user && !authLoading && !showForgotPassword) {
-      const redirectUrl = searchParams.get('redirect');
+    if (authLoading || showForgotPassword) return;
+    const redirectUrl = searchParams.get('redirect');
+    if (
+      supabaseUser &&
+      redirectUrl &&
+      safeReturnPath(redirectUrl, '/app').startsWith('/accept-invite')
+    ) {
+      navigate(safeReturnPath(redirectUrl, '/app'), { replace: true });
+      return;
+    }
+    if (user) {
       if (redirectUrl) {
         navigate(safeReturnPath(redirectUrl, '/app'), { replace: true });
       } else if (user.isAgencyOwner) {
@@ -28,7 +37,7 @@ export default function LoginPage() {
         navigate('/app', { replace: true });
       }
     }
-  }, [user, authLoading, navigate, searchParams, showForgotPassword]);
+  }, [user, supabaseUser, authLoading, navigate, searchParams, showForgotPassword]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();

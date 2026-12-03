@@ -13,7 +13,7 @@ import { formatVisitTimeDisplay, parseVisitTimeInput } from '../utils/spccPlans'
 import { resolveEffectivePhotoHistory, type EffectivePhotoHistoryItem } from '../utils/photoHistory';
 
 function parseDateInput(input: string): string | null {
-  const match = input.trim().match(/^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2}|\d{4})$/);
+  const match = input.trim().match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$/);
   if (!match) return null;
   const month = Number(match[1]);
   const day = Number(match[2]);

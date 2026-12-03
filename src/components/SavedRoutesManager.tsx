@@ -39,21 +39,23 @@ export default function SavedRoutesManager({
   const calculateRouteMetrics = (route: RoutePlan) => {
     const planData = route.plan_data;
 
-    let totalDriveMinutes = 0;
     let totalVisitMinutes = 0;
+    let totalRouteMinutes = 0;
     let facilityCount = 0;
 
     if (planData && planData.routes) {
       planData.routes.forEach((dayRoute: any) => {
-        totalDriveMinutes += dayRoute.totalDriveTime || 0;
-        totalVisitMinutes += dayRoute.totalVisitTime || 0;
+        const drive = dayRoute.totalDriveTime || 0;
+        const visit = dayRoute.totalVisitTime || 0;
+        totalVisitMinutes += visit;
+        totalRouteMinutes += dayRoute.totalTime || (drive + visit);
         if (dayRoute.facilities) {
           facilityCount += dayRoute.facilities.length;
         }
       });
     }
 
-    const totalMinutes = totalDriveMinutes + totalVisitMinutes;
+    const totalMinutes = totalRouteMinutes;
     const hours = Math.floor(totalMinutes / 60);
     const minutes = Math.round(totalMinutes % 60);
 
@@ -375,7 +377,7 @@ export default function SavedRoutesManager({
               <LoadingSpinner size="md" text="Loading saved routes..." />
             </div>
           ) : savedRoutes.length === 0 ? (
-            <p className="text-gray-500 text-center py-8">No saved routes yet</p>
+            <p className="text-gray-500 dark:text-gray-400 text-center py-8">No saved routes yet</p>
           ) : (
             <div className="space-y-2">
               {savedRoutes.map((route) => {
@@ -383,7 +385,7 @@ export default function SavedRoutesManager({
                 return (
                   <div
                     key={route.id}
-                    className={`p-4 border rounded-lg hover:bg-gray-50 transition-colors ${route.is_last_viewed ? 'border-blue-500 bg-blue-50' : 'border-gray-200'
+                    className={`p-4 border rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700/60 transition-colors ${route.is_last_viewed ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/30' : 'border-gray-200 dark:border-gray-700'
                       }`}
                   >
                     <div className="flex items-center justify-between gap-4">
@@ -394,7 +396,7 @@ export default function SavedRoutesManager({
                               type="text"
                               value={editingName}
                               onChange={(e) => setEditingName(e.target.value)}
-                              className="flex-1 px-2 py-1 border border-gray-300 rounded"
+                              className="flex-1 px-2 py-1 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                               autoFocus
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') handleRename(route.id);
@@ -403,29 +405,29 @@ export default function SavedRoutesManager({
                             />
                             <button
                               onClick={() => handleRename(route.id)}
-                              className="p-1 text-green-600 hover:bg-green-50 rounded"
+                              className="p-1 text-green-600 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/30 rounded"
                             >
                               <Check className="w-4 h-4" />
                             </button>
                             <button
                               onClick={() => setEditingId(null)}
-                              className="p-1 text-gray-600 hover:bg-gray-100 rounded"
+                              className="p-1 text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
                             >
                               <X className="w-4 h-4" />
                             </button>
                           </div>
                         ) : (
                           <>
-                            <div className="font-semibold text-gray-900 truncate">
+                            <div className="font-semibold text-gray-900 dark:text-white truncate">
                               {route.name || `Route ${new Date(route.created_at).toLocaleDateString()}`}
                             </div>
-                            <div className="flex items-center gap-3 mt-1 text-xs text-gray-600">
+                            <div className="flex items-center gap-3 mt-1 text-xs text-gray-600 dark:text-gray-400">
                               <span className="flex items-center gap-1">
                                 <Clock className="w-3 h-3" />
                                 Created: {new Date(route.created_at).toLocaleDateString()}
                               </span>
                             </div>
-                            <div className="flex items-center gap-3 mt-1 text-xs text-gray-600">
+                            <div className="flex items-center gap-3 mt-1 text-xs text-gray-600 dark:text-gray-400 flex-wrap">
                               <span>{route.total_days} days</span>
                               <span>•</span>
                               {/* Live count from plan_data — falls back to stored column
@@ -460,7 +462,7 @@ export default function SavedRoutesManager({
                             setEditingId(route.id);
                             setEditingName(route.name || '');
                           }}
-                          className="p-1.5 text-gray-600 hover:bg-gray-100 rounded"
+                          className="p-1.5 text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
@@ -468,7 +470,7 @@ export default function SavedRoutesManager({
                           onClick={() => handleDelete(route.id)}
                           disabled={route.id === currentRouteId || route.is_last_viewed}
                           title={route.id === currentRouteId || route.is_last_viewed ? 'Load a different route before deleting this one' : 'Delete saved route'}
-                          className="p-1.5 text-red-600 hover:bg-red-50 rounded disabled:cursor-not-allowed disabled:opacity-35"
+                          className="p-1.5 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 rounded disabled:cursor-not-allowed disabled:opacity-35"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

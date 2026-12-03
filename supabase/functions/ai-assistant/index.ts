@@ -120,7 +120,9 @@ async function verifyAccountAccess(
     .maybeSingle();
   if (!acct) return { status: 'no_access', authorName: 'User' };
   // @ts-expect-error nested join shape
-  let ok = profile.email === acct.agencies?.owner_email;
+  let ok =
+    String(profile.email || '').trim().toLowerCase() ===
+    String(acct.agencies?.owner_email || '').trim().toLowerCase();
   if (!ok && acct.agency_id) {
     const { data: coOwner } = await supabase
       .from('agency_co_owners')
@@ -172,11 +174,11 @@ async function loadSnapshot(accountId: string, agencyId?: string) {
     supabase
       .from('ldar_leaks')
       .select(
-        'id, facility_id, leak_tag_id, component_type, component_subtype, component_size, equipment_unit, status, detected_at, faar_due_date, final_repair_due_date, confirmation_due_date, first_attempt_date, repaired_date, confirmed_date, dor_status, dor_reason_code, dor_extended_due_date, estimated_co2e_mt_yr, location_description',
+        'id, facility_id, leak_tag_id, component_type, component_subtype, component_size, equipment_unit, status, detected_at, faar_due_date, final_repair_due_date, confirmation_due_date, first_attempt_date, repaired_date, confirmed_date, repair_attempts, dor_status, dor_reason_code, dor_extended_due_date, estimated_co2e_mt_yr, location_description',
       )
       .eq('account_id', accountId)
       .order('detected_at', { ascending: false })
-      .limit(120),
+      .limit(300),
     supabase
       .from('ldar_surveys')
       .select('id, facility_id, survey_date, survey_method, survey_reason, status, inspector_name, camera_model, leaks_found_count')
@@ -361,10 +363,17 @@ async function loadSnapshot(accountId: string, agencyId?: string) {
     ldar_awaiting_invoice: activeFacs.filter((f) => !f.ldar_invoiced && !f.ldar_paid).length,
   };
 
-  const leaks = (leaksRes.data ?? []).map((l) => ({
-    ...l,
-    facility_name: facNameById.get(l.facility_id) || l.facility_id,
-  }));
+  const leaks = (leaksRes.data ?? [])
+    .map((l) => ({
+      ...l,
+      facility_name: facNameById.get(l.facility_id) || l.facility_id,
+    }))
+    .sort((a, b) => {
+      const aOpen = a.status !== 'repaired' ? 0 : 1;
+      const bOpen = b.status !== 'repaired' ? 0 : 1;
+      if (aOpen !== bOpen) return aOpen - bOpen;
+      return String(b.detected_at || '').localeCompare(String(a.detected_at || ''));
+    });
 
   const surveys = (surveysRes.data ?? []).map((s) => ({
     ...s,
@@ -434,6 +443,7 @@ const FUNCTION_DECLARATIONS = [
             'report-display',
             'site-visit-checklist',
             'management-signature',
+            'notifications',
             'account',
             'team',
             'security',
@@ -482,6 +492,10 @@ const FUNCTION_DECLARATIONS = [
           type: 'ARRAY',
           items: { type: 'STRING' },
           description: 'Facilities to check/select in the Facilities table.',
+        },
+        open_bulk_ldar_modal: {
+          type: 'BOOLEAN',
+          description: 'When true with select_facility_names, opens the Bulk LDAR Actions modal.',
         },
         account_name: {
           type: 'STRING',
@@ -1011,6 +1025,7 @@ async function executeToolCall(
           invoiceView: args.invoice_view,
           invoiceFilter: args.invoice_filter,
           selectFacilityIds: selected,
+          openBulkLdarModal: args.open_bulk_ldar_modal,
           label,
         });
         toolBadges.push({ tool: name, summary: label, status: 'ok' });
@@ -1562,7 +1577,9 @@ async function executeToolCall(
       const { error: insErr } = await supabase.from('ldar_surveys').insert(rows);
       if (insErr) throw new Error(insErr.message);
 
+      const surveyReason = args.survey_reason || 'Routine';
       for (const fac of targets) {
+        if (surveyReason !== 'Routine' && fac.ldar_last_survey_date) continue;
         if (fac.ldar_last_survey_date && surveyDate < fac.ldar_last_survey_date) continue;
         const freq = (fac.ldar_survey_frequency || 'quarterly') as string;
         const cfg = LDAR_FREQ_DAYS[freq] || LDAR_FREQ_DAYS.quarterly;
@@ -1661,6 +1678,21 @@ async function executeToolCall(
       const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if (action === 'log_repair') {
         const succeeded = args.repair_succeeded !== false;
+        const methodUsed = args.repair_method || 'Tightened Packing / Gland Nut';
+        const prevAttempts = Array.isArray((existingLeak as any).repair_attempts)
+          ? (existingLeak as any).repair_attempts
+          : [];
+        patch.repair_attempts = [
+          ...prevAttempts,
+          {
+            id: crypto.randomUUID(),
+            attempt_date: actionDate,
+            technician_name: tech,
+            repair_action: methodUsed,
+            repair_succeeded: succeeded,
+            ...(args.notes ? { notes: args.notes } : {}),
+          },
+        ];
         if (!existingLeak.first_attempt_date) {
           patch.first_attempt_date = actionDate;
           patch.first_attempt_by = tech;
@@ -1668,7 +1700,7 @@ async function executeToolCall(
         if (succeeded) {
           patch.repaired_date = actionDate;
           patch.repaired_by = tech;
-          patch.repair_method = args.repair_method || 'Tightened Packing / Gland Nut';
+          patch.repair_method = methodUsed;
           patch.status = 'pending_confirmation';
           patch.confirmation_due_date = addDaysIso(actionDate, 15);
         } else {
@@ -2043,7 +2075,7 @@ async function executeToolCall(
             completed_at: new Date().toISOString(),
             completed_by: authUserId,
           },
-          { onConflict: 'facility_id,field_id' },
+          { onConflict: 'facility_id,survey_type_id,field_id' },
         );
         if (error) throw new Error(error.message);
         const summary = `Recorded "${targetField.name}" for ${fac.name}`;
@@ -2312,6 +2344,7 @@ Deno.serve(async (req) => {
 
       const functionCalls = parts.filter((p) => p.functionCall);
       const textChunk = parts
+        .filter((p) => !p.thought)
         .map((p) => (typeof p.text === 'string' ? p.text : ''))
         .join('')
         .trim();

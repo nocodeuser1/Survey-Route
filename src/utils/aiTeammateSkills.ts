@@ -24,6 +24,7 @@ export type SettingsTabId =
   | 'report-display'
   | 'site-visit-checklist'
   | 'management-signature'
+  | 'notifications'
   | 'account'
   | 'team'
   | 'security';

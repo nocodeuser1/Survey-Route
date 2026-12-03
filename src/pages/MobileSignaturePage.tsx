@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { Save, CheckCircle, AlertTriangle, Trash2, Monitor, LogIn, Sparkles, Route, RotateCcw } from 'lucide-react';
 import SignatureCanvas from 'react-signature-canvas';
+import { autocropSignature } from '../utils/signatureAutocrop';
 
 type PageState = 'loading' | 'ready' | 'saving' | 'success' | 'expired' | 'error';
 
@@ -23,23 +24,39 @@ export default function MobileSignaturePage() {
   const [viewH, setViewH] = useState(window.innerHeight);
   const [isPortrait, setIsPortrait] = useState(window.innerHeight > window.innerWidth);
 
-  // Validate token
+  // Validate token (prefers SECURITY DEFINER RPC for unauthenticated mobile scanners, falls back to direct query)
   useEffect(() => {
     if (!token) { setState('expired'); return; }
     (async () => {
       try {
-        const { data, error: e } = await supabase
-          .from('signature_tokens')
-          .select('*')
-          .eq('token', token)
-          .is('used_at', null)
-          .gt('expires_at', new Date().toISOString())
-          .maybeSingle();
-        if (e) throw e;
-        if (!data) { setState('expired'); return; }
-        setFullName(data.full_name);
-        setUserId(data.user_id);
-        setAccountId(data.account_id);
+        let tokenRow: { full_name: string; user_id: string; account_id: string } | null = null;
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('get_signature_token_by_token', {
+          p_token: token,
+        });
+        if (!rpcErr) {
+          const unwrapped = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+          tokenRow = unwrapped ?? null;
+        } else if (
+          rpcErr.code === 'PGRST202' ||
+          rpcErr.code === '42883' ||
+          /Could not find the function/i.test(rpcErr.message || '')
+        ) {
+          const { data, error: e } = await supabase
+            .from('signature_tokens')
+            .select('*')
+            .eq('token', token)
+            .is('used_at', null)
+            .gt('expires_at', new Date().toISOString())
+            .maybeSingle();
+          if (e) throw e;
+          tokenRow = data;
+        } else {
+          throw rpcErr;
+        }
+        if (!tokenRow) { setState('expired'); return; }
+        setFullName(tokenRow.full_name);
+        setUserId(tokenRow.user_id);
+        setAccountId(tokenRow.account_id);
         setState('ready');
       } catch (err: any) {
         setError(err.message || 'Failed to validate link');
@@ -54,12 +71,14 @@ export default function MobileSignaturePage() {
       setViewH(window.innerHeight);
       setIsPortrait(window.innerHeight > window.innerWidth);
     };
+    const onOrientationChange = () => setTimeout(update, 300);
     window.addEventListener('resize', update);
-    window.addEventListener('orientationchange', () => setTimeout(update, 300));
+    window.addEventListener('orientationchange', onOrientationChange);
     // visualViewport is more accurate on iOS
     window.visualViewport?.addEventListener('resize', update);
     return () => {
       window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', onOrientationChange);
       window.visualViewport?.removeEventListener('resize', update);
     };
   }, []);
@@ -79,7 +98,7 @@ export default function MobileSignaturePage() {
     const h = viewH - BAR_H;
     if (w < 1 || h < 1) return;
 
-    // Set physical pixel size
+    // Set physical pixel size with transparent backing so autocropSignature trims cleanly
     canvas.width = w * dpr;
     canvas.height = h * dpr;
     // Set display size
@@ -87,10 +106,9 @@ export default function MobileSignaturePage() {
     canvas.style.height = h + 'px';
     const ctx = canvas.getContext('2d');
     if (ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.scale(dpr, dpr);
-      // Fill white background
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, w, h);
     }
 
     // Restore strokes
@@ -110,19 +128,6 @@ export default function MobileSignaturePage() {
   const handleClear = () => {
     sigCanvas.current?.clear();
     savedData.current = [];
-    // Re-fill white background after clear
-    const sc = sigCanvas.current;
-    if (sc) {
-      const canvas = sc.getCanvas();
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.restore();
-      }
-    }
   };
 
   const handleSave = async () => {
@@ -132,15 +137,39 @@ export default function MobileSignaturePage() {
     setState('saving');
     setError('');
     try {
-      const sig = sigCanvas.current.toDataURL();
-      const { error: e } = await supabase.from('user_signatures').insert({
-        user_id: userId, account_id: accountId,
-        signature_name: fullName, signature_data: sig,
+      const rawSig = sigCanvas.current.toDataURL();
+      const sig = await autocropSignature(rawSig).catch(() => rawSig);
+
+      const { error: rpcErr } = await supabase.rpc('submit_mobile_signature', {
+        p_token: token!,
+        p_signature_data: sig,
       });
-      if (e) throw e;
-      await supabase.from('signature_tokens')
-        .update({ used_at: new Date().toISOString() })
-        .eq('token', token!);
+      if (rpcErr) {
+        const missingRpc =
+          rpcErr.code === 'PGRST202' ||
+          rpcErr.code === '42883' ||
+          /Could not find the function/i.test(rpcErr.message || '');
+        if (!missingRpc) {
+          throw rpcErr;
+        }
+        // Fallback when migration has not yet been applied and user is signed in
+        const { error: e } = await supabase
+          .from('user_signatures')
+          .upsert(
+            {
+              user_id: userId,
+              account_id: accountId,
+              signature_name: fullName,
+              signature_data: sig,
+            },
+            { onConflict: 'user_id,account_id' },
+          );
+        if (e) throw e;
+        await supabase
+          .from('signature_tokens')
+          .update({ used_at: new Date().toISOString() })
+          .eq('token', token!);
+      }
       setState('success');
     } catch (err: any) {
       setError(err.message || 'Failed to save');
@@ -306,7 +335,7 @@ export default function MobileSignaturePage() {
             }}
           >
             <Save style={{ width: 14, height: 14 }} />
-            {state === 'saving' ? 'Save' : 'Save'}
+            {state === 'saving' ? 'Saving...' : 'Save'}
           </button>
         </div>
       </div>
@@ -357,7 +386,6 @@ export default function MobileSignaturePage() {
           maxWidth={3.5}
           velocityFilterWeight={0.7}
           clearOnResize={false}
-          backgroundColor="#ffffff"
           canvasProps={{
             width: window.innerWidth,
             height: canvasH,

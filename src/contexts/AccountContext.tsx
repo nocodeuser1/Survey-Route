@@ -369,16 +369,16 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
       // The primary owner legitimately has agency-wide access even if legacy
       // accounts do not contain a matching account_users row.
-      if (targetUser.isAgencyOwner) {
+      if (targetUser.isAgencyOwner && targetUser.email) {
         const { data: agency, error: agencyError } = await supabase
           .from('agencies')
-          .select('id')
-          .eq('owner_email', targetUser.email)
+          .select('id, owner_email')
+          .ilike('owner_email', targetUser.email.trim())
           .maybeSingle();
 
         if (agencyError) throw agencyError;
 
-        if (agency) {
+        if (agency && agency.owner_email?.toLowerCase() === targetUser.email.trim().toLowerCase()) {
           const { data: ownerAccounts, error: ownerAccountsError } = await supabase
             .from('accounts')
             .select('*')
@@ -552,18 +552,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     } else if (membership?.role === 'account_admin' || membership?.role === 'user') {
       revalidatedRole = membership.role;
       roleWasRevalidated = true;
-    } else if (userIsAgencyOwner && (account.agency_id || account.agencyId)) {
+    } else if (userIsAgencyOwner && userEmail && (account.agency_id || account.agencyId)) {
       const { data: primaryAgency, error: primaryAgencyError } = await supabase
         .from('agencies')
-        .select('id')
+        .select('id, owner_email')
         .eq('id', account.agency_id || account.agencyId)
-        .eq('owner_email', userEmail)
+        .ilike('owner_email', userEmail.trim())
         .maybeSingle();
 
       if (primaryAgencyError) {
         console.error('[AccountContext] Error checking primary owner access:', primaryAgencyError);
       } else {
-        revalidatedRole = primaryAgency ? 'account_admin' : null;
+        revalidatedRole =
+          primaryAgency && primaryAgency.owner_email?.toLowerCase() === userEmail.trim().toLowerCase()
+            ? 'account_admin'
+            : null;
         roleWasRevalidated = true;
       }
     } else {

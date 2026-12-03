@@ -90,13 +90,15 @@ export default function AgencyDashboard() {
     try {
       setLoading(true);
 
-      let { data: agencyData, error: agencyError } = await supabase
+      const { data: initialAgencyData, error: agencyError } = await supabase
         .from('agencies')
         .select('*')
         .eq('owner_email', user.email)
         .maybeSingle();
 
       if (agencyError) throw agencyError;
+
+      let agencyData = initialAgencyData;
 
       if (!agencyData) {
         const { data: coOwnership, error: coOwnershipError } = await supabase
@@ -365,6 +367,7 @@ export default function AgencyDashboard() {
 
       await loadPendingRequests();
       await loadAgencyData();
+      await refreshAccounts();
       alert(invitationWarning || `Account created and invitation sent to ${request.email}`);
     } catch (err: any) {
       console.error('Error approving request:', err);

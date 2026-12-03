@@ -92,7 +92,7 @@ function FieldOperationsSection({
     if (trimmed === '') {
       if (!facility.field_visit_time) return; // nothing to clear
       try {
-        await saveFieldVisitTime(facility.id, null, null);
+        await saveFieldVisitTime(facility.id, null, null, facility.account_id || '');
         facility.field_visit_time = null;
         onFacilitiesChange();
       } catch (err) {
@@ -113,7 +113,8 @@ function FieldOperationsSection({
       await saveFieldVisitTime(
         facility.id,
         facility.field_visit_date || (visitDateInput ? parseDateInput(visitDateInput) : null),
-        parsed
+        parsed,
+        facility.account_id || '',
       );
       facility.field_visit_time = parsed;
       onFacilitiesChange();
@@ -496,13 +497,19 @@ function getStatusRingColor(status: SPCCPlanStatus, darkMode: boolean): string {
 function parseDateInput(input: string): string | null {
   const trimmed = input.trim();
   // Accept mm/dd/yy or mm/dd/yyyy with / or - separators
-  const match = trimmed.match(/^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$/);
+  const match = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
   if (!match) return null;
   const month = parseInt(match[1], 10);
   const day = parseInt(match[2], 10);
   let year = parseInt(match[3], 10);
   if (year < 100) year += 2000; // 2-digit year: 25 -> 2025
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    month < 1 || month > 12 || day < 1 || day > 31 ||
+    candidate.getUTCFullYear() !== year ||
+    candidate.getUTCMonth() !== month - 1 ||
+    candidate.getUTCDate() !== day
+  ) return null;
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
@@ -963,33 +970,37 @@ export default function SPCCPlanDetailModal({ facility, onClose, onFacilitiesCha
                   OS clipboard — convenient for pasting into Google Maps,
                   Apple Maps, or any "Go to coordinates" field. Same Copy
                   → "Copied" pill affordance as the facility name above. */}
-              <button
-                type="button"
-                onClick={async () => {
-                  const coords = `${Number(facility.latitude).toFixed(6)}, ${Number(facility.longitude).toFixed(6)}`;
-                  try {
-                    await navigator.clipboard.writeText(coords);
-                    setCoordsCopied(true);
-                    setTimeout(() => setCoordsCopied(false), 1500);
-                  } catch (err) {
-                    console.error('Failed to copy coordinates:', err);
-                  }
-                }}
-                title={`${Number(facility.latitude).toFixed(6)}, ${Number(facility.longitude).toFixed(6)}\n(click to copy)`}
-                className="text-sm opacity-80 hover:opacity-100 mt-0.5 inline-flex items-center gap-1.5 cursor-pointer transition-opacity group select-text"
-              >
-                <span>
-                  {Number(facility.latitude).toFixed(6)}, {Number(facility.longitude).toFixed(6)}
-                </span>
-                {coordsCopied ? (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/30 text-[11px] font-semibold whitespace-nowrap">
-                    <Check className="w-2.5 h-2.5" />
-                    Copied
+              {facility.latitude != null && facility.longitude != null && Number.isFinite(Number(facility.latitude)) && Number.isFinite(Number(facility.longitude)) ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const coords = `${Number(facility.latitude).toFixed(6)}, ${Number(facility.longitude).toFixed(6)}`;
+                    try {
+                      await navigator.clipboard.writeText(coords);
+                      setCoordsCopied(true);
+                      setTimeout(() => setCoordsCopied(false), 1500);
+                    } catch (err) {
+                      console.error('Failed to copy coordinates:', err);
+                    }
+                  }}
+                  title={`${Number(facility.latitude).toFixed(6)}, ${Number(facility.longitude).toFixed(6)}\n(click to copy)`}
+                  className="text-sm opacity-80 hover:opacity-100 mt-0.5 inline-flex items-center gap-1.5 cursor-pointer transition-opacity group select-text"
+                >
+                  <span>
+                    {Number(facility.latitude).toFixed(6)}, {Number(facility.longitude).toFixed(6)}
                   </span>
-                ) : (
-                  <Copy className="w-3 h-3 opacity-50 group-hover:opacity-100 transition-opacity" />
-                )}
-              </button>
+                  {coordsCopied ? (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/30 text-[11px] font-semibold whitespace-nowrap">
+                      <Check className="w-2.5 h-2.5" />
+                      Copied
+                    </span>
+                  ) : (
+                    <Copy className="w-3 h-3 opacity-50 group-hover:opacity-100 transition-opacity" />
+                  )}
+                </button>
+              ) : (
+                <span className="text-xs opacity-70 mt-0.5 block">No coordinates set</span>
+              )}
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
               {onViewFacilityDetails && (

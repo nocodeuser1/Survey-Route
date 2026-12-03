@@ -72,7 +72,11 @@ export async function detectSitePlanPage(pdfUrl: string): Promise<SitePlanDetect
   }
   const arrayBuffer = await resp.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: arrayBuffer }).promise;
-  return await detectSitePlanInLoadedPdf(pdf);
+  try {
+    return await detectSitePlanInLoadedPdf(pdf);
+  } finally {
+    await pdf.destroy().catch(() => {});
+  }
 }
 
 export async function detectSitePlanInLoadedPdf(

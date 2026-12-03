@@ -39,7 +39,7 @@ interface PlanForDownload {
 type DownloadState =
   | { status: 'loading' }
   | { status: 'downloading'; filename: string }
-  | { status: 'done'; filename: string }
+  | { status: 'done'; filename: string; objectUrl: string }
   | { status: 'error'; message: string };
 
 export default function SPCCPlanDownloadPage() {
@@ -115,7 +115,7 @@ export default function SPCCPlanDownloadPage() {
         a.click();
         document.body.removeChild(a);
 
-        setState({ status: 'done', filename });
+        setState({ status: 'done', filename, objectUrl });
       } catch (err: any) {
         if (cancelled) return;
         console.error('SPCC plan download failed:', err);
@@ -166,7 +166,17 @@ export default function SPCCPlanDownloadPage() {
               <span className="font-medium">Download started</span>
             </div>
             <p className="text-sm text-gray-600 break-all">{state.filename}</p>
-            <p className="text-xs text-gray-500">You can close this tab.</p>
+            <div>
+              <a
+                href={state.objectUrl}
+                download={state.filename}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                Download Again
+              </a>
+            </div>
+            <p className="text-xs text-gray-500">You can close this tab once your file saves.</p>
           </div>
         )}
 

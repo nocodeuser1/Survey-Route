@@ -58,7 +58,7 @@ export default function TeamManagement() {
   const [isCurrentUserAgencyOwner, setIsCurrentUserAgencyOwner] = useState<boolean>(false);
 
   const [showInviteDetailsModal, setShowInviteDetailsModal] = useState(false);
-  const [inviteDetails, setInviteDetails] = useState<{ email: string; link: string; } | null>(null);
+  const [inviteDetails, setInviteDetails] = useState<{ email: string; link: string; emailDelivered: boolean } | null>(null);
   const [invitationFilter, setInvitationFilter] = useState<'pending' | 'all'>('pending');
   const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
 
@@ -149,7 +149,7 @@ export default function TeamManagement() {
 
   const copyInviteLink = async (inviteId: string, token: string) => {
     const baseUrl = (import.meta as any).env.VITE_APP_URL || window.location.origin;
-    const inviteUrl = `${baseUrl}/accept-invite?token=${token}`;
+    const inviteUrl = `${baseUrl}/accept-invite?token=${encodeURIComponent(token)}`;
 
     try {
       await navigator.clipboard.writeText(inviteUrl);
@@ -272,15 +272,15 @@ export default function TeamManagement() {
       );
 
       if (!response.ok) {
-        const errorData = await response.json();
+        const errorData = await response.json().catch(() => null);
         console.error('Failed to send email:', errorData);
         setError(`Invitation created but email failed to send. Please share the link manually with ${email}.`);
-        setInviteDetails({ email, link: acceptUrl });
+        setInviteDetails({ email, link: acceptUrl, emailDelivered: false });
         setShowInviteDetailsModal(true);
       } else {
         setSuccess(`Invitation email sent successfully to ${email}`);
         setTimeout(() => setSuccess(''), 3000);
-        setInviteDetails({ email, link: acceptUrl });
+        setInviteDetails({ email, link: acceptUrl, emailDelivered: true });
         setShowInviteDetailsModal(true);
       }
 
@@ -461,7 +461,8 @@ export default function TeamManagement() {
       const { error } = await supabase
         .from('user_invitations')
         .delete()
-        .eq('id', invitationId);
+        .eq('id', invitationId)
+        .eq('account_id', currentAccount?.id);
 
       if (error) throw error;
 
@@ -490,7 +491,8 @@ export default function TeamManagement() {
         .eq('id', currentAccount.id)
         .single();
 
-      if ((agencyData?.agencies as any)?.owner_email === email) {
+      const ownerEmail = (agencyData?.agencies as any)?.owner_email;
+      if (ownerEmail && ownerEmail.toLowerCase() === email.toLowerCase()) {
         setError('Cannot remove agency owner from account');
         return;
       }
@@ -881,7 +883,7 @@ export default function TeamManagement() {
                     <Layers className="h-4 w-4" /> Accounts
                   </button>
                 )}
-                {member.email !== agencyOwnerEmail && !member.is_agency_owner && member.id !== authUser?.id && (
+                {!(agencyOwnerEmail && member.email?.toLowerCase() === agencyOwnerEmail.toLowerCase()) && !member.is_agency_owner && member.id !== authUser?.id && (
                   <button type="button" onClick={() => handleRemoveMember(member.id, member.email)} className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-red-200 px-3 text-sm font-medium text-red-600 dark:border-red-800 dark:text-red-300">
                     <Trash2 className="h-4 w-4" /> Remove
                   </button>
@@ -974,7 +976,7 @@ export default function TeamManagement() {
                             <Layers className="w-4 h-4" />
                           </button>
                         )}
-                        {member.email !== agencyOwnerEmail && !member.is_agency_owner && member.id !== authUser?.id && (
+                        {!(agencyOwnerEmail && member.email?.toLowerCase() === agencyOwnerEmail.toLowerCase()) && !member.is_agency_owner && member.id !== authUser?.id && (
                           <button
                             onClick={() => handleRemoveMember(member.id, member.email)}
                             className="inline-flex items-center gap-1 px-3 py-1 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900 rounded transition-colors"
@@ -983,7 +985,7 @@ export default function TeamManagement() {
                             Remove
                           </button>
                         )}
-                        {member.email === agencyOwnerEmail && (
+                        {agencyOwnerEmail && member.email?.toLowerCase() === agencyOwnerEmail.toLowerCase() && (
                           <span className="inline-flex items-center gap-1 px-3 py-1 text-xs text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-700 rounded transition-colors duration-200">
                             <Shield className="w-3 h-3" />
                             Agency Owner
@@ -993,7 +995,7 @@ export default function TeamManagement() {
                     </td>
                   </tr>
                 ))}
-              {teamMembers.length === 0 && (
+              {visibleTeamMembers.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                     No team members yet. Invite your first member to get started.
@@ -1241,11 +1243,19 @@ export default function TeamManagement() {
                   </div>
                 </div>
 
-                <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4">
-                  <p className="text-sm text-yellow-800 dark:text-yellow-200">
-                    <strong>Note:</strong> The email notification may not have been delivered. Please share the link above directly with the new team member. The invitation will expire in 7 days.
-                  </p>
-                </div>
+                {inviteDetails.emailDelivered ? (
+                  <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg p-4">
+                    <p className="text-sm text-green-800 dark:text-green-200">
+                      <strong>Email sent:</strong> An invitation email was sent to {inviteDetails.email}. You can also share the link above directly. The invitation will expire in 7 days.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4">
+                    <p className="text-sm text-yellow-800 dark:text-yellow-200">
+                      <strong>Note:</strong> The email notification may not have been delivered. Please share the link above directly with the new team member. The invitation will expire in 7 days.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div className="p-6 border-t border-gray-200 dark:border-gray-700">

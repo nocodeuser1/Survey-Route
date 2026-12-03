@@ -8,7 +8,7 @@ interface CompanyNotificationSettingsProps {
 
 interface CompanySettings {
     spcc_plan_creation_reminders: number[];
-    spcc_plan_recertification_reminders: number[];
+    spcc_plan_renewal_reminders: number[];
     spcc_annual_inspection_reminders: number[];
 }
 
@@ -36,12 +36,16 @@ export default function CompanyNotificationSettings({ accountId }: CompanyNotifi
             if (error) throw error;
 
             if (data) {
-                setSettings(data);
+                setSettings({
+                    spcc_plan_creation_reminders: data.spcc_plan_creation_reminders || [60, 30, 15, 1],
+                    spcc_plan_renewal_reminders: data.spcc_plan_renewal_reminders || [90, 60, 30, 15, 1],
+                    spcc_annual_inspection_reminders: data.spcc_annual_inspection_reminders || [30, 14, 7, 1],
+                });
             } else {
                 // Default settings
                 setSettings({
                     spcc_plan_creation_reminders: [60, 30, 15, 1],
-                    spcc_plan_recertification_reminders: [60, 30, 15, 1],
+                    spcc_plan_renewal_reminders: [90, 60, 30, 15, 1],
                     spcc_annual_inspection_reminders: [30, 14, 7, 1],
                 });
             }
@@ -62,11 +66,16 @@ export default function CompanyNotificationSettings({ accountId }: CompanyNotifi
 
             const { error } = await supabase
                 .from('company_notification_settings')
-                .upsert({
-                    account_id: accountId,
-                    ...settings,
-                    updated_at: new Date().toISOString(),
-                });
+                .upsert(
+                    {
+                        account_id: accountId,
+                        spcc_plan_creation_reminders: settings.spcc_plan_creation_reminders,
+                        spcc_plan_renewal_reminders: settings.spcc_plan_renewal_reminders,
+                        spcc_annual_inspection_reminders: settings.spcc_annual_inspection_reminders,
+                        updated_at: new Date().toISOString(),
+                    },
+                    { onConflict: 'account_id' },
+                );
 
             if (error) throw error;
 
@@ -165,7 +174,7 @@ export default function CompanyNotificationSettings({ accountId }: CompanyNotifi
                 {renderIntervalSelector(
                     "SPCC Plan Recertification",
                     "Reminders for existing SPCC plans that need recertification (every 5 years).",
-                    "spcc_plan_recertification_reminders"
+                    "spcc_plan_renewal_reminders"
                 )}
 
                 {renderIntervalSelector(

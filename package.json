@@ -17,7 +17,8 @@
     "test:csv": "node --experimental-strip-types --test tests/csv.test.mjs",
     "test:survey-data-merge": "node --experimental-strip-types --test tests/surveyDataMerge.test.mjs",
     "test:deadline-digest": "node --experimental-strip-types --test tests/deadlineDigest.test.mjs",
-    "test": "npm run test:route-status && npm run test:ai-parity && npm run test:offline-sync && npm run test:map-upgrade && npm run test:route-optimizer && npm run test:csv && npm run test:survey-data-merge && npm run test:deadline-digest",
+    "test:audit-regressions": "node --experimental-strip-types --test tests/appAuditRegressions.test.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs tests/*.test.ts",
     "sync-pdfjs-wasm": "rm -rf public/pdfjs-wasm && cp -R node_modules/pdfjs-dist/wasm public/pdfjs-wasm",
     "postinstall": "npm run sync-pdfjs-wasm"
   },

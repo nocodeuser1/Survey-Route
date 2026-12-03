@@ -20,6 +20,7 @@ import {
   getOfflineCache,
   getOfflineMedia,
   getOfflineMediaByParent,
+  getOfflineMutation,
   getOfflineMutationsByDedupeKey,
   getSyncQueue,
   deleteOfflineMedia,
@@ -38,6 +39,7 @@ import {
 import {
   flushLdarMediaQueue,
   getAllPendingLdarMedia,
+  registerLdarFlushCoordinator,
   removeQueuedLdarMedia,
   retryFailedLdarMedia,
   type PendingLdarMediaEntry,
@@ -641,17 +643,31 @@ export async function enqueueInspectionDelete(params: {
   inspectionId: string;
 }): Promise<void> {
   // If this inspection was created locally and hasn't been uploaded yet,
-  // simply drop its pending upsert and any pending media for it.
+  // simply drop its pending upsert, child edits/followups, and any pending media for it.
   const pendingUpserts = await getOfflineMutationsByDedupeKey(`inspection:${params.inspectionId}`);
+  const pendingEdits = await getOfflineMutationsByDedupeKey(`inspection_edit:${params.inspectionId}`);
+  const pendingTimestamps = await getOfflineMutationsByDedupeKey(`inspection_timestamp:${params.inspectionId}`);
+  const allAccountMutations = await getAllOfflineMutations(params.accountId);
+  const pendingFollowups = allAccountMutations.filter(
+    (m) => m.kind === 'inspection_followup' && m.dedupeKey?.startsWith(`inspection_followup:${params.inspectionId}:`),
+  );
   const pendingMedia = await getOfflineMediaByParent(params.inspectionId);
   for (const media of pendingMedia) {
     revokeCachedBlobUrl(media.id);
     await deleteOfflineMedia(media.id);
   }
+  for (const m of [...pendingUpserts, ...pendingEdits, ...pendingTimestamps, ...pendingFollowups]) {
+    await deleteOfflineMutation(m.id);
+  }
+  // If the inspection only ever existed in the local offline queue, no server delete is needed.
   if (pendingUpserts.length > 0) {
-    for (const m of pendingUpserts) {
-      await deleteOfflineMutation(m.id);
-    }
+    const cached = await getCachedAccountInspections(params.accountId);
+    await cacheAccountInspections(
+      params.accountId,
+      cached.filter((i) => i.id !== params.inspectionId),
+    );
+    notifyOfflineSyncChange();
+    return;
   }
 
   // Update cached inspection list immediately.
@@ -1611,6 +1627,29 @@ export async function getTotalPendingOfflineCount(accountId?: string): Promise<n
   return mutations.length + media.length + linkedLdar.length + legacy.length;
 }
 
+async function getActionableOfflineCount(force = false): Promise<number> {
+  const now = Date.now();
+  const [mutations, media, ldarMedia, legacy] = await Promise.all([
+    getAllOfflineMutations(),
+    getAllOfflineMedia(),
+    getAllPendingLdarMedia(),
+    getSyncQueue(),
+  ]);
+  const actionableMutations = force
+    ? mutations.length
+    : mutations.filter((m) => m.status !== 'failed' && (!m.nextRetryAt || m.nextRetryAt <= now)).length;
+  const actionableMedia = force
+    ? media.length
+    : media.filter((m) => m.status !== 'failed' && (!m.nextRetryAt || m.nextRetryAt <= now)).length;
+  const actionableLdar = force
+    ? ldarMedia.filter((e) => Boolean(e.recordId)).length
+    : ldarMedia.filter((e) => Boolean(e.recordId) && e.status !== 'failed' && (!e.nextRetryAt || e.nextRetryAt <= now)).length;
+  const actionableLegacy = force
+    ? legacy.length
+    : legacy.filter((e) => e.status !== 'failed').length;
+  return actionableMutations + actionableMedia + actionableLdar + actionableLegacy;
+}
+
 export async function getOfflineQueueSummary(accountId?: string): Promise<OfflineQueueSummary> {
   const [mutations, media, ldarMedia, legacy] = await Promise.all([
     getAllOfflineMutations(accountId),
@@ -2039,11 +2078,23 @@ async function executeMutation(entry: OfflineMutationEntry): Promise<void> {
 
     case 'ldar_survey_upsert': {
       const surveyId = p.surveyId as string;
-      const rowPayload = p.payload as Record<string, unknown>;
+      const rowPayload = { ...(p.payload as Record<string, unknown>) };
       const sessionLeakIds = (p.sessionLeakIds as string[]) || [];
-      const { error } = await supabase
+      let { error } = await supabase
         .from('ldar_surveys')
         .upsert(rowPayload, { onConflict: 'id' });
+      if (error && (error.code === '23503' || error.code === '42501') && 'created_by' in rowPayload) {
+        const { data: authRes } = await supabase.auth.getUser();
+        const repairedPayload = { ...rowPayload };
+        if (authRes?.user?.id) {
+          repairedPayload.created_by = authRes.user.id;
+        } else {
+          delete repairedPayload.created_by;
+        }
+        ({ error } = await supabase
+          .from('ldar_surveys')
+          .upsert(repairedPayload, { onConflict: 'id' }));
+      }
       if (error) throw error;
 
       if (sessionLeakIds.length > 0) {
@@ -2060,10 +2111,22 @@ async function executeMutation(entry: OfflineMutationEntry): Promise<void> {
     }
 
     case 'ldar_leak_upsert': {
-      const rowPayload = p.payload as Record<string, unknown>;
-      const { error } = await supabase
+      const rowPayload = { ...(p.payload as Record<string, unknown>) };
+      let { error } = await supabase
         .from('ldar_leaks')
         .upsert(rowPayload, { onConflict: 'id' });
+      if (error && (error.code === '23503' || error.code === '42501') && 'created_by' in rowPayload) {
+        const { data: authRes } = await supabase.auth.getUser();
+        const repairedPayload = { ...rowPayload };
+        if (authRes?.user?.id) {
+          repairedPayload.created_by = authRes.user.id;
+        } else {
+          delete repairedPayload.created_by;
+        }
+        ({ error } = await supabase
+          .from('ldar_leaks')
+          .upsert(repairedPayload, { onConflict: 'id' }));
+      }
       if (error) throw error;
       return;
     }
@@ -2330,6 +2393,8 @@ async function executeMedia(entry: OfflineMediaEntry): Promise<void> {
         ldar_site_plan_completed: true,
         ldar_site_plan_completed_at: (entry.metadata?.completedAt as string) || new Date(entry.createdAt).toISOString(),
         ldar_site_plan_completed_by: (entry.metadata?.completedBy as string | null) ?? null,
+        ldar_site_plan_source_page: null,
+        ldar_observation_path_data: null,
       };
       const { error: updErr } = await supabase
         .from('facilities')
@@ -2428,8 +2493,8 @@ export async function flushAllOfflineQueues(options?: {
     return activeFlushPromise;
   }
 
-  // Fast exit if nothing is queued at all (avoids waking up auth refresh unnecessarily).
-  const initialCount = await getTotalPendingOfflineCount();
+  // Fast exit if nothing actionable is queued (avoids waking up auth refresh every 30s on permanently failed items).
+  const initialCount = await getActionableOfflineCount(force);
   if (initialCount === 0) {
     if (authRequired) {
       authRequired = false;
@@ -2441,7 +2506,7 @@ export async function flushAllOfflineQueues(options?: {
       syncedLdarMedia: 0,
       syncedLegacy: 0,
       failed: 0,
-      remaining: 0,
+      remaining: await getTotalPendingOfflineCount(),
       authRequired: false,
     };
   }
@@ -2499,12 +2564,20 @@ export async function flushAllOfflineQueues(options?: {
     failed += legacyResult.failed;
     wentOffline = legacyResult.wentOffline;
 
-    // Helper to execute a slice of mutations
+    // Helper to execute a slice of mutations without clobbering newer coalesced edits
     const runMutations = async (entries: OfflineMutationEntry[]) => {
       const now = Date.now();
-      for (const entry of entries) {
+      for (const snapshotEntry of entries) {
         if (wentOffline) break;
-        if (entry.dependsOnRecordId && blockedRecordIds.has(entry.dependsOnRecordId)) {
+        const entry = await getOfflineMutation(snapshotEntry.id);
+        if (!entry) continue;
+
+        const payloadFacilityId =
+          typeof entry.payload?.facilityId === 'string' ? entry.payload.facilityId : null;
+        if (
+          (entry.dependsOnRecordId && blockedRecordIds.has(entry.dependsOnRecordId)) ||
+          (payloadFacilityId && blockedRecordIds.has(payloadFacilityId) && entry.kind !== 'facility_create')
+        ) {
           if (entry.recordId) blockedRecordIds.add(entry.recordId);
           continue;
         }
@@ -2517,12 +2590,25 @@ export async function flushAllOfflineQueues(options?: {
           continue;
         }
 
+        const syncStartedUpdatedAt = Date.now();
         try {
-          await putOfflineMutation({ ...entry, status: 'syncing', updatedAt: Date.now() });
+          await putOfflineMutation({ ...entry, status: 'syncing', updatedAt: syncStartedUpdatedAt });
           await executeMutation(entry);
-          await deleteOfflineMutation(entry.id);
+          const latestAfterExec = await getOfflineMutation(entry.id);
+          if (!latestAfterExec || latestAfterExec.updatedAt === syncStartedUpdatedAt) {
+            await deleteOfflineMutation(entry.id);
+          } else {
+            // A newer edit coalesced into the same dedupeKey while in flight — keep it queued!
+            rerunRequested = true;
+          }
           syncedMutations++;
         } catch (err) {
+          const latestOnErr = await getOfflineMutation(entry.id);
+          if (latestOnErr && latestOnErr.updatedAt !== syncStartedUpdatedAt) {
+            // Newer coalesced edit arrived during flight; leave it pending for rerun.
+            rerunRequested = true;
+            continue;
+          }
           if (isAuthError(err)) {
             authRequired = true;
             await putOfflineMutation({
@@ -2559,9 +2645,9 @@ export async function flushAllOfflineQueues(options?: {
       }
     };
 
-    const allMutations = await getAllOfflineMutations();
+    const phaseAMutations = await getAllOfflineMutations();
     // Phase A: Parent entities (facilities, SPCC plan patches, inspections, LDAR surveys, LDAR leaks, custom surveys)
-    await runMutations(allMutations.filter((m) => m.priority <= 29));
+    await runMutations(phaseAMutations.filter((m) => m.priority <= 29));
 
     // Phase B: Image & PDF media uploads (inspection photos, signage, SPCC PDFs, LDAR site plan PDFs)
     if (!wentOffline) {
@@ -2626,9 +2712,10 @@ export async function flushAllOfflineQueues(options?: {
       failed += ldarMediaResult.failed;
     }
 
-    // Phase D: Dependent edits, deletes, follow-ups & route-stop completion RPCs
+    // Phase D: Dependent edits, deletes, follow-ups & route-stop completion RPCs (re-read fresh queue!)
     if (!wentOffline) {
-      await runMutations(allMutations.filter((m) => m.priority >= 30));
+      const phaseDMutations = await getAllOfflineMutations();
+      await runMutations(phaseDMutations.filter((m) => m.priority >= 30));
     }
 
     const remaining = await getTotalPendingOfflineCount();
@@ -2674,3 +2761,5 @@ export async function flushAllOfflineQueues(options?: {
 export function getLastSyncSummary(): { synced: number; failed: number } | null {
   return lastSyncSummary;
 }
+
+registerLdarFlushCoordinator(() => flushAllOfflineQueues());

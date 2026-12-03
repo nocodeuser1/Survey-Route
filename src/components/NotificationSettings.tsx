@@ -235,7 +235,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
               className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
             />
             <div>
-              <div className="font-medium">Email Notifications</div>
+              <div className="font-medium text-gray-900 dark:text-white">Email Notifications</div>
               <div className="text-sm text-gray-500 dark:text-gray-400">
                 {(preferences as any).email_unsubscribed
                   ? 'Re-enable email notifications (you will need to save to confirm)'
@@ -252,7 +252,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
               className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
             />
             <div>
-              <div className="font-medium">In-App Notifications</div>
+              <div className="font-medium text-gray-900 dark:text-white">In-App Notifications</div>
               <div className="text-sm text-gray-500 dark:text-gray-400">
                 Show notifications in the application
               </div>
@@ -284,7 +284,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
                 className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
               />
               <div className="flex-1">
-                <div className="font-medium">Daily Digest Email</div>
+                <div className="font-medium text-gray-900 dark:text-white">Daily Digest Email</div>
                 <div className="text-sm text-gray-500 dark:text-gray-400">
                   Receive a single daily summary of all upcoming items
                 </div>
@@ -293,7 +293,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
 
             {preferences.daily_digest_enabled && (
               <div className="mt-3 ml-7">
-                <label className="block text-sm font-medium mb-1">Send daily digest at:</label>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Send daily digest at:</label>
                 <input
                   type="time"
                   value={preferences.daily_digest_time?.substring(0, 5) || '08:00'}
@@ -307,8 +307,8 @@ export default function NotificationSettings({ userId, accountId }: Notification
       </div>
 
       <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
-          <Users className="w-5 h-5" />
+        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4 flex items-center gap-2">
+          <Users className="w-5 h-5 text-blue-500" />
           Notification Scope
         </h3>
 
@@ -321,7 +321,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
               className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
             />
             <div>
-              <div className="font-medium">Only notify for my team's facilities</div>
+              <div className="font-medium text-gray-900 dark:text-white">Only notify for my team's facilities</div>
               <div className="text-sm text-gray-500 dark:text-gray-400">
                 Only receive notifications for facilities assigned to your team
               </div>

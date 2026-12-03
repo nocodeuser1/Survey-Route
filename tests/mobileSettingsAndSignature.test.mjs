@@ -40,6 +40,6 @@ test('landscape signature pad recalibrates its backing store after rotation', ()
 test('signup signature refreshes the profile before entering the app', () => {
   // Without the refresh, the cached profile still says signature_completed
   // is false and the "Complete your signature" banner greets the new user.
-  assert.match(signatureSetup, /\.from\('user_signatures'\)\s*\.insert[\s\S]*?await reloadUserProfile\(\);\s*navigate\('\/app'/);
+  assert.match(signatureSetup, /\.from\('user_signatures'\)\s*\.(?:insert|upsert)[\s\S]*?await reloadUserProfile\(\);\s*navigate\('\/app'/);
   assert.match(signatureSetup, /localStorage\.removeItem\('signatureDeferred'\);\s*await reloadUserProfile\(\);\s*navigate\('\/app'/);
 });

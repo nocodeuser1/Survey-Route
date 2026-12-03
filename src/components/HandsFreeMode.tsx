@@ -76,9 +76,25 @@ const DONE_COMMANDS = [
 ];
 const BACK_COMMANDS = ['go back', 'previous', 'previous field', 'back', 'go to previous'];
 
-function matchesCommand(text: string, commands: string[]): boolean {
-  const lower = text.toLowerCase().trim();
-  return commands.some(cmd => lower.includes(cmd));
+export function matchesVoiceCommand(text: string, commands: string[]): boolean {
+  const normalized = text
+    .toLowerCase()
+    .replace(/[.,!?;:'"`()[\]{}]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return false;
+  return commands.some(cmd => {
+    const cleanCmd = cmd
+      .toLowerCase()
+      .replace(/[.,!?;:'"`()[\]{}]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return (
+      normalized === cleanCmd ||
+      normalized === `please ${cleanCmd}` ||
+      normalized === `${cleanCmd} please`
+    );
+  });
 }
 
 // ─── Component ──────────────────────────────────────────────────────────────
@@ -93,28 +109,6 @@ export default function HandsFreeMode({
   onSaved,
 }: HandsFreeModeProps) {
   const voiceFields = fields.filter(f => f.voice_input_enabled);
-
-  // Edge case: no voice-enabled fields
-  if (voiceFields.length === 0) {
-    return (
-      <div className="fixed inset-0 bg-black flex flex-col items-center justify-center" style={{ zIndex: 999999 }}>
-        <div className="text-center px-8">
-          <MicOff className="w-16 h-16 text-white/20 mx-auto mb-4" />
-          <h2 className="text-white text-xl font-bold mb-2">No Voice-Enabled Fields</h2>
-          <p className="text-white/50 text-sm mb-6">
-            None of the fields in "{surveyType.name}" have voice input enabled.
-            Enable voice input on fields in Settings → Survey Types.
-          </p>
-          <button
-            onClick={onClose}
-            className="px-6 py-3 bg-white/10 text-white rounded-2xl border border-white/20 hover:bg-white/20 transition-colors font-medium"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   // ── State ───────────────────────────────────────────────────────────────
   const [phase, setPhase] = useState<'recording' | 'review'>('recording');
@@ -263,10 +257,10 @@ export default function HandsFreeMode({
         newValue = nums ? parseFloat(nums[nums.length - 1]) : fd.value;
       } else if (cf.field_type === 'checkbox') {
         const lower = text.toLowerCase();
-        if (lower.includes('yes') || lower.includes('true') || lower.includes('check') || lower.includes('affirmative')) {
-          newValue = true;
-        } else if (lower.includes('no') || lower.includes('false') || lower.includes('uncheck') || lower.includes('negative')) {
+        if (lower.includes('uncheck') || /\bno\b/.test(lower) || /\bfalse\b/.test(lower) || lower.includes('negative')) {
           newValue = false;
+        } else if (lower.includes('check') || /\byes\b/.test(lower) || /\btrue\b/.test(lower) || lower.includes('affirmative')) {
+          newValue = true;
         } else {
           newValue = fd.value;
         }
@@ -426,30 +420,30 @@ export default function HandsFreeMode({
   // ── Voice command handler ──────────────────────────────────────────────
   const handleVoiceCommand = useCallback((text: string) => {
     const isCommand =
-      matchesCommand(text, PHOTO_COMMANDS) ||
-      matchesCommand(text, DONE_COMMANDS) ||
-      matchesCommand(text, NEXT_COMMANDS) ||
-      matchesCommand(text, SKIP_COMMANDS) ||
-      matchesCommand(text, BACK_COMMANDS);
+      matchesVoiceCommand(text, PHOTO_COMMANDS) ||
+      matchesVoiceCommand(text, DONE_COMMANDS) ||
+      matchesVoiceCommand(text, NEXT_COMMANDS) ||
+      matchesVoiceCommand(text, SKIP_COMMANDS) ||
+      matchesVoiceCommand(text, BACK_COMMANDS);
 
     // Haptic feedback on voice command recognition
     if (isCommand) {
       hapticImpact(ImpactStyle.Medium);
     }
 
-    if (matchesCommand(text, PHOTO_COMMANDS)) {
+    if (matchesVoiceCommand(text, PHOTO_COMMANDS)) {
       flashCommand('Photo');
       triggerPhotoCapture();
-    } else if (matchesCommand(text, DONE_COMMANDS)) {
+    } else if (matchesVoiceCommand(text, DONE_COMMANDS)) {
       flashCommand('Done');
       finishRecording();
-    } else if (matchesCommand(text, NEXT_COMMANDS)) {
+    } else if (matchesVoiceCommand(text, NEXT_COMMANDS)) {
       flashCommand('Next');
       advanceField();
-    } else if (matchesCommand(text, SKIP_COMMANDS)) {
+    } else if (matchesVoiceCommand(text, SKIP_COMMANDS)) {
       flashCommand('Skip');
       advanceField();
-    } else if (matchesCommand(text, BACK_COMMANDS)) {
+    } else if (matchesVoiceCommand(text, BACK_COMMANDS)) {
       flashCommand('Back');
       goBack();
     } else {
@@ -557,6 +551,7 @@ export default function HandsFreeMode({
 
   // Start recognition on mount
   useEffect(() => {
+    if (voiceFields.length === 0) return;
     startRecognition();
     return () => { stopRecognition(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -636,6 +631,31 @@ export default function HandsFreeMode({
     try {
       setSaving(true);
       setSaveError(null);
+
+      const unassignedCount = photos.filter(p => !p.fieldId).length;
+      if (unassignedCount > 0) {
+        setSaveError(`Assign or delete ${unassignedCount} unassigned photo${unassignedCount === 1 ? '' : 's'} before saving.`);
+        setSaving(false);
+        return;
+      }
+
+      const missingRequired = voiceFields.filter(f => {
+        if (!f.required) return false;
+        const fd = fieldData[f.id];
+        const val = (fd && fd.value !== null && fd.value !== '' && fd.value !== undefined)
+          ? fd.value
+          : (existingData.find(d => d.field_id === f.id)?.value ?? null);
+        if (val === null || val === undefined || val === '') return true;
+        if (Array.isArray(val) && val.length === 0) return true;
+        if (val === false && f.field_type === 'checkbox') return true;
+        if (val === 0 && f.field_type === 'rating') return true;
+        return false;
+      });
+      if (missingRequired.length > 0) {
+        setSaveError(`Required fields missing: ${missingRequired.map(f => f.name).join(', ')}`);
+        setSaving(false);
+        return;
+      }
 
       const completedAt = new Date().toISOString();
       const entriesToSave: Array<{
@@ -780,6 +800,28 @@ export default function HandsFreeMode({
     if (!fieldId) return 'Unassigned';
     return voiceFields.find(f => f.id === fieldId)?.name ?? 'Unknown';
   };
+
+  // Edge case: no voice-enabled fields (rendered after all hooks to satisfy Rules of Hooks)
+  if (voiceFields.length === 0) {
+    return (
+      <div className="fixed inset-0 bg-black flex flex-col items-center justify-center" style={{ zIndex: 999999 }}>
+        <div className="text-center px-8">
+          <MicOff className="w-16 h-16 text-white/20 mx-auto mb-4" />
+          <h2 className="text-white text-xl font-bold mb-2">No Voice-Enabled Fields</h2>
+          <p className="text-white/50 text-sm mb-6">
+            None of the fields in "{surveyType.name}" have voice input enabled.
+            Enable voice input on fields in Settings → Survey Types.
+          </p>
+          <button
+            onClick={onClose}
+            className="px-6 py-3 bg-white/10 text-white rounded-2xl border border-white/20 hover:bg-white/20 transition-colors font-medium"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // ─── Recording Phase ──────────────────────────────────────────────────
   if (phase === 'recording') {
@@ -957,7 +999,13 @@ export default function HandsFreeMode({
           <div className="flex items-center justify-between gap-3">
             {/* Mic toggle */}
             <button
-              onClick={() => { listening ? stopRecognition() : startRecognition(); }}
+              onClick={() => {
+                if (listening) {
+                  stopRecognition();
+                } else {
+                  startRecognition();
+                }
+              }}
               className={`p-4 min-w-[44px] min-h-[44px] rounded-full transition-all duration-200 ${
                 listening
                   ? 'bg-red-500 text-white shadow-lg shadow-red-500/40 ring-4 ring-red-500/20'

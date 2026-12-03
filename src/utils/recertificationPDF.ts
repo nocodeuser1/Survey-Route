@@ -77,55 +77,58 @@ export async function findTemplateFieldPositions(
   templateBytes: ArrayBuffer
 ): Promise<TemplateFieldPositions> {
   const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: templateBytes.slice(0) }).promise;
-  const page = await pdf.getPage(1);
-  const content = await page.getTextContent();
+  try {
+    const page = await pdf.getPage(1);
+    const content = await page.getTextContent();
 
-  // The Facility Name and Location labels behave well: pdfjs reports their
-  // text-item `width` accurately and stamping at right-edge + 6pt lands on
-  // the underline. The Date label does NOT — pdfjs over-reports its width
-  // (likely trailing whitespace baked into the text item) so we ignore the
-  // reported width and use a fixed offset measured from the label's left
-  // edge instead. Empirically, "Date:" rendered at the template's font/size
-  // takes about 28pt; +8pt gap puts the text right where the blank starts.
-  // X_GAP went 6 → 10 after Israel's first iteration ("a hair to the right
-  // so it starts ON the line"). Applied to Facility Name and Location since
-  // both use dynamic right-edge detection. Date keeps its fixed offset.
-  const X_GAP_AFTER_LABEL = 10;
-  const Y_BASELINE_NUDGE = 0;
-  const DATE_FIXED_X_OFFSET_FROM_LABEL_LEFT = 36;
+    const X_GAP_AFTER_LABEL = 10;
+    const Y_BASELINE_NUDGE = 0;
+    const DATE_FIXED_X_OFFSET_FROM_LABEL_LEFT = 36;
 
-  type TextItem = { str: string; transform: number[]; width: number };
-  const items = (content.items as unknown as TextItem[]).filter(it => typeof it.str === 'string');
+    type TextItem = { str: string; transform: number[]; width: number };
+    const items = (content.items as unknown as TextItem[]).filter(it => typeof it.str === 'string');
 
-  function findLabel(label: string): TextItem {
-    const it = items.find(i => i.str.trim().startsWith(label));
-    if (!it) {
-      throw new Error(
-        `Recertification template missing expected label "${label}". The template may have been replaced — re-run findTemplateFieldPositions after re-uploading.`
-      );
+    function findLabel(label: string): TextItem {
+      const it = items.find(i => i.str.trim().startsWith(label));
+      if (!it) {
+        throw new Error(
+          `Recertification template missing expected label "${label}". The template may have been replaced — re-run findTemplateFieldPositions after re-uploading.`
+        );
+      }
+      return it;
     }
-    return it;
+
+    const facilityNameItem = findLabel('Facility Name:');
+    const locationItem = findLabel('Location:');
+    const dateItem = findLabel('Date:');
+
+    return {
+      facilityName: {
+        x: facilityNameItem.transform[4] + (facilityNameItem.width ?? 0) + X_GAP_AFTER_LABEL,
+        y: facilityNameItem.transform[5] + Y_BASELINE_NUDGE,
+      },
+      location: {
+        x: locationItem.transform[4] + (locationItem.width ?? 0) + X_GAP_AFTER_LABEL,
+        y: locationItem.transform[5] + Y_BASELINE_NUDGE,
+      },
+      date: {
+        x: dateItem.transform[4] + DATE_FIXED_X_OFFSET_FROM_LABEL_LEFT,
+        y: dateItem.transform[5] + Y_BASELINE_NUDGE,
+      },
+    };
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
+}
 
-  const facilityNameItem = findLabel('Facility Name:');
-  const locationItem = findLabel('Location:');
-  const dateItem = findLabel('Date:');
-
-  return {
-    facilityName: {
-      x: facilityNameItem.transform[4] + (facilityNameItem.width ?? 0) + X_GAP_AFTER_LABEL,
-      y: facilityNameItem.transform[5] + Y_BASELINE_NUDGE,
-    },
-    location: {
-      x: locationItem.transform[4] + (locationItem.width ?? 0) + X_GAP_AFTER_LABEL,
-      y: locationItem.transform[5] + Y_BASELINE_NUDGE,
-    },
-    date: {
-      // Ignore reported width — use a fixed offset from the label's left edge.
-      x: dateItem.transform[4] + DATE_FIXED_X_OFFSET_FROM_LABEL_LEFT,
-      y: dateItem.transform[5] + Y_BASELINE_NUDGE,
-    },
-  };
+function toWinAnsiSafe(text: string): string {
+  return text
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2026/g, '...')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '');
 }
 
 /**
@@ -141,36 +144,24 @@ export async function stampRecertificationPage(
   const pdfDoc = await PDFDocument.load(templateBytes);
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const page = pdfDoc.getPage(0);
+  const pageWidth = page.getWidth();
+  const RIGHT_MARGIN = 45;
 
-  // Per-field font sizes after Israel's calibration pass:
-  //   - Facility Name + Date: 10pt (matches template body text)
-  //   - Location:             9pt (one stop smaller — the lat/long string is
-  //                                long enough that 10pt looks heavy on the line)
   const COLOR = rgb(0, 0, 0);
 
-  page.drawText(values.facilityName, {
-    x: positions.facilityName.x,
-    y: positions.facilityName.y,
-    size: 10,
-    font,
-    color: COLOR,
-  });
+  const drawFittedText = (rawText: string, x: number, y: number, baseSize: number) => {
+    const safeText = toWinAnsiSafe(rawText);
+    const maxWidth = Math.max(80, pageWidth - x - RIGHT_MARGIN);
+    let size = baseSize;
+    while (size > 6 && font.widthOfTextAtSize(safeText, size) > maxWidth) {
+      size -= 0.5;
+    }
+    page.drawText(safeText, { x, y, size, font, color: COLOR });
+  };
 
-  page.drawText(values.location, {
-    x: positions.location.x,
-    y: positions.location.y,
-    size: 9,
-    font,
-    color: COLOR,
-  });
-
-  page.drawText(values.date, {
-    x: positions.date.x,
-    y: positions.date.y,
-    size: 10,
-    font,
-    color: COLOR,
-  });
+  drawFittedText(values.facilityName, positions.facilityName.x, positions.facilityName.y, 10);
+  drawFittedText(values.location, positions.location.x, positions.location.y, 9);
+  drawFittedText(values.date, positions.date.x, positions.date.y, 10);
 
   return pdfDoc.save();
 }
@@ -218,19 +209,23 @@ export async function findApprovalByManagementPageIndex(
   pdfBytes: ArrayBuffer
 ): Promise<number | null> {
   const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: pdfBytes.slice(0) }).promise;
-  const target = /approval by management/i;
+  try {
+    const target = /approval by management/i;
 
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const content = await page.getTextContent();
-    const pageText = (content.items as Array<{ str?: string }>)
-      .map(it => it.str ?? '')
-      .join(' ');
-    if (target.test(pageText)) {
-      return i - 1; // 0-based
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const pageText = (content.items as Array<{ str?: string }>)
+        .map(it => it.str ?? '')
+        .join(' ');
+      if (target.test(pageText)) {
+        return i - 1; // 0-based
+      }
     }
+    return null;
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
-  return null;
 }
 
 /** Helper: format a date string for the PDF Date field (e.g. "Apr 30, 2026"). */

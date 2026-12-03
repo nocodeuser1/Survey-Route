@@ -513,10 +513,9 @@ export default function LDARLeakModal({
       let finalStatus: LDARLeakStatus = overrides?.statusOverride ?? status;
 
       const shouldAutoAppendAttempt =
-        overrides?.appendCurrentRepairForm ||
+        Boolean(overrides?.appendCurrentRepairForm) ||
         newAttemptNotes.trim() !== '' ||
-        repairFormTouched ||
-        (activeTab === 'repair' && existingLeak != null && repairAttempts.length === 0);
+        repairFormTouched;
 
       if (shouldAutoAppendAttempt) {
         const autoEntry: LDARRepairAttempt = {
@@ -549,10 +548,18 @@ export default function LDARLeakModal({
       const baseDorStatus = overrides?.dorStatusOverride ?? dorStatus;
       const effectiveDorStatus =
         baseDorStatus === 'none' && hasDorDraft ? 'pending' : baseDorStatus;
-      if (effectiveDorStatus === 'approved') {
+      if (overrides?.dorStatusOverride === 'approved') {
         finalStatus = 'dor_approved';
-      } else if (effectiveDorStatus === 'denied' && !overrides?.statusOverride) {
+      } else if (overrides?.dorStatusOverride === 'denied') {
         finalStatus = finalFirstAttemptDate ? 'repair_attempted' : 'detected';
+      } else if (
+        effectiveDorStatus === 'approved' &&
+        !overrides?.statusOverride &&
+        !shouldAutoAppendAttempt &&
+        finalStatus !== 'repaired' &&
+        finalStatus !== 'pending_confirmation'
+      ) {
+        finalStatus = 'dor_approved';
       } else if (baseDorStatus === 'none' && hasDorDraft && finalStatus !== 'repaired') {
         finalStatus = 'dor_pending';
       }
@@ -650,9 +657,10 @@ export default function LDARLeakModal({
       const queueLeakOffline = async () => {
         const localLeakId = existingLeak?.id ?? generateOfflineUuid();
         const nowIso = payload.updated_at;
+        const offlineAuthUid = supabaseUser?.id ?? authUser?.authUserId ?? null;
         const offlineRowPayload = existingLeak
           ? payload
-          : { ...payload, ...(_userId ? { created_by: _userId } : {}) };
+          : { ...payload, ...(offlineAuthUid ? { created_by: offlineAuthUid } : {}) };
         const snapshotLeak: LDARLeak = {
           ...(offlineRowPayload as unknown as LDARLeak),
           id: localLeakId,
@@ -661,7 +669,7 @@ export default function LDARLeakModal({
         };
         await enqueueLdarLeakSave({
           accountId,
-          userId: _userId,
+          userId: offlineAuthUid || _userId,
           facilityId: selectedFacilityId,
           facilityName: activeFacility?.name,
           leakId: localLeakId,

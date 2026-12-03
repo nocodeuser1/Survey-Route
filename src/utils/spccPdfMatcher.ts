@@ -108,7 +108,7 @@ export function matchFacilityFromText(
 }
 
 export function extractPeStampDate(text: string): string | null {
-  const dateRegex = /(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/g;
+  const dateRegex = /(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/g;
   const keywordRegex = /\b(PE|P\.E\.|stamp|stamped|certified|professional engineer|seal)\b/gi;
 
   const keywordPositions: number[] = [];
@@ -190,7 +190,7 @@ export function matchPdfsToFacilities(
 
     if (!detectedPeDate && extraction.regionTexts?.peStampDate) {
       const dateMatch = extraction.regionTexts.peStampDate.match(
-        /(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/
+        /(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/
       );
       if (dateMatch) {
         const month = parseInt(dateMatch[1], 10);

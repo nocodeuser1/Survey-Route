@@ -391,26 +391,35 @@ export function validateGeographicCohesion(
       return { point, bearing };
     });
 
-    // Check if bearings span more than 100 degrees (indicates opposite sides)
+    // Check if bearings span more than 100 degrees around the circle (indicates opposite sides).
+    // Minimal circular arc = 360 minus the largest gap between consecutive sorted bearings.
     bearings.sort((a, b) => a.bearing - b.bearing);
-    const bearingSpan = Math.max(
-      bearings[bearings.length - 1].bearing - bearings[0].bearing,
-      360 - (bearings[bearings.length - 1].bearing - bearings[0].bearing)
-    );
+    let maxGap = 0;
+    let maxGapIdx = 0;
+    for (let i = 0; i < bearings.length; i++) {
+      const nextIdx = (i + 1) % bearings.length;
+      const gap = i === bearings.length - 1
+        ? 360 - (bearings[i].bearing - bearings[0].bearing)
+        : bearings[nextIdx].bearing - bearings[i].bearing;
+      if (gap > maxGap) {
+        maxGap = gap;
+        maxGapIdx = i;
+      }
+    }
+    const bearingSpan = bearings.length <= 1 ? 0 : 360 - maxGap;
 
     // Reduced from 120 to 100 degrees for tighter geographic grouping
     if (bearingSpan > 100) {
-      // Split into two clusters based on bearing
-      const midBearing = (bearings[0].bearing + bearings[bearings.length - 1].bearing) / 2;
+      // Split into two clusters along the midpoint of the minimal occupied arc
+      const arcStart = bearings[(maxGapIdx + 1) % bearings.length].bearing;
+      const halfSpan = bearingSpan / 2;
 
       const cluster1Points: GeoPoint[] = [];
       const cluster2Points: GeoPoint[] = [];
 
       bearings.forEach(({ point, bearing }) => {
-        const diff = Math.abs(bearing - midBearing);
-        const wrappedDiff = Math.min(diff, 360 - diff);
-
-        if (wrappedDiff < 90) {
+        const offsetFromArcStart = (bearing - arcStart + 360) % 360;
+        if (offsetFromArcStart <= halfSpan) {
           cluster1Points.push(point);
         } else {
           cluster2Points.push(point);

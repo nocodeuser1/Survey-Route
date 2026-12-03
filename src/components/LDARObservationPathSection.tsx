@@ -103,9 +103,14 @@ export default function LDARObservationPathSection({
       // Best-effort — a missing file or storage error isn't fatal to
       // clearing the JSON, but log it so we can debug.
       if (facility.ldar_observation_path_data?.annotated_pdf_url) {
+        const rawAnnotatedUrl = facility.ldar_observation_path_data.annotated_pdf_url;
+        const extractedKey = decodeURIComponent(
+          rawAnnotatedUrl.replace(/^.*\/ldar-site-plans\//, '').split('?')[0].split('#')[0],
+        );
+        const keyToRemove = extractedKey || `${facility.id}/site-plan-annotated.pdf`;
         const { error: rmErr } = await supabase.storage
           .from('ldar-site-plans')
-          .remove([`${facility.id}/site-plan-annotated.pdf`]);
+          .remove([keyToRemove]);
         if (rmErr) console.warn('Could not remove annotated PDF from storage:', rmErr);
       }
       // NULL the JSONB. We deliberately leave ldar_observation_path_completed

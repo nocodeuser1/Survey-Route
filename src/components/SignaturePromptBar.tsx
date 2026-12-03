@@ -11,6 +11,11 @@ export default function SignaturePromptBar({ onDismiss }: SignaturePromptBarProp
   const [dismissed, setDismissed] = useState(false);
 
   const handleComplete = () => {
+    try {
+      localStorage.setItem('needsSignature', 'true');
+    } catch {
+      // ignore storage errors
+    }
     navigate('/setup-signature');
   };
 

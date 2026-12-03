@@ -162,7 +162,7 @@ export default function SPCCPlanUploadModal({ isOpen, onClose, facility, onUploa
 
             const { error: uploadError } = await supabase.storage
                 .from('spcc-plans')
-                .upload(fileName, staged.blob, { contentType: 'application/pdf' });
+                .upload(fileName, staged.blob, { contentType: 'application/pdf', upsert: true });
 
             if (uploadError) throw uploadError;
 
@@ -171,19 +171,49 @@ export default function SPCCPlanUploadModal({ isOpen, onClose, facility, onUploa
                 .from('spcc-plans')
                 .getPublicUrl(fileName);
 
-            // 3. Update Facility Record
-            // Note: spcc_pe_stamp_date is used for SPCC PLAN tracking
-            // spcc_inspection_date is separate and used for SPCC INSPECTION tracking
-            const { error: updateError } = await supabase
-                .from('facilities')
-                .update({
-                    spcc_plan_url: publicUrl,
-                    spcc_pe_stamp_date: peStampDate,
-                    spcc_workflow_status: 'pe_stamped',
-                })
-                .eq('id', facility.id);
+            // 3. Upsert Berm 1 on spcc_plans so the mirror trigger keeps spcc_plans and facilities in sync
+            const { data: existingBerm1 } = await supabase
+                .from('spcc_plans')
+                .select('id')
+                .eq('facility_id', facility.id)
+                .eq('berm_index', 1)
+                .maybeSingle();
 
-            if (updateError) throw updateError;
+            if (existingBerm1?.id) {
+                const { error: bermErr } = await supabase
+                    .from('spcc_plans')
+                    .update({
+                        plan_url: publicUrl,
+                        pe_stamp_date: peStampDate,
+                        workflow_status: 'pe_stamped',
+                        management_signature_applied_at: null,
+                    })
+                    .eq('id', existingBerm1.id);
+                if (bermErr) throw bermErr;
+            } else {
+                const { error: bermInsErr } = await supabase
+                    .from('spcc_plans')
+                    .insert({
+                        facility_id: facility.id,
+                        berm_index: 1,
+                        assigned_well_indices: [],
+                        plan_url: publicUrl,
+                        pe_stamp_date: peStampDate,
+                        workflow_status: 'pe_stamped',
+                    });
+                if (bermInsErr) {
+                    // Fallback to direct facilities update if spcc_plans insert fails
+                    const { error: updateError } = await supabase
+                        .from('facilities')
+                        .update({
+                            spcc_plan_url: publicUrl,
+                            spcc_pe_stamp_date: peStampDate,
+                            spcc_workflow_status: 'pe_stamped',
+                        })
+                        .eq('id', facility.id);
+                    if (updateError) throw updateError;
+                }
+            }
 
             onUploadComplete();
             onClose();

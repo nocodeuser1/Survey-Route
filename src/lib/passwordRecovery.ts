@@ -2,6 +2,7 @@ export const AUTH_SITE_URL = 'https://survey-route.com';
 const RECOVERY_KEY = 'survey-route:password-recovery:v1';
 
 export function safeReturnPath(value: string | null | undefined, fallback = '/login'): string {
+  // eslint-disable-next-line no-control-regex
   if (!value?.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u0020]/.test(value)) {
     return fallback;
   }

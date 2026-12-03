@@ -76,7 +76,7 @@ export default function FacilitiesTable({ facilities, userId, teamNumber = 1, on
   };
 
   const getFilteredAndSortedFacilities = () => {
-    let filtered = facilities.filter(facility => {
+    const filtered = facilities.filter(facility => {
       const matchesSearch = !searchQuery ||
         facility.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         facility.address?.toLowerCase().includes(searchQuery.toLowerCase());

@@ -48,6 +48,31 @@ export default function SPCCPlanViewerPage() {
     loadPlan();
   }, [facilityId]);
 
+  const [downloading, setDownloading] = useState(false);
+
+  const handleDownload = async () => {
+    if (!planInfo) return;
+    setDownloading(true);
+    try {
+      const res = await fetch(planInfo.plan_url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const safeName = (planInfo.facility_name || 'SPCC-Plan').replace(/[/\\:*?"<>|#%&]/g, '').trim();
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `${safeName} - SPCC Plan.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+    } catch {
+      window.open(planInfo.plan_url, '_blank', 'noopener,noreferrer');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
@@ -95,14 +120,15 @@ export default function SPCCPlanViewerPage() {
             </div>
           </div>
 
-          <a
-            href={planInfo.plan_url}
-            download
-            className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 transition-colors shrink-0"
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={downloading}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-lg hover:bg-blue-700 disabled:opacity-60 transition-colors shrink-0"
           >
             <Download className="w-4 h-4" />
-            <span className="hidden sm:inline">Download</span>
-          </a>
+            <span className="hidden sm:inline">{downloading ? 'Downloading…' : 'Download'}</span>
+          </button>
         </div>
       </header>
 

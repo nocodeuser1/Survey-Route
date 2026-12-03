@@ -45,16 +45,16 @@ import LDARLeakModal from './LDARLeakModal';
 import LDARBulkActionsModal from './LDARBulkActionsModal';
 import LDARImportModal from './LDARImportModal';
 import { hapticTick } from '../utils/haptics';
-import { isInspectionValid, getFacilityInspectionExpiry, isExternalCompletionCurrent, INSPECTION_COUNTDOWN_DAYS } from '../utils/inspectionUtils';
+import { getFacilityInspectionExpiry, isExternalCompletionCurrent, INSPECTION_COUNTDOWN_DAYS } from '../utils/inspectionUtils';
 import { getSPCCPlanStatus, getSPCCPlanStatusText, formatDayCount, isRecertificationActive } from '../utils/spccStatus';
 import { buildPlanFilename, pickFacilityFilenameName } from '../utils/spccPlans';
 import { getLdarSitePlanState, isLdarSitePlanRequired, buildLdarSitePlanFilename, LDAR_PROXY_NOTE, LDAR_CUTOFF_LABEL, getFacilityLdarCompliance, LDAR_FREQUENCY_LABELS, canUserAccessLdarMode } from '../utils/ldar';
-import { formatDate, nowInAccountTimeZone, parseLocalDate } from '../utils/dateUtils';
+import { formatDate, nowInAccountTimeZone, parseLocalDate, parseDateInput } from '../utils/dateUtils';
 import { ParseResult, ParsedFacility } from '../utils/csvParser';
 import { getCoords } from '../utils/coordinates';
 import { useFacilitiesPreferences } from '../hooks/useFacilitiesPreferences';
 import { useAccount } from '../contexts/AccountContext';
-import { getUSStateName } from '../utils/usStates';
+import { getUSStateName, US_STATES } from '../utils/usStates';
 import { useAuth } from '../contexts/AuthContext';
 import { getFacilitiesWithPhotoHistory, getLatestPhotoDatesByFacility } from '../utils/photoHistory';
 import { normalizeChecklist, type ChecklistItem } from '../utils/siteVisitChecklist';
@@ -103,6 +103,12 @@ interface FacilitiesManagerProps {
 const DEMO_USER_ID = '00000000-0000-0000-0000-000000000001';
 // State-filter value for pads that have no state set.
 const NO_STATE = '__none__';
+const COMMON_FACILITY_STATE_CODES = ['OK', 'TX', 'NM', 'KS', 'CO', 'LA', 'ND', 'WY', 'AR', 'PA', 'OH', 'WV'] as const;
+const COMMON_FACILITY_STATE_SET = new Set<string>(COMMON_FACILITY_STATE_CODES);
+const COMMON_FACILITY_STATES = COMMON_FACILITY_STATE_CODES
+  .map(code => US_STATES.find(s => s.code === code))
+  .filter((s): s is NonNullable<typeof s> => Boolean(s));
+const OTHER_FACILITY_STATES = US_STATES.filter(s => !COMMON_FACILITY_STATE_SET.has(s.code));
 
 /* ── TouchTooltipButton ──────────────────────────────────────────────
    This compact-toolbar wrapper only supplies concise help text. The shared
@@ -135,7 +141,7 @@ function TouchTooltipButton({
   );
 }
 
-type BaseColumnId = 'name' | 'address' | 'latitude' | 'longitude' | 'visit_duration' | 'county' | 'camino_facility_id' | 'facility_group' | 'tags' | 'historical_name' |
+type BaseColumnId = 'name' | 'state_code' | 'address' | 'latitude' | 'longitude' | 'visit_duration' | 'county' | 'camino_facility_id' | 'facility_group' | 'tags' | 'historical_name' |
   'spcc_status' | 'spcc_plan_uploaded' | 'inspection_status' | 'inspection_findings' | 'recertification_status' | 'notes' |
   'first_prod_date' | 'spcc_due_date' | 'spcc_inspection_date' | 'spcc_pe_stamp_date' | 'spcc_completion_type' |
   'photos_taken' | 'latest_photo_date' | 'field_visit_date' | 'estimated_oil_per_day' |
@@ -173,10 +179,10 @@ const INVOICE_VIEW_COLUMNS: Record<'plan' | 'inspection' | 'ldar', ColumnId[]> =
 
 // Complete ordered list of all columns - this defines the display order
 const BASE_COLUMNS_ORDER: BaseColumnId[] = [
-  // spcc_status directly after name (see DEFAULT_VISIBLE_COLUMNS note) so a
+  // spcc_status directly after name/state_code (see DEFAULT_VISIBLE_COLUMNS note) so a
   // freshly-toggled column re-inserts into an order that keeps SPCC status
-  // pinned right beside the facility name.
-  'name', 'spcc_status', 'ldar_schedule_status', 'ldar_open_leaks', 'ldar_frequency_method', 'ldar_last_survey_date', 'ldar_next_survey_due', 'ldar_regulations',
+  // and State pinned right beside the facility name.
+  'name', 'state_code', 'spcc_status', 'ldar_schedule_status', 'ldar_open_leaks', 'ldar_frequency_method', 'ldar_last_survey_date', 'ldar_next_survey_due', 'ldar_regulations',
   'historical_name', 'address', 'latitude', 'longitude', 'visit_duration', 'county', 'camino_facility_id', 'facility_group', 'tags',
   'status', 'day_assignment', 'team_assignment',
   'spcc_plan_uploaded', 'inspection_status', 'inspection_findings', 'recertification_status', 'notes',
@@ -199,6 +205,7 @@ const BASE_COLUMNS_ORDER: BaseColumnId[] = [
 
 const COLUMN_LABELS: Record<BaseColumnId, string> = {
   name: 'Facility Name',
+  state_code: 'State',
   address: 'Address',
   latitude: 'Latitude',
   longitude: 'Longitude',
@@ -717,6 +724,13 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
 
     const merged = [...saved];
     missing.forEach(id => {
+      if (id === 'state_code') {
+        const nameIndex = merged.indexOf('name');
+        if (nameIndex >= 0) {
+          merged.splice(nameIndex + 1, 0, id);
+          return;
+        }
+      }
       // Keep the new history-backed date beside Photos Taken for existing
       // saved layouts instead of burying it at the bottom of the chooser.
       if (id === 'latest_photo_date') {
@@ -731,6 +745,28 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     return merged;
   }, [allColumnsOrder]);
 
+  // Accounts that saved an LDAR column layout before `state_code` existed have
+  // no `state_code` in their saved `order` array. Seed `state_code` right after
+  // `name` once so LDAR users get the new default column automatically, while
+  // respecting anyone who subsequently hides it (their saved `order` will
+  // contain `state_code`).
+  const upgradeSavedVisibleColumns = useCallback(
+    (savedVisible: ColumnId[], rawSavedOrder: string[] | null | undefined, mode: string): ColumnId[] => {
+      if (
+        mode === 'ldar' &&
+        !savedVisible.includes('state_code') &&
+        (!rawSavedOrder || !rawSavedOrder.includes('state_code'))
+      ) {
+        const next = [...savedVisible];
+        const nameIdx = next.indexOf('name');
+        next.splice(nameIdx >= 0 ? nameIdx + 1 : 0, 0, 'state_code');
+        return next;
+      }
+      return savedVisible;
+    },
+    [],
+  );
+
   const getDefaultColumnOrder = (mode: string): ColumnId[] => {
     if (mode !== 'plan') return allColumnsOrder;
     const lead = PLAN_DEFAULT_VISIBLE_COLUMNS.filter(id => allColumnsOrder.includes(id));
@@ -742,6 +778,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     if (mode === 'ldar') {
       return [
         'name',
+        'state_code',
         'ldar_schedule_status',
         'ldar_open_leaks',
         'ldar_frequency_method',
@@ -778,9 +815,16 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   });
   const [visibleColumns, setVisibleColumns] = useState<ColumnId[]>(() => {
     const prefsCols = facPrefs.columns[getColumnsKey()];
-    if (prefsCols?.visible) return prefsCols.visible as ColumnId[];
+    if (prefsCols?.visible) {
+      return upgradeSavedVisibleColumns(prefsCols.visible as ColumnId[], prefsCols.order, spccMode);
+    }
     const saved = localStorage.getItem(getStorageKey('visible_columns'));
-    if (saved) return JSON.parse(saved);
+    if (saved) {
+      const rawOrder = localStorage.getItem(getStorageKey('column_order'));
+      let parsedOrder: string[] | null = null;
+      try { parsedOrder = rawOrder ? JSON.parse(rawOrder) : null; } catch { /* ignore */ }
+      return upgradeSavedVisibleColumns(JSON.parse(saved), parsedOrder, spccMode);
+    }
     return getDefaultVisibleColumns(spccMode);
   });
   // The columns actually rendered. In the Invoice sub-view this is the fixed
@@ -1376,6 +1420,11 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   // automation backing it — purely a manual override — so the inline
   // affordance is a tiny dropdown that saves immediately on change.
   const [editingStatusId, setEditingStatusId] = useState<string | null>(null);
+  const [stateOverrides, setStateOverrides] = useState<Record<string, string | null>>({});
+  const [stateMenuOpen, setStateMenuOpen] = useState(false);
+  const [bulkStateBusy, setBulkStateBusy] = useState(false);
+  const stateMenuRef = useRef<HTMLDivElement | null>(null);
+  const stateMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [notesOverrides, setNotesOverrides] = useState<Record<string, string | null>>({});
   const [showNotesSymbols, setShowNotesSymbols] = useState(false);
   const notesTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1402,6 +1451,54 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     isUpdateOnly: boolean;
   } | null>(null);
   const [surveyViewFacility, setSurveyViewFacility] = useState<Facility | null>(null);
+  const getEffectiveStateCode = useCallback(
+    (facility: Facility): string => {
+      if (facility.id in stateOverrides) {
+        return (stateOverrides[facility.id] || '').toUpperCase();
+      }
+      return (facility.state_code || '').toUpperCase();
+    },
+    [stateOverrides],
+  );
+
+  // Drop optimistic state overrides once refreshed `facilities` rows catch up.
+  useEffect(() => {
+    setStateOverrides(prev => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const f of facilities) {
+        if (f.id in next && (f.state_code || '').toUpperCase() === (next[f.id] || '').toUpperCase()) {
+          delete next[f.id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [facilities]);
+
+  // Dismiss bulk State popover on outside click or Escape.
+  useEffect(() => {
+    if (!stateMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (stateMenuRef.current?.contains(target)) return;
+      if (stateMenuTriggerRef.current?.contains(target)) return;
+      setStateMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStateMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [stateMenuOpen]);
+
   const effectiveReportType = spccMode === 'plan'
     ? 'spcc_plan'
     : spccMode === 'inspection' && (selectedReportType === 'all' || selectedReportType === 'spcc_plan')
@@ -1431,11 +1528,26 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       }
       if (typeof detail.quickFilter === 'string') {
         const qf = detail.quickFilter;
+        const targetMode = detail.mode
+          ? detail.mode
+          : spccMode === 'plan'
+            ? 'spcc_plan'
+            : spccMode === 'inspection'
+              ? 'spcc_inspection'
+              : spccMode === 'ldar'
+                ? 'ldar'
+                : 'all';
         if (['all', 'overdue', 'due_soon', 'leaks', 'current'].includes(qf)) {
           setLdarQuickFilter(qf as any);
         }
         if (['all', 'overdue', 'current'].includes(qf)) {
           setSpccPlanFilter(qf as any);
+        }
+        if (targetMode === 'spcc_inspection') {
+          if (qf === 'all') setStatusFilters([]);
+          else if (qf === 'overdue') setStatusFilters(['overdue', 'expired']);
+          else if (qf === 'due_soon') setStatusFilters(['due_soon', 'expiring']);
+          else if (qf === 'current') setStatusFilters(['inspected']);
         }
       }
       if (typeof detail.invoiceView === 'boolean') {
@@ -1615,11 +1727,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
 
     if (prefsCols?.visible) {
-      setVisibleColumns(prefsCols.visible as ColumnId[]);
+      setVisibleColumns(upgradeSavedVisibleColumns(prefsCols.visible as ColumnId[], prefsCols.order, spccMode));
     } else {
       const savedVisible = localStorage.getItem(getStorageKey('visible_columns'));
       if (savedVisible) {
-        setVisibleColumns(JSON.parse(savedVisible));
+        const rawOrder = localStorage.getItem(getStorageKey('column_order'));
+        let parsedOrder: string[] | null = null;
+        try { parsedOrder = rawOrder ? JSON.parse(rawOrder) : null; } catch { /* ignore */ }
+        setVisibleColumns(upgradeSavedVisibleColumns(JSON.parse(savedVisible), parsedOrder, spccMode));
       } else {
         setVisibleColumns(getDefaultVisibleColumns(spccMode));
       }
@@ -1990,8 +2105,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
 
     if (selectedReportType === 'spcc_inspection') {
-      const status = getInspectionStatus(facility);
-      return status === 'inspected' || status === 'expiring';
+      // Show all facilities in Inspections mode so overdue, due-soon, upcoming,
+      // and uninspected pads remain visible and filterable by status.
+      return true;
     }
 
     if (selectedReportType === 'spcc_inspection_internal') {
@@ -2067,7 +2183,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   };
 
   const getFilteredAndSortedFacilities = () => {
-    let filtered = facilities.filter(facility => {
+    const filtered = facilities.filter(facility => {
       const matchesSearch = !searchQuery ||
         facility.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         facility.address?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -2084,7 +2200,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         if (isSold) return false;
       }
 
-      if (stateFilter && (facility.state_code || '').toUpperCase() !== (stateFilter === NO_STATE ? '' : stateFilter)) {
+      if (stateFilter && getEffectiveStateCode(facility) !== (stateFilter === NO_STATE ? '' : stateFilter)) {
         return false;
       }
 
@@ -2431,6 +2547,8 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           }
           case 'address':
             return facility.address || '';
+          case 'state_code':
+            return getEffectiveStateCode(facility) || '\uffff';
           case 'county':
             return facility.county || '';
           case 'camino_facility_id':
@@ -2509,18 +2627,18 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
 
 
   // States present on the pads currently in scope (sold or not, per the sold
-  // toggle), for the toolbar state dropdown. Nothing else is offered.
+  // toggle), for the toolbar and Filters state dropdowns.
   const stateOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const f of facilities) {
       if ((f.status === 'sold') !== showSoldFacilities) continue;
-      const code = (f.state_code || '').toUpperCase();
+      const code = getEffectiveStateCode(f);
       counts.set(code, (counts.get(code) || 0) + 1);
     }
     return [...counts.entries()]
       .map(([code, count]) => ({ code, count, label: code ? getUSStateName(code) || code : 'No state set' }))
       .sort((a, b) => (a.code ? a.label : '~').localeCompare(b.code ? b.label : '~'));
-  }, [facilities, showSoldFacilities]);
+  }, [facilities, showSoldFacilities, getEffectiveStateCode]);
   // A chosen state that is no longer in the data falls back to all states.
   useEffect(() => {
     if (!stateFilter) return;
@@ -2574,6 +2692,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     formData.spcc_inspection_date = facility.spcc_inspection_date || '';
     formData.spcc_pe_stamp_date = facility.spcc_pe_stamp_date || '';
     formData.county = facility.county || '';
+    formData.state_code = facility.state_code ? facility.state_code.toUpperCase() : '';
     formData.camino_facility_id = facility.camino_facility_id || '';
     formData.photos_taken = facility.photos_taken ? 'true' : 'false';
     formData.field_visit_date = facility.field_visit_date || '';
@@ -2611,27 +2730,66 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         return;
       }
 
-      if (!mobileEditFormData.latitude || !mobileEditFormData.longitude) {
-        setError('Latitude and longitude are required');
-        return;
+      const rawLat = mobileEditFormData.latitude?.trim() ?? '';
+      const rawLng = mobileEditFormData.longitude?.trim() ?? '';
+      let lat: number | null = null;
+      let lng: number | null = null;
+
+      if (rawLat !== '' || rawLng !== '') {
+        if (rawLat === '' || rawLng === '') {
+          setError('Enter both latitude and longitude, or leave both blank');
+          return;
+        }
+        const parsedLat = parseFloat(rawLat);
+        const parsedLng = parseFloat(rawLng);
+        if (isNaN(parsedLat) || isNaN(parsedLng)) {
+          setError('Invalid coordinates');
+          return;
+        }
+        if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) {
+          setError('Latitude must be between -90 and 90, longitude between -180 and 180');
+          return;
+        }
+        lat = parsedLat;
+        lng = parsedLng;
       }
 
-      const lat = parseFloat(mobileEditFormData.latitude);
-      const lng = parseFloat(mobileEditFormData.longitude);
       const visitDuration = mobileEditFormData.visit_duration ? parseInt(mobileEditFormData.visit_duration) : 30;
 
-      if (isNaN(lat) || isNaN(lng)) {
-        setError('Invalid coordinates');
-        return;
-      }
+      const coordsChanged =
+        lat != null &&
+        lng != null &&
+        (String(lat) !== String(mobileEditingFacility.latitude) ||
+          String(lng) !== String(mobileEditingFacility.longitude));
 
-      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        setError('Latitude must be between -90 and 90, longitude between -180 and 180');
-        return;
-      }
+      // Validate and normalize date inputs so unblurred or malformed dates never crash or throw Postgres 22007
+      const parseOptionalDateField = (val: string | undefined, label: string): string | null | 'INVALID' => {
+        const trimmed = val?.trim() ?? '';
+        if (!trimmed) return null;
+        const iso = parseDateInput(trimmed);
+        if (!iso) {
+          setError(`Invalid ${label} "${trimmed}" — enter MM/DD/YYYY or YYYY-MM-DD`);
+          return 'INVALID';
+        }
+        return iso;
+      };
 
-      const coordsChanged = String(lat) !== String(mobileEditingFacility.latitude) ||
-        String(lng) !== String(mobileEditingFacility.longitude);
+      const normFirstProd = parseOptionalDateField(mobileEditFormData.first_prod_date, 'Initial Production Date');
+      if (normFirstProd === 'INVALID') return;
+      const normManualDue = parseOptionalDateField(mobileEditFormData.spcc_due_date, 'SPCC Due Date');
+      if (normManualDue === 'INVALID') return;
+      const normPeStamp = parseOptionalDateField(mobileEditFormData.spcc_pe_stamp_date, 'PE Stamp Date');
+      if (normPeStamp === 'INVALID') return;
+      const normRecertified = parseOptionalDateField(mobileEditFormData.recertified_date, 'Recertified Date');
+      if (normRecertified === 'INVALID') return;
+      const normCompanySig = parseOptionalDateField(mobileEditFormData.company_signature_date, 'Company Signature Date');
+      if (normCompanySig === 'INVALID') return;
+      const normInitialInsp = parseOptionalDateField(mobileEditFormData.initial_inspection_completed, 'Initial Inspection Date');
+      if (normInitialInsp === 'INVALID') return;
+      const normInspectionDate = parseOptionalDateField(mobileEditFormData.spcc_inspection_date, 'SPCC Inspection Date');
+      if (normInspectionDate === 'INVALID') return;
+      const normSubmittedVisitDate = parseOptionalDateField(mobileEditFormData.field_visit_date, 'Field Visit Date');
+      if (normSubmittedVisitDate === 'INVALID') return;
 
       // Parse numeric fields safely
       const latWellSheet = mobileEditFormData.lat_well_sheet && mobileEditFormData.lat_well_sheet.trim()
@@ -2651,10 +2809,22 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       const bermWidth = mobileEditFormData.berm_width?.trim()
         ? parseFloat(mobileEditFormData.berm_width) : null;
       const photosTaken = mobileEditFormData.photos_taken === 'true';
-      const submittedVisitDate = mobileEditFormData.field_visit_date?.trim() || null;
-      const fieldVisitDate = photosTaken && !mobileEditingFacility.photos_taken && !submittedVisitDate
+      const fieldVisitDate = photosTaken && !mobileEditingFacility.photos_taken && !normSubmittedVisitDate
         ? nowInAccountTimeZone().date
-        : submittedVisitDate;
+        : normSubmittedVisitDate;
+
+      const computedSpccDueDate = (() => {
+        if (normManualDue) return normManualDue;
+        if (normFirstProd) {
+          const d = parseLocalDate(normFirstProd);
+          d.setMonth(d.getMonth() + 6);
+          const y = d.getFullYear();
+          const m = String(d.getMonth() + 1).padStart(2, '0');
+          const day = String(d.getDate()).padStart(2, '0');
+          return `${y}-${m}-${day}`;
+        }
+        return null;
+      })();
 
       const { error: updateError } = await supabase
         .from('facilities')
@@ -2664,6 +2834,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           longitude: lng,
           visit_duration_minutes: visitDuration,
           county: mobileEditFormData.county?.trim() || null,
+          state_code: mobileEditFormData.state_code?.trim().toUpperCase() || null,
           camino_facility_id: mobileEditFormData.camino_facility_id?.trim() || null,
           photos_taken: photosTaken,
           field_visit_date: fieldVisitDate,
@@ -2671,10 +2842,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           berm_depth_inches: bermDepth,
           berm_length: bermLength,
           berm_width: bermWidth,
-          initial_inspection_completed: mobileEditFormData.initial_inspection_completed?.trim() || null,
-          spcc_pe_stamp_date: mobileEditFormData.spcc_pe_stamp_date?.trim() || null,
-          company_signature_date: mobileEditFormData.company_signature_date?.trim() || null,
-          recertified_date: mobileEditFormData.recertified_date?.trim() || null,
+          initial_inspection_completed: normInitialInsp,
+          spcc_pe_stamp_date: normPeStamp,
+          company_signature_date: normCompanySig,
+          recertified_date: normRecertified,
           matched_facility_name: mobileEditFormData.matched_facility_name?.trim() || null,
           well_name_1: mobileEditFormData.well_name_1?.trim() || null,
           well_name_2: mobileEditFormData.well_name_2?.trim() || null,
@@ -2699,27 +2870,32 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           api_numbers_combined: mobileEditFormData.api_numbers_combined?.trim() || null,
           lat_well_sheet: latWellSheet,
           long_well_sheet: longWellSheet,
-          first_prod_date: mobileEditFormData.first_prod_date?.trim() || null,
-          // Auto-calculate SPCC due date (first_prod_date + 6 months) if first_prod_date is set
-          // and spcc_due_date wasn't manually overridden
-          spcc_due_date: (() => {
-            const manualDue = mobileEditFormData.spcc_due_date?.trim();
-            const firstProd = mobileEditFormData.first_prod_date?.trim();
-            if (manualDue) return manualDue;
-            if (firstProd) {
-              const d = parseLocalDate(firstProd);
-              d.setMonth(d.getMonth() + 6);
-              return d.toISOString().split('T')[0];
-            }
-            return null;
-          })(),
-          spcc_inspection_date: mobileEditFormData.spcc_inspection_date?.trim() || null,
+          first_prod_date: normFirstProd,
+          spcc_due_date: computedSpccDueDate,
+          spcc_inspection_date: normInspectionDate,
         })
         .eq('id', mobileEditingFacility.id);
 
       if (updateError) {
         console.error('Supabase update error:', updateError);
         throw updateError;
+      }
+
+      // Sync single-berm spcc_plans row so the mirror trigger never overwrites edited SPCC dates/photos
+      const { data: bermPlans } = await supabase
+        .from('spcc_plans')
+        .select('id, berm_index')
+        .eq('facility_id', mobileEditingFacility.id);
+      if (bermPlans && bermPlans.length === 1) {
+        await supabase
+          .from('spcc_plans')
+          .update({
+            pe_stamp_date: normPeStamp,
+            recertified_date: normRecertified,
+            photos_taken: photosTaken,
+            field_visit_date: fieldVisitDate,
+          })
+          .eq('id', bermPlans[0].id);
       }
 
       // Trigger refresh to show updated data immediately
@@ -2738,17 +2914,18 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           longitude: lng,
           visit_duration_minutes: visitDuration,
           county: mobileEditFormData.county?.trim() || null,
+          state_code: mobileEditFormData.state_code?.trim().toUpperCase() || null,
           camino_facility_id: mobileEditFormData.camino_facility_id?.trim() || null,
-          photos_taken: mobileEditFormData.photos_taken === 'true',
-          field_visit_date: mobileEditFormData.field_visit_date?.trim() || null,
+          photos_taken: photosTaken,
+          field_visit_date: fieldVisitDate,
           estimated_oil_per_day: estimatedOil,
           berm_depth_inches: bermDepth,
           berm_length: bermLength,
           berm_width: bermWidth,
-          initial_inspection_completed: mobileEditFormData.initial_inspection_completed?.trim() || null,
-          spcc_pe_stamp_date: mobileEditFormData.spcc_pe_stamp_date?.trim() || null,
-          company_signature_date: mobileEditFormData.company_signature_date?.trim() || null,
-          recertified_date: mobileEditFormData.recertified_date?.trim() || null,
+          initial_inspection_completed: normInitialInsp,
+          spcc_pe_stamp_date: normPeStamp,
+          company_signature_date: normCompanySig,
+          recertified_date: normRecertified,
           matched_facility_name: mobileEditFormData.matched_facility_name?.trim() || null,
           well_name_1: mobileEditFormData.well_name_1?.trim() || null,
           well_name_2: mobileEditFormData.well_name_2?.trim() || null,
@@ -2773,14 +2950,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           api_numbers_combined: mobileEditFormData.api_numbers_combined?.trim() || null,
           lat_well_sheet: latWellSheet,
           long_well_sheet: longWellSheet,
-          first_prod_date: mobileEditFormData.first_prod_date?.trim() || null,
-          spcc_inspection_date: mobileEditFormData.spcc_inspection_date?.trim() || null,
+          first_prod_date: normFirstProd,
+          spcc_due_date: computedSpccDueDate,
+          spcc_inspection_date: normInspectionDate,
         });
       }
       
       setMobileEditingFacility(null);
 
-      if (coordsChanged) {
+      if (coordsChanged && lat != null && lng != null) {
         localStorage.setItem('facilities_coords_updated', Date.now().toString());
         // Notify parent to center map on updated facility
         if (onCoordinatesUpdated) {
@@ -2981,11 +3159,24 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         const detailFields = buildDetailFields(parsedFacility);
 
         if (result.isUpdateOnly) {
-          const nameLower = parsedFacility.name.toLowerCase();
-          const match = existingFacilities?.find(existing => {
-            const existingLower = existing.name.toLowerCase();
-            return existingLower === nameLower || existingLower.includes(nameLower) || nameLower.includes(existingLower);
+          const nameLower = parsedFacility.name.trim().toLowerCase();
+          const caminoLower = parsedFacility.camino_facility_id?.trim().toLowerCase() || '';
+          const exactMatch = existingFacilities?.find(existing => {
+            if (existing.name.trim().toLowerCase() === nameLower) return true;
+            if (existing.matched_facility_name && existing.matched_facility_name.trim().toLowerCase() === nameLower) return true;
+            if (caminoLower && existing.camino_facility_id && existing.camino_facility_id.trim().toLowerCase() === caminoLower) return true;
+            return false;
           });
+          let match = exactMatch;
+          if (!match && nameLower.length >= 5) {
+            const fuzzyCandidates = (existingFacilities || []).filter(existing => {
+              const existingLower = existing.name.trim().toLowerCase();
+              return existingLower.includes(nameLower) || nameLower.includes(existingLower);
+            });
+            if (fuzzyCandidates.length === 1) {
+              match = fuzzyCandidates[0];
+            }
+          }
 
           if (match) {
             const { error: updateError } = await supabase
@@ -3397,8 +3588,25 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
     if (columnId === 'inspection_status') {
       const inspection = inspections.get(facility.id);
-      if (!inspection) return 'Pending';
-      return isInspectionValid(inspection) ? 'Inspected' : 'Expired';
+      const expiry = getFacilityInspectionExpiry(facility, inspection);
+      switch (expiry.status) {
+        case 'valid':
+          return isExternalCompletionCurrent(facility, inspection) ? 'SPCC External' : 'Inspected';
+        case 'expiring':
+          return 'Expiring Soon';
+        case 'expired':
+          return 'Expired';
+        case 'initial_overdue':
+          return 'Overdue';
+        case 'initial_due':
+          return 'Due Soon';
+        case 'initial_upcoming':
+          return 'Upcoming';
+        case 'no_ip_date':
+          return 'No IP Date';
+        default:
+          return 'Pending';
+      }
     }
     if (columnId === 'inspection_findings') {
       const insp = inspections.get(facility.id);
@@ -3452,6 +3660,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     if (columnId === 'day_assignment') return facility.day_assignment != null ? String(facility.day_assignment) : '';
     if (columnId === 'team_assignment') return facility.team_assignment != null ? String(facility.team_assignment) : '';
     if (columnId === 'status') return facility.status || 'active';
+    if (columnId === 'state_code') return getEffectiveStateCode(facility);
     if (columnId === 'created_at') return facility.created_at ? formatDate(facility.created_at) : '';
     const value = facility[columnId as keyof Facility];
     return value?.toString() || '';
@@ -4100,6 +4309,75 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       : 'text-green-600 dark:text-green-400';
   };
 
+  const handleInlineStateChange = async (facilityId: string, rawCode: string) => {
+    const nextCode = rawCode.trim() ? rawCode.trim().toUpperCase() : null;
+    setStateOverrides(prev => ({ ...prev, [facilityId]: nextCode }));
+    try {
+      const { error } = await supabase
+        .from('facilities')
+        .update({ state_code: nextCode })
+        .eq('id', facilityId);
+      if (error) throw error;
+      onFacilitiesChange();
+    } catch (err: any) {
+      console.error('[FacilitiesManager] handleInlineStateChange failed:', err);
+      setError(err?.message || 'Failed to update state');
+      setStateOverrides(prev => {
+        const next = { ...prev };
+        delete next[facilityId];
+        return next;
+      });
+    }
+  };
+
+  const handleBulkStateChange = async (rawCode: string | null) => {
+    if (selectedFacilityIds.size === 0 || bulkStateBusy) return;
+    const nextCode = rawCode?.trim() ? rawCode.trim().toUpperCase() : null;
+    const ids = Array.from(selectedFacilityIds);
+    setBulkStateBusy(true);
+    setStateOverrides(prev => {
+      const next = { ...prev };
+      ids.forEach(id => { next[id] = nextCode; });
+      return next;
+    });
+    try {
+      const { error } = await supabase
+        .from('facilities')
+        .update({ state_code: nextCode })
+        .in('id', ids);
+      if (error) throw error;
+
+      // Surface the State column if currently hidden so the bulk update is immediately visible.
+      setVisibleColumns(prev => {
+        if (prev.includes('state_code')) return prev;
+        const next = [...prev];
+        const nameIdx = next.indexOf('name');
+        next.splice(nameIdx >= 0 ? nameIdx + 1 : 0, 0, 'state_code');
+        localStorage.setItem(getStorageKey('visible_columns'), JSON.stringify(next));
+        updateFacPrefs({
+          columns: {
+            ...facPrefs.columns,
+            [getColumnsKey()]: { visible: next, order: columnOrder },
+          },
+        });
+        return next;
+      });
+
+      setStateMenuOpen(false);
+      onFacilitiesChange();
+    } catch (err: any) {
+      console.error('[FacilitiesManager] handleBulkStateChange failed:', err);
+      setError(err?.message || 'Failed to update state for selected facilities');
+      setStateOverrides(prev => {
+        const next = { ...prev };
+        ids.forEach(id => { delete next[id]; });
+        return next;
+      });
+    } finally {
+      setBulkStateBusy(false);
+    }
+  };
+
   const handleStatusSave = async (facilityId: string, newStatus: 'active' | 'sold') => {
     setEditingStatusId(null);
     try {
@@ -4517,6 +4795,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         return facility.well_name_5 || '-';
       case 'well_name_6':
         return facility.well_name_6 || '-';
+      case 'well_name_7':
+        return facility.well_name_7 || '-';
+      case 'well_name_8':
+        return facility.well_name_8 || '-';
+      case 'well_name_9':
+        return facility.well_name_9 || '-';
+      case 'well_name_10':
+        return facility.well_name_10 || '-';
       case 'well_api_1':
         return facility.well_api_1 || '-';
       case 'well_api_2':
@@ -4529,6 +4815,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         return facility.well_api_5 || '-';
       case 'well_api_6':
         return facility.well_api_6 || '-';
+      case 'well_api_7':
+        return facility.well_api_7 || '-';
+      case 'well_api_8':
+        return facility.well_api_8 || '-';
+      case 'well_api_9':
+        return facility.well_api_9 || '-';
+      case 'well_api_10':
+        return facility.well_api_10 || '-';
       case 'api_numbers_combined':
         return facility.api_numbers_combined || '-';
       case 'lat_well_sheet':
@@ -4583,6 +4877,51 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         return facility.spcc_completion_type === 'internal' ? 'Internal' : 'External';
       case 'address':
         return facility.address || '-';
+      case 'state_code': {
+        const code = getEffectiveStateCode(facility);
+        const stateName = code ? getUSStateName(code) : null;
+        return (
+          <div
+            className="group/state relative inline-flex items-center rounded-md focus-within:ring-2 focus-within:ring-blue-500"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span
+              aria-hidden="true"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold transition-colors ${
+                code
+                  ? 'bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-200/80 group-hover/state:bg-blue-50 group-hover/state:text-blue-700 group-hover/state:ring-blue-200 dark:bg-gray-700/70 dark:text-gray-200 dark:ring-white/10 dark:group-hover/state:bg-blue-500/15 dark:group-hover/state:text-blue-300 dark:group-hover/state:ring-blue-400/30'
+                  : 'text-gray-400 group-hover/state:bg-gray-100 group-hover/state:text-gray-700 dark:text-gray-500 dark:group-hover/state:bg-gray-700/60 dark:group-hover/state:text-gray-200'
+              }`}
+            >
+              <span>{code || '—'}</span>
+              <ChevronDown className="h-3 w-3 opacity-60" />
+            </span>
+            <select
+              aria-label={`State for ${facility.name}`}
+              title={code ? `${stateName || code} (${code}) — click to change state` : 'No state set — click to choose state'}
+              value={code || ''}
+              onChange={(e) => {
+                e.stopPropagation();
+                void handleInlineStateChange(facility.id, e.target.value);
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            >
+              <option value="">— No state —</option>
+              <optgroup label="Common States">
+                {COMMON_FACILITY_STATES.map((s) => (
+                  <option key={s.code} value={s.code}>{s.code} — {s.name}</option>
+                ))}
+              </optgroup>
+              <optgroup label="Other States & Territories">
+                {OTHER_FACILITY_STATES.map((s) => (
+                  <option key={s.code} value={s.code}>{s.code} — {s.name}</option>
+                ))}
+              </optgroup>
+            </select>
+          </div>
+        );
+      }
       case 'county':
         return facility.county || '-';
       case 'camino_facility_id':
@@ -4895,16 +5234,35 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                     </div>
                     {/* Visit Duration removed — controlled via route planning settings */}
                   </div>
-                  {isFieldVisible('county') && (
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">County</label>
-                      <input
-                        type="text"
-                        value={mobileEditFormData.county || ''}
-                        onChange={(e) => setMobileEditFormData({ ...mobileEditFormData, county: e.target.value })}
-                        className="w-full px-3 py-2.5 text-sm border border-white/50 dark:border-white/15 rounded-lg bg-white/60 dark:bg-white/[0.08] text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
-                        placeholder="County"
-                      />
+                  {(isFieldVisible('county') || isFieldVisible('state_code')) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {isFieldVisible('state_code') && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">State</label>
+                          <select
+                            value={mobileEditFormData.state_code || ''}
+                            onChange={(e) => setMobileEditFormData({ ...mobileEditFormData, state_code: e.target.value })}
+                            className="w-full px-3 py-2.5 text-sm border border-white/50 dark:border-white/15 rounded-lg bg-white/60 dark:bg-white/[0.08] text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
+                          >
+                            <option value="">— None —</option>
+                            {US_STATES.map((s) => (
+                              <option key={s.code} value={s.code}>{s.code} — {s.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {isFieldVisible('county') && (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">County</label>
+                          <input
+                            type="text"
+                            value={mobileEditFormData.county || ''}
+                            onChange={(e) => setMobileEditFormData({ ...mobileEditFormData, county: e.target.value })}
+                            className="w-full px-3 py-2.5 text-sm border border-white/50 dark:border-white/15 rounded-lg bg-white/60 dark:bg-white/[0.08] text-gray-900 dark:text-white placeholder-gray-400 focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors"
+                            placeholder="County"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                   {isFieldVisible('camino_facility_id') && (
@@ -5884,6 +6242,24 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                             </p>
                           </div>
                         )}
+                        {/* State filter */}
+                        {stateOptions.length > 0 && (
+                          <div className="flex flex-col gap-1.5">
+                            <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">State</p>
+                            <select
+                              value={stateFilter}
+                              onChange={(e) => setStateFilter(e.target.value)}
+                              className="form-select w-full text-sm"
+                            >
+                              <option value="">All states</option>
+                              {stateOptions.map(o => (
+                                <option key={o.code || NO_STATE} value={o.code || NO_STATE}>
+                                  {o.code ? `${o.code} — ${o.label}` : o.label} ({o.count})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
                         {/* Sort By */}
                         <div className="flex flex-col gap-1.5">
                           <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Sort By</p>
@@ -5893,6 +6269,8 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                             className="form-select w-full text-sm"
                           >
                             <option value="name">Name</option>
+                            <option value="state_code">State</option>
+                            <option value="county">County</option>
                             <option value="latitude">Latitude</option>
                             <option value="longitude">Longitude</option>
                             {spccMode === 'ldar' ? (
@@ -5983,17 +6361,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                   </TouchTooltipButton>
                 )}
 
-                {/* Fit columns to the current display width. Auto-runs once
-                    per mode, but the user can re-fit on demand here (e.g.
-                    after resizing the window or moving to another monitor). */}
+                {/* Fit columns to the current display width — compact icon button
+                    to avoid toolbar label clutter (also available in Columns). */}
                 <TouchTooltipButton
                   id="tb-fit"
                   tooltip="Fit columns to screen"
                   onClick={() => fitColumnsToDisplay()}
-                  className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-md transition-colors text-xs font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-gray-700 dark:hover:text-gray-200"
+                  className="hidden sm:flex items-center justify-center p-1.5 rounded-md transition-colors text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-gray-700 dark:hover:text-gray-200"
                 >
                   <MoveHorizontal className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Fit</span>
                 </TouchTooltipButton>
               </div>
 
@@ -6181,33 +6557,6 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                               <ClipboardList className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                               Overview
                             </button>
-                            {spccMode === 'ldar' && canAccessLdarMode && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShowMobileTools(false);
-                                    setShowLdarSurveyModal(true);
-                                  }}
-                                  className="flex min-h-12 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-left text-sm font-medium text-gray-700 hover:border-teal-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
-                                >
-                                  <Wind className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-                                  Log Survey
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShowMobileTools(false);
-                                    setLdarOverviewTab('leaks');
-                                    setShowLdarOverview(true);
-                                  }}
-                                  className="flex min-h-12 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-left text-sm font-medium text-gray-700 hover:border-red-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
-                                >
-                                  <Flame className="h-4 w-4 text-red-600 dark:text-red-400" />
-                                  Open Leaks
-                                </button>
-                              </>
-                            )}
                           </>
                         )}
                       </div>
@@ -6216,18 +6565,16 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 )}
               </div>
 
-              <div className="hidden sm:block h-4 w-px bg-gray-200 dark:bg-gray-600"></div>
-
-              {/* Add / Import */}
-              <div className="hidden sm:flex items-center gap-1">
+              {/* Right-aligned Data & Mode Actions — calm neutral utilities + one mode CTA */}
+              <div className="hidden sm:ml-auto sm:flex items-center gap-1">
                 <TouchTooltipButton
                   id="tb-add"
                   tooltip="Add Facility"
                   onClick={() => setShowAddForm(true)}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+                  className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Add</span>
+                  <span className="hidden lg:inline">Add</span>
                 </TouchTooltipButton>
                 <TouchTooltipButton
                   id="tb-import"
@@ -6240,50 +6587,40 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                     if (spccMode === 'ldar') setShowLdarImportModal(true);
                     else setShowUpload(true);
                   }}
-                  className={spccMode === 'ldar'
-                    ? 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-900/20 transition-colors'
-                    : 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-gray-700 dark:hover:text-gray-200 transition-colors'}
+                  className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{spccMode === 'ldar' ? 'Import LTP' : 'Import'}</span>
+                  <span className="hidden lg:inline">{spccMode === 'ldar' ? 'Import LTP' : 'Import'}</span>
                 </TouchTooltipButton>
                 {spccMode === 'plan' && (
-                  <>
-                    <TouchTooltipButton
-                      id="tb-bulk"
-                      tooltip="Bulk Upload SPCC Plans"
-                      onClick={() => setShowBulkSPCCUpload(true)}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Bulk Upload</span>
-                    </TouchTooltipButton>
-                  </>
+                  <TouchTooltipButton
+                    id="tb-bulk"
+                    tooltip="Bulk Upload SPCC Plans"
+                    onClick={() => setShowBulkSPCCUpload(true)}
+                    className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">Bulk Plans</span>
+                  </TouchTooltipButton>
                 )}
-              </div>
 
-              {facilities.length > 0 && (
-                <>
-                  <div className="hidden sm:block h-4 w-px bg-gray-200 dark:bg-gray-600"></div>
-
-                  {/* Export & Reporting */}
-                  <div className="hidden sm:flex items-center gap-1">
+                {facilities.length > 0 && (
+                  <>
+                    <div className="h-4 w-px bg-gray-200 dark:bg-gray-700 mx-0.5" />
                     <TouchTooltipButton
                       id="tb-csv"
                       tooltip="Export Facilities to CSV"
                       onClick={handleExportFacilities}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+                      className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
                     >
                       <Database className="w-3.5 h-3.5" />
-                      <span className="hidden md:inline">CSV</span>
+                      <span className="hidden xl:inline">CSV</span>
                     </TouchTooltipButton>
                     <TouchTooltipButton
                       id="tb-reports"
                       tooltip={
                         spccMode === 'plan'
                           ? (() => {
-                              // If rows are selected, count plans on JUST those rows;
-                              // otherwise count plans across the filtered list.
                               const scope = selectedFacilityIds.size > 0
                                 ? filteredFacilities.filter((f) => selectedFacilityIds.has(f.id))
                                 : filteredFacilities;
@@ -6293,7 +6630,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                             })()
                           : spccMode === 'inspection'
                             ? 'Export Inspection Reports'
-                            : 'Export Reports'
+                            : spccMode === 'ldar'
+                              ? 'Export LDAR Reports'
+                              : 'Export Reports'
                       }
                       onClick={() => {
                         if (isBulkDownloading) return;
@@ -6305,9 +6644,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                           setShowReportTypePicker(true);
                         }
                       }}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${isBulkDownloading
+                      className={`flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors ${isBulkDownloading
                         ? 'text-gray-400 dark:text-gray-500 cursor-wait'
-                        : 'text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20'
+                        : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white'
                         }`}
                     >
                       {isBulkDownloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
@@ -6321,37 +6660,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                                   : filteredFacilities;
                                 return `Plans (${scope.filter((f) => f.spcc_plan_url).length})`;
                               })()
-                            : spccMode === 'ldar'
-                              ? 'LDAR Reports'
-                              : 'Reports'
+                            : 'Reports'
                         }
                       </span>
                     </TouchTooltipButton>
-                    {spccMode === 'ldar' && (
-                      <>
-                        <TouchTooltipButton
-                          id="tb-ldar-leaks"
-                          tooltip="Open Fugitive Leaks & Repair Queue"
-                          onClick={() => {
-                            setLdarOverviewTab('leaks');
-                            setShowLdarOverview(true);
-                          }}
-                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
-                        >
-                          <Flame className="w-3.5 h-3.5" />
-                          <span className="hidden md:inline">Leaks</span>
-                        </TouchTooltipButton>
-                        <TouchTooltipButton
-                          id="tb-ldar-log-survey"
-                          tooltip="Log New LDAR Survey (OGI / AVO)"
-                          onClick={() => setShowLdarSurveyModal(true)}
-                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-teal-600 dark:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-900/20 transition-colors"
-                        >
-                          <Wind className="w-3.5 h-3.5" />
-                          <span className="hidden md:inline">Log Survey</span>
-                        </TouchTooltipButton>
-                      </>
-                    )}
                     <TouchTooltipButton
                       id="tb-overview"
                       tooltip={
@@ -6360,7 +6672,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                           : spccMode === 'inspection'
                             ? 'Inspections Overview'
                             : spccMode === 'ldar'
-                              ? 'LDAR Insights & Compliance Hub'
+                              ? 'LDAR Insights, Leaks Queue & Drafts'
                               : 'Overview'
                       }
                       onClick={() => {
@@ -6375,14 +6687,25 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                           setShowOverviewTypePicker(true);
                         }
                       }}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 transition-colors"
+                      className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
                     >
                       <ClipboardList className="w-3.5 h-3.5" />
                       <span className="hidden md:inline">Overview</span>
                     </TouchTooltipButton>
-                  </div>
-                </>
-              )}
+                    {spccMode === 'ldar' && canAccessLdarMode && (
+                      <TouchTooltipButton
+                        id="tb-ldar-log-survey"
+                        tooltip="Log New LDAR Survey (OGI / AVO)"
+                        onClick={() => setShowLdarSurveyModal(true)}
+                        className="ml-0.5 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-teal-500/30 bg-teal-50 text-xs font-semibold text-teal-700 hover:bg-teal-100 dark:border-teal-400/30 dark:bg-teal-500/15 dark:text-teal-300 dark:hover:bg-teal-500/25 transition-colors"
+                      >
+                        <Wind className="w-3.5 h-3.5" />
+                        <span className="hidden md:inline">Log Survey</span>
+                      </TouchTooltipButton>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           )}
 
@@ -6512,6 +6835,79 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                         <span className="hidden lg:inline whitespace-nowrap">Add to Route</span>
                       </button>
                     )}
+
+                    {/* Bulk Set State Popover */}
+                    <div className="relative">
+                      <button
+                        ref={stateMenuTriggerRef}
+                        type="button"
+                        disabled={bulkStateBusy}
+                        onClick={() => setStateMenuOpen(open => !open)}
+                        className={`flex items-center justify-center gap-1.5 whitespace-nowrap flex-shrink-0 w-9 h-9 md:w-auto md:h-auto md:px-3.5 md:py-2 rounded-xl md:rounded-lg active:scale-95 transition-all text-xs font-medium ${
+                          stateMenuOpen
+                            ? 'bg-sky-500/25 dark:bg-sky-400/25 text-sky-700 dark:text-sky-300'
+                            : 'bg-sky-500/10 dark:bg-sky-400/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 dark:hover:bg-sky-400/20'
+                        }`}
+                        title="Set US state for selected facilities"
+                      >
+                        <MapPin className="w-4 h-4 md:w-3.5 md:h-3.5 flex-shrink-0" />
+                        <span className="hidden lg:inline whitespace-nowrap">State</span>
+                      </button>
+
+                      {stateMenuOpen && (
+                        <div
+                          ref={stateMenuRef}
+                          className="absolute right-0 bottom-full mb-2 z-50 w-64 rounded-xl bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-xl p-3 space-y-2.5"
+                          role="dialog"
+                          aria-label="Set state for selected facilities"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-gray-800 dark:text-gray-100">
+                              Set State ({selectedFacilityIds.size})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setStateMenuOpen(false)}
+                              className="p-0.5 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400"
+                              aria-label="Close state picker"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {COMMON_FACILITY_STATE_CODES.slice(0, 8).map(code => (
+                              <button
+                                key={code}
+                                type="button"
+                                disabled={bulkStateBusy}
+                                onClick={() => void handleBulkStateChange(code)}
+                                title={getUSStateName(code) || code}
+                                className="rounded-lg border border-gray-200 bg-gray-50 px-2 py-1.5 text-xs font-semibold text-gray-700 transition-colors hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 dark:border-gray-700 dark:bg-gray-900/70 dark:text-gray-200 dark:hover:border-blue-500/50 dark:hover:bg-blue-500/15 dark:hover:text-blue-300"
+                              >
+                                {code}
+                              </button>
+                            ))}
+                          </div>
+                          <select
+                            aria-label="Choose any US state for selected facilities"
+                            defaultValue=""
+                            disabled={bulkStateBusy}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v === '__clear__') void handleBulkStateChange(null);
+                              else if (v) void handleBulkStateChange(v);
+                            }}
+                            className="w-full rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-white"
+                          >
+                            <option value="" disabled>All states &amp; territories…</option>
+                            {US_STATES.map(s => (
+                              <option key={s.code} value={s.code}>{s.code} — {s.name}</option>
+                            ))}
+                            <option value="__clear__">— Clear state —</option>
+                          </select>
+                        </div>
+                      )}
+                    </div>
 
                     <button
                       onClick={() => { setTagDraft(''); setTagError(null); setShowTagModal(true); }}
@@ -6875,7 +7271,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                         )}
                       </th>
                     ))}
-                    <th className={`px-6 py-1.5 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider sticky right-0 hidden md:table-cell transition-all duration-300 ${isHeaderSticky
+                    <th className={`px-2.5 py-1.5 text-center text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider sticky right-0 hidden md:table-cell transition-all duration-300 ${isHeaderSticky
                       ? 'bg-white/80 dark:bg-gray-800/80 backdrop-blur-md shadow-[-4px_0_8px_-2px_rgba(0,0,0,0.1)]'
                       : 'bg-gray-50 dark:bg-gray-700'
                       }`}>
@@ -6957,10 +7353,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                             key={columnId}
                             data-col={columnId}
                             style={columnWidths[columnId] ? { width: columnWidths[columnId], minWidth: columnWidths[columnId], maxWidth: columnWidths[columnId] } : undefined}
-                            className={`px-2 py-1 text-xs text-gray-600 dark:text-gray-300 ${columnId === 'notes' ? '' : 'cursor-pointer'} border-r border-gray-200 dark:border-gray-600 ${columnWidths[columnId] ? 'overflow-hidden whitespace-nowrap text-ellipsis' : (columnId === 'name' ? 'max-w-xs' : 'whitespace-nowrap')
+                            className={`px-2 py-1 text-xs text-gray-600 dark:text-gray-300 ${columnId === 'notes' || columnId === 'state_code' ? '' : 'cursor-pointer'} border-r border-gray-200 dark:border-gray-600 ${columnWidths[columnId] ? 'overflow-hidden whitespace-nowrap text-ellipsis' : (columnId === 'name' ? 'max-w-xs' : 'whitespace-nowrap')
                               } ${columnId === 'spcc_status' || columnId === 'inspection_status' || columnId === 'inspection_findings' || columnId === 'ldar_site_plan_status' ? 'cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-900/20' : ''}`}
                             onClick={(e) => {
-                              if (columnId === 'notes') return;
+                              if (columnId === 'notes' || columnId === 'state_code') return;
                               // Invoice columns own their own buttons +
                               // stopPropagation. Don't open any modal when
                               // the cell area itself is clicked.
@@ -7034,8 +7430,8 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                             {renderCellContent(facility, columnId, false)}
                           </td>
                         ))}
-                        <td className={`px-1 py-1 whitespace-nowrap text-xs sticky right-0 ${invoiceBg ? invoiceBg.sticky : stripeStickyBg} hidden md:table-cell shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.1)] transition-colors duration-200`}>
-                          <div className="flex gap-1 items-center justify-center">
+                        <td className={`px-1.5 py-1 whitespace-nowrap text-xs sticky right-0 ${invoiceBg ? invoiceBg.sticky : stripeStickyBg} hidden md:table-cell shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.1)] transition-colors duration-200`}>
+                          <div className="flex gap-0.5 items-center justify-center">
                             {spccMode === 'ldar' && canAccessLdarMode && (
                               <>
                                 <button
@@ -7043,20 +7439,20 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                                     e.stopPropagation();
                                     setQuickSurveyFacility(facility);
                                   }}
-                                  className="p-1 flex items-center justify-center rounded-md text-teal-600 hover:bg-teal-50 dark:hover:bg-teal-900/30 transition-all duration-200 hover:scale-110"
+                                  className="p-1 flex items-center justify-center rounded-md text-gray-400 dark:text-gray-500 hover:text-teal-600 dark:hover:text-teal-400 hover:bg-teal-50 dark:hover:bg-teal-900/30 transition-colors"
                                   title="Log LDAR Survey"
                                 >
-                                  <Wind className="w-3 h-3 shrink-0" />
+                                  <Wind className="w-3.5 h-3.5 shrink-0" />
                                 </button>
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setQuickLeakFacility(facility);
                                   }}
-                                  className="p-1 flex items-center justify-center rounded-md text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-all duration-200 hover:scale-110"
+                                  className="p-1 flex items-center justify-center rounded-md text-gray-400 dark:text-gray-500 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/30 transition-colors"
                                   title="Tag Fugitive Leak"
                                 >
-                                  <Flame className="w-3 h-3 shrink-0" />
+                                  <Flame className="w-3.5 h-3.5 shrink-0" />
                                 </button>
                               </>
                             )}
@@ -7065,10 +7461,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                                 e.stopPropagation();
                                 handleEdit(facility);
                               }}
-                              className="p-1 flex items-center justify-center rounded-md text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-all duration-200 hover:scale-110"
+                              className="p-1 flex items-center justify-center rounded-md text-gray-400 dark:text-gray-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
                               title="Edit"
                             >
-                              <Edit2 className="w-3 h-3 shrink-0" />
+                              <Edit2 className="w-3.5 h-3.5 shrink-0" />
                             </button>
                             {spccMode !== 'ldar' && (
                               <button
@@ -7077,10 +7473,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                                   setManagingFacility(facility);
                                   setShowSPCCPlanManager(true);
                                 }}
-                                className="p-1 flex items-center justify-center rounded-md text-cyan-600 hover:bg-cyan-50 dark:hover:bg-cyan-900/30 transition-all duration-200 hover:scale-110"
+                                className="p-1 flex items-center justify-center rounded-md text-gray-400 dark:text-gray-500 hover:text-cyan-600 dark:hover:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-900/30 transition-colors"
                                 title="Manage SPCC Plan"
                               >
-                                <ShieldCheck className="w-3 h-3 shrink-0" />
+                                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                               </button>
                             )}
                             <button
@@ -7088,10 +7484,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                                 e.stopPropagation();
                                 handleDelete(facility.id);
                               }}
-                              className="p-1 flex items-center justify-center rounded-md text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-all duration-200 hover:scale-110"
+                              className="p-1 flex items-center justify-center rounded-md text-gray-400 dark:text-gray-500 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
                               title="Delete"
                             >
-                              <Trash2 className="w-3 h-3 shrink-0" />
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
                             </button>
                           </div>
                         </td>
@@ -8204,7 +8600,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         // The invoice columns are never offered in the Columns menu — they
         // only appear (with action buttons) inside the dedicated Invoice view.
         const isMenuColumn = (id: ColumnId) =>
-          availableColumnIds.has(id) && id !== 'plan_invoice_status' && id !== 'inspection_invoice_status';
+          availableColumnIds.has(id) &&
+          id !== 'plan_invoice_status' &&
+          id !== 'inspection_invoice_status' &&
+          id !== 'ldar_invoice_status';
         const filteredVisible = draftVisibleColumns.filter(id =>
           isMenuColumn(id) && columnMatchesSearch(id, searchLower)
         );
@@ -8252,7 +8651,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                   placeholder="Search fields..."
                   autoFocus
                 />
-                <div className="flex gap-2 mt-2">
+                <div className="flex flex-wrap items-center gap-2 mt-2">
                   <button
                     onClick={showAllColumns}
                     className="text-xs px-2 py-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
@@ -8264,6 +8663,18 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                     className="text-xs px-2 py-1 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors"
                   >
                     Reset Defaults
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowColumnSelector(false);
+                      requestAnimationFrame(() => fitColumnsToDisplay());
+                    }}
+                    className="ml-auto inline-flex items-center gap-1 text-xs px-2 py-1 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors"
+                    title="Auto-fit visible column widths to your screen"
+                  >
+                    <MoveHorizontal className="w-3.5 h-3.5" />
+                    Fit Widths
                   </button>
                 </div>
               </div>

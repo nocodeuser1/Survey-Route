@@ -56,7 +56,7 @@ export default function UserSignatureManagement() {
   // user info needed to render a friendly label in the dialog body.
   const [pendingDeleteSig, setPendingDeleteSig] = useState<any | null>(null);
 
-  const canManageTeamSignatures = accountRole === 'account_admin';
+  const canManageTeamSignatures = accountRole === 'account_admin' || isAgencyAdmin;
 
   useEffect(() => {
     if (user && currentAccount) {
@@ -515,10 +515,10 @@ export default function UserSignatureManagement() {
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
                   Draw Your Signature
                 </label>
-                <div className="border-2 border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 overflow-hidden transition-colors duration-200">
+                <div className="border-2 border-gray-300 dark:border-gray-600 rounded-lg bg-white overflow-hidden transition-colors duration-200">
                   <SignatureCanvas
                     ref={sigCanvas}
-                    penColor={darkMode ? '#ffffff' : '#2563eb'}
+                    penColor="#2563eb"
                     canvasProps={{
                       className: 'w-full h-48 touch-action-none',
                     }}
@@ -568,28 +568,25 @@ export default function UserSignatureManagement() {
           </div>
         </div>
       ) : signature ? (
-        <div className="bg-white border border-gray-200 rounded-lg p-6">
+        <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-6">
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 dark:text-gray-200 mb-2">
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
                 Your Name
               </label>
               <p className="text-gray-900 dark:text-white font-medium">{signature.signature_name}</p>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 dark:text-gray-200 mb-2">
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
                 Your Signature
               </label>
-              <div>
+              <div className="inline-block bg-white border border-gray-200 rounded-lg p-3">
                 <img
                   src={signature.signature_data}
                   alt="Your signature"
                   className="max-w-full h-auto"
-                  style={{
-                    maxHeight: '150px',
-                    filter: darkMode ? 'invert(1) hue-rotate(180deg)' : 'none'
-                  }}
+                  style={{ maxHeight: '150px' }}
                 />
               </div>
             </div>
@@ -727,17 +724,17 @@ export default function UserSignatureManagement() {
             </div>
           </div>
 
-          {/* Signature Canvas - Takes remaining space */}
-          <div ref={signatureCanvasShell} className="relative flex-1 overflow-hidden border-y-2 border-gray-300 bg-white transition-colors duration-200 dark:border-gray-600 dark:bg-gray-800">
+          {/* Signature Canvas - Always light paper surface with dark ink so exported PNGs render on white reports */}
+          <div ref={signatureCanvasShell} className="relative flex-1 overflow-hidden border-y-2 border-gray-300 bg-white transition-colors duration-200 dark:border-gray-600">
             <SignatureCanvas
               ref={sigCanvas}
-              penColor={darkMode ? '#ffffff' : '#2563eb'}
+              penColor="#2563eb"
               canvasProps={{
                 className: 'absolute inset-0 w-full h-full touch-action-none',
                 style: { width: '100%', height: '100%' }
               }}
             />
-            <p className="absolute top-2 left-2 text-xs text-gray-400 dark:text-gray-500 pointer-events-none">
+            <p className="absolute top-2 left-2 text-xs text-gray-400 pointer-events-none">
               Sign with your finger
             </p>
           </div>

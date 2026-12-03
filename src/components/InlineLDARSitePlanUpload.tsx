@@ -173,6 +173,8 @@ export default function InlineLDARSitePlanUpload({
           ldar_site_plan_uploaded_at: nowIso,
           ldar_site_plan_completed: true,
           ldar_site_plan_completed_at: facility.ldar_site_plan_completed_at ?? nowIso,
+          ldar_site_plan_source_page: null,
+          ldar_observation_path_data: null,
         });
         onUploaded();
       };
@@ -212,6 +214,8 @@ export default function InlineLDARSitePlanUpload({
         ldar_site_plan_completed: true,
         ldar_site_plan_completed_at: facility.ldar_site_plan_completed_at ?? nowIso,
         ldar_site_plan_completed_by: facility.ldar_site_plan_completed_by ?? completedBy,
+        ldar_site_plan_source_page: null,
+        ldar_observation_path_data: null,
       };
 
       const { error: updateError } = await supabase
@@ -248,6 +252,8 @@ export default function InlineLDARSitePlanUpload({
             ldar_site_plan_uploaded_at: nowIso,
             ldar_site_plan_completed: true,
             ldar_site_plan_completed_at: facility.ldar_site_plan_completed_at ?? nowIso,
+            ldar_site_plan_source_page: null,
+            ldar_observation_path_data: null,
           });
           onUploaded();
           return;

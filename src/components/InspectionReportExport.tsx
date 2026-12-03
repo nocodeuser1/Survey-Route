@@ -4,8 +4,9 @@ import { Download, FileText, Loader, Search, ArrowUpDown, Check, Minus } from 'l
 import { supabase, Facility, Inspection, InspectionTemplate, InspectionPhoto } from '../lib/supabase';
 import { groupResponseEvents, reportableEvents } from '../utils/inspectionEvents';
 import { escapeHtml } from '../utils/escapeHtml';
-import { formatInspectionTimestamp } from '../utils/inspectionTimestamp';
-import { buildInspectionFilename, pickFacilityFilenameName } from '../utils/spccPlans';
+import { formatInspectionTimestamp, getDisplayTimestamp } from '../utils/inspectionTimestamp';
+import { getAccountTimeZone } from '../utils/dateUtils';
+import { buildInspectionFilename, extractStoragePathFromPublicUrl, pickFacilityFilenameName } from '../utils/spccPlans';
 import JSZip from 'jszip';
 
 interface InspectionReportExportProps {
@@ -32,19 +33,111 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
     loadData();
   }, [facilities]);
 
+  const loadPhotosForInspectionIds = async (
+    targetIds: string[],
+    existingMap: Map<string, InspectionPhoto[]>,
+  ): Promise<Map<string, InspectionPhoto[]>> => {
+    const missingIds = targetIds.filter(id => !existingMap.has(id));
+    if (missingIds.length === 0) return existingMap;
+
+    const allPhotoRows: InspectionPhoto[] = [];
+    const CHUNK = 150;
+    for (let i = 0; i < missingIds.length; i += CHUNK) {
+      const slice = missingIds.slice(i, i + CHUNK);
+      const { data: photoRows } = await supabase
+        .from('inspection_photos')
+        .select('*')
+        .in('inspection_id', slice)
+        .order('created_at', { ascending: false });
+      if (photoRows) allPhotoRows.push(...(photoRows as InspectionPhoto[]));
+    }
+
+    const photos = reportPhotosWithLatestSignage(allPhotoRows);
+    const nextMap = new Map(existingMap);
+    for (const id of missingIds) {
+      if (!nextMap.has(id)) nextMap.set(id, []);
+    }
+
+    if (photos && photos.length > 0) {
+      setLoadingProgress({ current: 0, total: photos.length });
+      let completedCount = 0;
+      const loadedPhotos: InspectionPhoto[] = [];
+      const CONCURRENCY = 6;
+
+      for (let i = 0; i < photos.length; i += CONCURRENCY) {
+        const batch = photos.slice(i, i + CONCURRENCY);
+        const batchResults = await Promise.all(
+          batch.map(async (photo) => {
+            try {
+              let imageDataUrl = photo.photo_url;
+              if (photo.photo_url) {
+                if (photo.photo_url.startsWith('data:')) {
+                  imageDataUrl = photo.photo_url;
+                } else {
+                  const storagePath = extractStoragePathFromPublicUrl(photo.photo_url, 'inspection-photos');
+                  const { data: blob, error } = await supabase.storage
+                    .from('inspection-photos')
+                    .download(storagePath);
+
+                  if (!error && blob) {
+                    imageDataUrl = await new Promise<string>((resolve) => {
+                      const reader = new FileReader();
+                      reader.onloadend = () => resolve(reader.result as string);
+                      reader.readAsDataURL(blob);
+                    });
+                  } else {
+                    console.warn('[InspectionReportExport] Failed to load photo:', storagePath, error);
+                    imageDataUrl = '';
+                  }
+                }
+              }
+              completedCount++;
+              setLoadingProgress(prev => ({ ...prev, current: completedCount }));
+              return { ...photo, photo_url: imageDataUrl };
+            } catch (err) {
+              console.error('[InspectionReportExport] Error processing photo:', err);
+              completedCount++;
+              setLoadingProgress(prev => ({ ...prev, current: completedCount }));
+              return { ...photo, photo_url: '' };
+            }
+          }),
+        );
+        loadedPhotos.push(...batchResults);
+      }
+
+      for (const photoWithUrl of loadedPhotos) {
+        if (!photoWithUrl.photo_url) continue;
+        const existing = nextMap.get(photoWithUrl.inspection_id) || [];
+        nextMap.set(photoWithUrl.inspection_id, [...existing, photoWithUrl]);
+      }
+      setLoadingProgress({ current: 0, total: 0 });
+    }
+
+    setInspectionPhotos(nextMap);
+    return nextMap;
+  };
+
   const loadData = async () => {
     setIsLoading(true);
     try {
       const facilityIds = facilities.map(f => f.id);
+      const facilityIdSet = new Set(facilityIds);
       console.log('[InspectionReportExport] Loading inspections for facilities:', facilityIds.length);
 
       const [inspectionsResult, templateResult, brandingResult, settingsResult] = await Promise.all([
-        supabase
-          .from('inspections')
-          .select('*')
-          .in('facility_id', facilityIds)
-          .eq('status', 'completed')
-          .order('conducted_at', { ascending: false }),
+        accountId
+          ? supabase
+              .from('inspections')
+              .select('*')
+              .eq('account_id', accountId)
+              .eq('status', 'completed')
+              .order('conducted_at', { ascending: false })
+          : supabase
+              .from('inspections')
+              .select('*')
+              .in('facility_id', facilityIds.slice(0, 200))
+              .eq('status', 'completed')
+              .order('conducted_at', { ascending: false }),
         supabase
           .from('inspection_templates')
           .select('*')
@@ -65,85 +158,25 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
       if (inspectionsResult.error) throw inspectionsResult.error;
       if (templateResult.error) throw templateResult.error;
 
-      console.log('[InspectionReportExport] Loaded inspections:', inspectionsResult.data?.length || 0);
-      const loadedInspections = inspectionsResult.data || [];
+      const rawInspections = (inspectionsResult.data || []) as Inspection[];
+      const loadedInspections =
+        facilityIds.length > 0
+          ? rawInspections.filter(i => facilityIdSet.has(i.facility_id))
+          : rawInspections;
       setInspections(loadedInspections);
       // Default to the current inspection per facility — older years stay in
       // the list but unchecked, so a route export doesn't drag in last year.
-      setSelectedInspections(latestInspectionIdsPerFacility(loadedInspections));
+      const defaultSelected = latestInspectionIdsPerFacility(loadedInspections);
+      setSelectedInspections(defaultSelected);
       setTemplate(templateResult.data);
       setAccountBranding(brandingResult.data || {});
       const hideTimestamps = settingsResult.data?.hide_report_timestamps || false;
-      console.log('[InspectionReportExport] hide_report_timestamps setting:', hideTimestamps, 'from settings:', settingsResult.data);
       setHideReportTimestamps(hideTimestamps);
 
-      if (loadedInspections.length > 0) {
-        const { data: photoRows } = await supabase
-          .from('inspection_photos')
-          .select('*')
-          .in('inspection_id', loadedInspections.map(i => i.id))
-          .order('created_at', { ascending: false });
-
-        const photos = reportPhotosWithLatestSignage((photoRows || []) as InspectionPhoto[]);
-
-        console.log('[InspectionReportExport] Loaded photos:', photos?.length || 0);
-
-        if (photos && photos.length > 0) {
-          setLoadingProgress({ current: 0, total: photos.length });
-          const photoMap = new Map<string, InspectionPhoto[]>();
-          let completedCount = 0;
-
-          // Load all photos in parallel
-          const photoPromises = photos.map(async (photo) => {
-            try {
-              let imageDataUrl = photo.photo_url;
-
-              if (photo.photo_url) {
-                if (photo.photo_url.startsWith('data:')) {
-                  imageDataUrl = photo.photo_url;
-                } else {
-                  const storagePath = photo.photo_url.replace(/^.*\/inspection-photos\//, '');
-                  const { data: blob, error } = await supabase.storage
-                    .from('inspection-photos')
-                    .download(storagePath);
-
-                  if (!error && blob) {
-                    imageDataUrl = await new Promise<string>((resolve) => {
-                      const reader = new FileReader();
-                      reader.onloadend = () => resolve(reader.result as string);
-                      reader.readAsDataURL(blob);
-                    });
-                  } else {
-                    console.warn('[InspectionReportExport] Failed to load photo:', storagePath, error);
-                    imageDataUrl = '';
-                  }
-                }
-              }
-
-              completedCount++;
-              setLoadingProgress(prev => ({ ...prev, current: completedCount }));
-              return { ...photo, photo_url: imageDataUrl };
-            } catch (err) {
-              console.error('[InspectionReportExport] Error processing photo:', err);
-              completedCount++;
-              setLoadingProgress(prev => ({ ...prev, current: completedCount }));
-              return { ...photo, photo_url: '' };
-            }
-          });
-
-          // Wait for all photos to load
-          const loadedPhotos = await Promise.all(photoPromises);
-
-          // Build the photo map
-          for (const photoWithUrl of loadedPhotos) {
-            if (!photoWithUrl.photo_url) continue;
-            const existing = photoMap.get(photoWithUrl.inspection_id) || [];
-            photoMap.set(photoWithUrl.inspection_id, [...existing, photoWithUrl]);
-          }
-
-          setInspectionPhotos(photoMap);
-          setLoadingProgress({ current: 0, total: 0 });
-        }
+      if (defaultSelected.size > 0) {
+        await loadPhotosForInspectionIds(Array.from(defaultSelected), new Map());
+      } else {
+        setInspectionPhotos(new Map());
       }
     } catch (err) {
       console.error('Error loading data:', err);
@@ -192,14 +225,15 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
     setSelectedInspections(new Set());
   };
 
-  const generateReport = (inspection: Inspection) => {
+  const generateReport = (
+    inspection: Inspection,
+    photoMapOverride?: Map<string, InspectionPhoto[]>,
+  ) => {
     const facility = facilities.find(f => f.id === inspection.facility_id);
     if (!facility || !template) return '';
 
-    console.log('[InspectionReportExport] Generating report with hideReportTimestamps:', hideReportTimestamps);
-
     const inspectionTitle = 'SPCC Inspection';
-    const photos = inspectionPhotos.get(inspection.id) || [];
+    const photos = (photoMapOverride ?? inspectionPhotos).get(inspection.id) || [];
     const photosByQuestion = new Map<string, InspectionPhoto[]>();
     photos.forEach(photo => {
       const existing = photosByQuestion.get(photo.question_id) || [];
@@ -209,7 +243,7 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
     return `
       <div class="report-page">
         <div class="report-header">
-          ${accountBranding.logo_url ? `<div class="logo-container"><img src="${accountBranding.logo_url}" alt="Company Logo" class="company-logo" /></div>` : ''}
+          ${accountBranding.logo_url ? `<div class="logo-container"><img src="${escapeHtml(accountBranding.logo_url)}" alt="Company Logo" class="company-logo" /></div>` : ''}
           <h1>${inspectionTitle.toUpperCase()}</h1>
           <div class="report-meta">
             <div class="meta-row">
@@ -277,7 +311,7 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
                     <div class="photo-grid">
                       ${event.photos.map((photo, idx) => `
                         <img
-                          src="${photo.photo_url}"
+                          src="${escapeHtml(photo.photo_url)}"
                           alt="${numbered ? `Event ${eventIndex + 1} photo` : 'Inspection photo'} ${idx + 1}"
                           class="photo-thumbnail"
                           onclick="openPhotoModal(this.src)"
@@ -311,7 +345,7 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
         ${inspection.signature_data ? `
           <div class="signature-section">
             <h3>Inspector Signature</h3>
-            <img src="${inspection.signature_data}" alt="Signature" class="signature-image" />
+            <img src="${escapeHtml(inspection.signature_data)}" alt="Signature" class="signature-image" />
             <div class="signature-info">
               <div>${escapeHtml(inspection.inspector_name)}</div>
               ${inspection.inspector_email ? `<div>${escapeHtml(inspection.inspector_email)}</div>` : ''}
@@ -323,7 +357,10 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
     `;
   };
 
-  const generateCombinedReport = (selectedInspectionsList: Inspection[]) => {
+  const generateCombinedReport = (
+    selectedInspectionsList: Inspection[],
+    photoMapOverride?: Map<string, InspectionPhoto[]>,
+  ) => {
     // Generate summary data for each facility
     const summaryData = selectedInspectionsList.map(inspection => {
       const facility = facilities.find(f => f.id === inspection.facility_id);
@@ -346,9 +383,9 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
     const summaryHTML = `
       <div class="combined-summary">
         <div class="summary-header">
-          ${accountBranding.logo_url ? `<div class="logo-container"><img src="${accountBranding.logo_url}" alt="Company Logo" class="company-logo" /></div>` : ''}
+          ${accountBranding.logo_url ? `<div class="logo-container"><img src="${escapeHtml(accountBranding.logo_url)}" alt="Company Logo" class="company-logo" /></div>` : ''}
           <h1>SPCC Inspection Report Summary</h1>
-          <p class="summary-date">Generated: ${new Date().toLocaleDateString('en-US', { timeZone: 'America/Chicago' })}</p>
+          <p class="summary-date">Generated: ${new Date().toLocaleDateString('en-US', { timeZone: getAccountTimeZone() })}</p>
         </div>
 
         <div class="summary-stats">
@@ -437,7 +474,7 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
       <div id="facilityReports" style="display: none;">
         ${summaryData.map((item, index) => `
           <div id="facility-${index}" class="facility-report-section" data-facility-index="${index}">
-            ${generateReport(item.inspection)}
+            ${generateReport(item.inspection, photoMapOverride)}
           </div>
         `).join('')}
       </div>
@@ -804,8 +841,11 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
     `;
   };
 
-  const generateStandaloneReport = (inspection: Inspection) => {
-    const reportContent = generateReport(inspection);
+  const generateStandaloneReport = (
+    inspection: Inspection,
+    photoMapOverride?: Map<string, InspectionPhoto[]>,
+  ) => {
+    const reportContent = generateReport(inspection, photoMapOverride);
     const facility = facilities.find(f => f.id === inspection.facility_id);
     const facilityName = facility?.name || 'Unknown Facility';
 
@@ -815,7 +855,7 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
       <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>${facilityName} - SPCC Inspection Report</title>
+        <title>${escapeHtml(facilityName)} - SPCC Inspection Report</title>
         <style>
           ${facilitySignageCss}
           ${getPrintOptimizedCSS()}
@@ -836,6 +876,11 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
       return;
     }
 
+    const activePhotoMap = await loadPhotosForInspectionIds(
+      selectedInspectionsList.map(i => i.id),
+      inspectionPhotos,
+    );
+
     // If not combined and multiple reports, create a zip file
     if (!combinedReport && selectedInspectionsList.length > 1) {
       const zip = new JSZip();
@@ -843,14 +888,14 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
 
       selectedInspectionsList.forEach((inspection) => {
         const facility = facilities.find(f => f.id === inspection.facility_id);
-        const htmlContent = generateStandaloneReport(inspection);
+        const htmlContent = generateStandaloneReport(inspection, activePhotoMap);
         // Same canonical convention as SPCC plans:
         // "{Name} - {Camino ID} - SPCC Inspection (MM-DD-YY).html",
         // dated by the inspection itself (not the export date).
         let fileName = buildInspectionFilename({
           facilityName: facility ? pickFacilityFilenameName(facility) : 'Unknown Facility',
           caminoFacilityId: facility?.camino_facility_id,
-          conductedAt: inspection.conducted_at,
+          conductedAt: getDisplayTimestamp(inspection),
         });
         // Disambiguate same facility + same inspection date.
         if (usedNames.has(fileName)) {
@@ -877,8 +922,8 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
     }
 
     const reportsHTML = combinedReport
-      ? generateCombinedReport(selectedInspectionsList)
-      : selectedInspectionsList.map(i => generateReport(i)).join('');
+      ? generateCombinedReport(selectedInspectionsList, activePhotoMap)
+      : selectedInspectionsList.map(i => generateReport(i, activePhotoMap)).join('');
 
     const fullHTML = `
       <!DOCTYPE html>
@@ -2319,7 +2364,7 @@ export default function InspectionReportExport({ facilities, userId: _userId, ac
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium text-gray-900 dark:text-white truncate">{facility?.name || 'Unknown Facility'}</p>
                 <p className="text-xs text-gray-600 dark:text-gray-400">
-                  {new Date(inspection.conducted_at).toLocaleDateString('en-US', { timeZone: 'America/Chicago' })} - {inspection.inspector_name}
+                  {new Date(getDisplayTimestamp(inspection)).toLocaleDateString('en-US', { timeZone: getAccountTimeZone() })} - {inspection.inspector_name}
                 </p>
               </div>
               {!latestInspectionIds.has(inspection.id) && (
@@ -2399,7 +2444,7 @@ function latestInspectionIdsPerFacility(inspections: Inspection[]): Set<string> 
   const newestByFacility = new Map<string, Inspection>();
   for (const inspection of inspections) {
     const current = newestByFacility.get(inspection.facility_id);
-    if (!current || new Date(inspection.conducted_at) > new Date(current.conducted_at)) {
+    if (!current || new Date(getDisplayTimestamp(inspection)) > new Date(getDisplayTimestamp(current))) {
       newestByFacility.set(inspection.facility_id, inspection);
     }
   }

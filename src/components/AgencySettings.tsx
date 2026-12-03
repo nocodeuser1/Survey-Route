@@ -488,8 +488,7 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
       const { error } = await supabase
         .from('agencies')
         .update({ name: newAgencyName.trim() })
-        .eq('id', agency.id)
-        .eq('owner_email', agency.owner_email);
+        .eq('id', agency.id);
 
       if (error) throw error;
 
@@ -567,43 +566,43 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-0 sm:p-4">
-      <div className="h-full w-full overflow-y-auto bg-white sm:h-auto sm:max-h-[90vh] sm:max-w-2xl sm:rounded-lg sm:shadow-xl">
-        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-gray-200 bg-white p-4 sm:p-6">
+      <div className="h-full w-full overflow-y-auto bg-white dark:bg-gray-900 sm:h-auto sm:max-h-[90vh] sm:max-w-2xl sm:rounded-lg sm:shadow-xl">
+        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4 sm:p-6">
           <div className="flex items-center gap-3">
-            <Building2 className="w-6 h-6 text-blue-600" />
+            <Building2 className="w-6 h-6 text-blue-600 dark:text-blue-400" />
             <h2 className="text-xl font-bold text-gray-900 dark:text-white sm:text-2xl">Agency Settings</h2>
           </div>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 transition-colors"
+            className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
           >
             <X className="w-6 h-6" />
           </button>
         </div>
 
-        <div className="border-b border-gray-200 p-4 sm:hidden">
-          <label className="block text-xs font-semibold uppercase tracking-wide text-gray-500">Settings section</label>
+        <div className="border-b border-gray-200 dark:border-gray-700 p-4 sm:hidden">
+          <label className="block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Settings section</label>
           <select
             value={activeTab}
             onChange={(event) => setActiveTab(event.target.value as typeof activeTab)}
-            className="mt-2 min-h-12 w-full rounded-xl border border-gray-300 bg-white px-4 text-base font-medium text-gray-900"
+            className="mt-2 min-h-12 w-full rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 text-base font-medium text-gray-900 dark:text-white"
           >
             <option value="users">User Management</option>
             {isPrimaryOwner && <option value="coOwners">Co-Owners</option>}
             {currentAccount && <option value="stripe">Stripe Products</option>}
             <option value="rename">Rename Agency</option>
-            <option value="transfer">Transfer Ownership</option>
+            {isPrimaryOwner && <option value="transfer">Transfer Ownership</option>}
             <option value="notifications">Notifications</option>
           </select>
         </div>
 
-        <div className="hidden border-b border-gray-200 sm:block">
+        <div className="hidden border-b border-gray-200 dark:border-gray-700 sm:block">
           <div className="flex overflow-x-auto">
             <button
               onClick={() => setActiveTab('users')}
               className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'users'
-                ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
-                : 'text-gray-700 hover:text-blue-600 hover:bg-blue-50'
+                ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
                 }`}
             >
               User Management
@@ -612,8 +611,8 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
               <button
                 onClick={() => setActiveTab('coOwners')}
                 className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'coOwners'
-                  ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
-                  : 'text-gray-700 hover:text-blue-600 hover:bg-blue-50'
+                  ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                  : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
                   }`}
               >
                 Co-Owners
@@ -623,8 +622,8 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
               <button
                 onClick={() => setActiveTab('stripe')}
                 className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'stripe'
-                  ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
-                  : 'text-gray-700 hover:text-blue-600 hover:bg-blue-50'
+                  ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                  : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
                   }`}
               >
                 Stripe Products
@@ -633,26 +632,28 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
             <button
               onClick={() => setActiveTab('rename')}
               className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'rename'
-                ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
-                : 'text-gray-700 hover:text-blue-600 hover:bg-blue-50'
+                ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
                 }`}
             >
               Rename Agency
             </button>
-            <button
-              onClick={() => setActiveTab('transfer')}
-              className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'transfer'
-                ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
-                : 'text-gray-700 hover:text-blue-600 hover:bg-blue-50'
-                }`}
-            >
-              Transfer Ownership
-            </button>
+            {isPrimaryOwner && (
+              <button
+                onClick={() => setActiveTab('transfer')}
+                className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'transfer'
+                  ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                  : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
+                  }`}
+              >
+                Transfer Ownership
+              </button>
+            )}
             <button
               onClick={() => setActiveTab('notifications')}
               className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'notifications'
-                ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50'
-                : 'text-gray-700 hover:text-blue-600 hover:bg-blue-50'
+                ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
+                : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
                 }`}
             >
               Notifications
@@ -980,7 +981,7 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
             </div>
           )}
 
-          {activeTab === 'transfer' && (
+          {activeTab === 'transfer' && isPrimaryOwner && (
             <div className="space-y-4">
               <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
                 <div className="flex items-start gap-2">
@@ -1075,7 +1076,7 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
 
       {showAddUserModal && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] p-4 overflow-y-auto">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full max-h-[calc(100vh-2rem)] overflow-y-auto p-6">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full max-h-[calc(100vh-2rem)] overflow-y-auto p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-xl font-bold text-gray-900 dark:text-white">
                 Invite User to Account

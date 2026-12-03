@@ -80,15 +80,24 @@ function RootRoute() {
 }
 
 function LoginRoute() {
-  const { user, loading } = useAuth();
+  const { user, supabaseUser, loading } = useAuth();
   const [searchParams] = useSearchParams();
 
   if (loading) {
     return <LoadingScreen message="Signing in..." />;
   }
 
+  const requested = searchParams.get('redirect');
+  if (
+    supabaseUser &&
+    searchParams.get('forgot') !== '1' &&
+    requested &&
+    safeReturnPath(requested, '/app').startsWith('/accept-invite')
+  ) {
+    return <Navigate to={safeReturnPath(requested, '/app')} replace />;
+  }
+
   if (user && searchParams.get('forgot') !== '1') {
-    const requested = searchParams.get('redirect');
     if (requested) return <Navigate to={safeReturnPath(requested, '/app')} replace />;
     if (user.isAgencyOwner) {
       return <Navigate to="/agency" replace />;
@@ -165,6 +174,7 @@ export default function AppRouter() {
                   </ProtectedRoute>
                 }
               />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </DarkModeProvider>
         </AccountProvider>

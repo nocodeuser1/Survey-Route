@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Navigation, AlertCircle, FileText, RefreshCw, Filter, ChevronDown, ChevronUp, History, Eye, List, Clock, Compass, Target, TrendingUp, Search, X, Calendar, Download, Route, MapPin, Stamp, Camera, CheckCircle, Wind, Flame } from 'lucide-react';
+import { Navigation, AlertCircle, FileText, RefreshCw, Filter, ChevronDown, ChevronUp, History, Eye, List, Clock, Compass, Target, TrendingUp, Search, X, Calendar, Download, Route, MapPin, Stamp, Camera, CheckCircle, Wind, Flame, ClipboardList } from 'lucide-react';
 import ExportSurveys from './ExportSurveys';
-import { Facility, Inspection, PlanRouteRunStop, RouteStatusScope, supabase, UserSettings, SPCCPlan, SurveyType as DBSurveyType } from '../lib/supabase';
+import { Facility, FacilitySurveyData, Inspection, PlanRouteRunStop, RouteStatusScope, supabase, SurveyField, UserSettings, SPCCPlan, SurveyType as DBSurveyType } from '../lib/supabase';
 import { OptimizationResult } from '../services/routeOptimizer';
 import InspectionForm from './InspectionForm';
 import InspectionViewer from './InspectionViewer';
@@ -11,9 +11,10 @@ import SPCCPlanDetailModal from './SPCCPlanDetailModal';
 import LDARFacilityDetailModal from './LDARFacilityDetailModal';
 import LDARSurveyModal from './LDARSurveyModal';
 import LDARLeakModal from './LDARLeakModal';
+import FacilitySurveyView from './FacilitySurveyView';
 import SPCCStatusBadge from './SPCCStatusBadge';
 import SPCCInspectionBadge from './SPCCInspectionBadge';
-import { getFacilityInspectionExpiry, getNewestCompletedInspection, isFacilityInspectionCurrent, isInspectionValid } from '../utils/inspectionUtils';
+import { getEffectiveInspectionTimestamp, getFacilityInspectionExpiry, getNewestCompletedInspection, isFacilityInspectionCurrent, isInspectionValid } from '../utils/inspectionUtils';
 import { getFacilityLdarCompliance, canUserAccessLdarMode, facilityNeedsLdarAttention, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
 import { useAuth } from '../contexts/AuthContext';
 import { getRouteStatusRenderModel, resolveInspectionDisplayStatus, type InspectionDisplayStatus, type RouteStatusRenderModel } from '../utils/routeStatus';
@@ -132,6 +133,10 @@ interface SurveyModeProps {
   onLdarRouteStopCompleted?: (facilityId: string, surveyId: string) => Promise<boolean>;
   routeStatusStopsByScope?: Record<RouteStatusScope, Map<string, PlanRouteRunStop>>;
   routeStatusRunInitialized?: Record<RouteStatusScope, boolean>;
+  getFieldsForType?: (surveyTypeId: string) => SurveyField[];
+  getSurveyData?: (facilityId: string, surveyTypeId: string) => FacilitySurveyData[];
+  getCompletionStatus?: (facilityId: string, surveyTypeId: string) => { completed: number; total: number; percent: number };
+  onSurveyDataSaved?: () => void;
 }
 
 interface FacilityWithDistance extends Facility {
@@ -153,9 +158,14 @@ type FilterType = 'all' | 'incomplete' | 'completed' | 'expired' | 'draft';
 type ViewModeType = 'all' | 'inspections' | 'plans' | 'ldar';
 type SPCCPlanStatusType = 'valid' | 'recertified' | 'expiring' | 'expired' | 'overdue' | 'pending' | 'missing';
 
-export default function SurveyMode({ result, facilities, routeFacilityIds, userId, teamNumber, accountId, userRole = 'user', onFacilitiesChange, onShowOnMap, surveyType: externalSurveyType, onSurveyTypeChange: _onSurveyTypeChange, dbSurveyTypes, planRouteStopsByFacilityId, onPlanRouteStopChange, planRouteSavingFacilityId, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, routeStatusStopsByScope, routeStatusRunInitialized }: SurveyModeProps) {
+export default function SurveyMode({ result, facilities, routeFacilityIds, userId, teamNumber, accountId, userRole = 'user', onFacilitiesChange, onShowOnMap, surveyType: externalSurveyType, onSurveyTypeChange: _onSurveyTypeChange, dbSurveyTypes, planRouteStopsByFacilityId, onPlanRouteStopChange, planRouteSavingFacilityId, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, routeStatusStopsByScope, routeStatusRunInitialized, getFieldsForType, getSurveyData, getCompletionStatus, onSurveyDataSaved }: SurveyModeProps) {
   const { user: authUser, supabaseUser, loading: authLoading } = useAuth();
   const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const activeCustomSurveyType = useMemo(
+    () => dbSurveyTypes?.find(t => t.id === externalSurveyType && !t.system_kind) ?? null,
+    [dbSurveyTypes, externalSurveyType],
+  );
+  const [customSurveyFacility, setCustomSurveyFacility] = useState<Facility | null>(null);
 
   const mapSurveyTypeToViewMode = (st: string | undefined): ViewModeType | null => {
     if (!st) return null;
@@ -1847,6 +1857,24 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                             </button>
                           )}
 
+                          {activeCustomSurveyType && getCompletionStatus && (() => {
+                            const comp = getCompletionStatus(facility.id, activeCustomSurveyType.id);
+                            if (comp.total === 0) return null;
+                            const isDone = comp.percent === 100;
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                  isDone
+                                    ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300'
+                                }`}
+                              >
+                                <ClipboardList className="w-2.5 h-2.5" />
+                                {activeCustomSurveyType.name}: {comp.completed}/{comp.total}
+                              </span>
+                            );
+                          })()}
+
                           {/* "Last:" mini-label adapts to mode — in plans
                               mode it shows the latest PE stamp / recert
                               date; in inspection mode the latest inspection
@@ -1854,7 +1882,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                               is shown alongside its label. */}
                           {(viewMode === 'inspections' || viewMode === 'all') && latestInspection && (
                             <span className="text-[10px] text-gray-500 dark:text-gray-400">
-                              Insp: {formatRowInspectionDay(latestInspection.conducted_at)}
+                              Insp: {formatRowInspectionDay(getEffectiveInspectionTimestamp(latestInspection))}
                             </span>
                           )}
                           {(viewMode === 'plans' || viewMode === 'all') && (() => {
@@ -1907,7 +1935,31 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                                 tech can pick whichever is needed; in single-
                                 mode views we show one primary action and a
                                 Navigate button. */}
-                            {viewMode === 'all' ? (
+                            {activeCustomSurveyType ? (
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setNavigationTarget(facility);
+                                  }}
+                                  className="flex items-center justify-center gap-1.5 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-xs font-medium"
+                                >
+                                  <Navigation className="w-3.5 h-3.5" />
+                                  Navigate
+                                </button>
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setCustomSurveyFacility(facility);
+                                  }}
+                                  style={{ backgroundColor: activeCustomSurveyType.color || '#2563eb' }}
+                                  className="flex items-center justify-center gap-1.5 px-3 py-2 text-white rounded-lg hover:opacity-90 transition-opacity text-xs font-medium"
+                                >
+                                  <ClipboardList className="w-3.5 h-3.5" />
+                                  {activeCustomSurveyType.name}
+                                </button>
+                              </div>
+                            ) : viewMode === 'all' ? (
                               <div className={`grid grid-cols-2 ${canAccessLdarMode ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-2`}>
                                 <button
                                   onClick={(e) => {
@@ -2098,7 +2150,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                                 <div className="flex-1">
                                   <div className="flex items-center gap-1.5">
                                     <span className="text-xs font-semibold text-gray-900 dark:text-white">
-                                      {new Date(inspection.conducted_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' })}
+                                      {new Date(getEffectiveInspectionTimestamp(inspection)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' })}
                                     </span>
                                     {inspection.status === 'draft' ? (
                                       <span className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-yellow-100 text-yellow-800">Draft</span>
@@ -2374,6 +2426,21 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
           userId={userId}
           facility={facilities.find(f => f.id === ldarLeakFacility.id) || ldarLeakFacility}
           onSaved={() => onFacilitiesChange?.()}
+        />
+      )}
+
+      {activeCustomSurveyType && customSurveyFacility && (
+        <FacilitySurveyView
+          facility={facilities.find(f => f.id === customSurveyFacility.id) || customSurveyFacility}
+          surveyType={activeCustomSurveyType}
+          fields={getFieldsForType?.(activeCustomSurveyType.id) || []}
+          existingData={getSurveyData?.(customSurveyFacility.id, activeCustomSurveyType.id) || []}
+          userId={supabaseUser?.id || authUser?.authUserId || userId}
+          onClose={() => setCustomSurveyFacility(null)}
+          onSaved={() => {
+            onSurveyDataSaved?.();
+            onFacilitiesChange?.();
+          }}
         />
       )}
 

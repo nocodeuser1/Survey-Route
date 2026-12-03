@@ -132,8 +132,8 @@ const wellNameVariations = (num: number) => [
 ];
 
 const wellApiVariations = (num: number) => [
-  `well ${num} api`, `well_${num}_api`, `well${num}_api`, `well_api_${num}`,
-  `api_${num}`, `api${num}`, `well${num}api`
+  `well ${num} api`, `well api ${num}`, `well_${num}_api`, `well${num}_api`, `well_api_${num}`,
+  `api ${num}`, `api_${num}`, `api${num}`, `well${num}api`
 ];
 
 const apiCombinedVariations = [
@@ -237,6 +237,31 @@ function findColumn(headers: string[], variations: string[]): string | null {
   }
 
   for (const variation of variations) {
+    // Short tokens ('x', 'y', 'lat', 'lon', 'lng') must only match as whole words,
+    // never inside unrelated headers like 'county', 'facility', 'external', or 'installation'.
+    const cleanVar = variation.replace(/\.$/, '');
+    if (cleanVar.length <= 4) {
+      const escaped = cleanVar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const wordRegex = new RegExp(`(?:^|[\\s_()/.-])${escaped}(?:$|[\\s_()/.-])`, 'i');
+      if (cleanVar.length === 1) {
+        // Single-letter 'x' / 'y' should only match exact header names (checked above)
+        continue;
+      }
+      const index = lowerHeaders.findIndex(h => wordRegex.test(h));
+      if (index !== -1) {
+        return headers[index];
+      }
+      continue;
+    }
+    if (/\d$/.test(cleanVar)) {
+      const escaped = cleanVar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const numBoundRegex = new RegExp(`${escaped}(?:$|\\D)`, 'i');
+      const index = lowerHeaders.findIndex(h => numBoundRegex.test(h));
+      if (index !== -1) {
+        return headers[index];
+      }
+      continue;
+    }
     const index = lowerHeaders.findIndex(h => h.includes(variation));
     if (index !== -1) {
       return headers[index];
@@ -322,10 +347,13 @@ function normalizeDate(value: any): string | undefined {
     }
   }
 
-  // Already a Date object (xlsx can return these)
+  // Already a Date object (xlsx can return these in local time)
   if (value instanceof Date) {
     if (isNaN(value.getTime())) return undefined;
-    return value.toISOString().split('T')[0];
+    const y = value.getFullYear();
+    const m = String(value.getMonth() + 1).padStart(2, '0');
+    const d = String(value.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
 
   const str = String(value).trim();
@@ -349,10 +377,13 @@ function normalizeDate(value: any): string | undefined {
     return `${year}-${month}-${day}`;
   }
 
-  // Try native Date parse as last resort
+  // Try native Date parse as last resort (use local getters to avoid -1 day UTC shift)
   const parsed = new Date(str);
   if (!isNaN(parsed.getTime())) {
-    return parsed.toISOString().split('T')[0];
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
 
   return undefined;

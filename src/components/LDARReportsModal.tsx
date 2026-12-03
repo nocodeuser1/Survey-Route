@@ -24,6 +24,8 @@ import {
   type LDAREquipmentCertification,
 } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
+import { useAccount } from '../contexts/AccountContext';
+import { useAuth } from '../contexts/AuthContext';
 import { useFacilityIdLabel } from '../hooks/useFacilityIdLabel';
 import {
   getFacilityLdarCompliance,
@@ -92,6 +94,10 @@ export default function LDARReportsModal({
   onBulkDownloadPlans,
 }: LDARReportsModalProps) {
   const { darkMode } = useDarkMode();
+  const { isAgencyAdmin, accountRole } = useAccount();
+  const { supabaseUser, user: authProfile } = useAuth();
+  const isAccountAdmin = isAgencyAdmin || accountRole === 'account_admin';
+  const authUserId = supabaseUser?.id ?? authProfile?.authUserId ?? null;
   const facilityIdLabel = useFacilityIdLabel();
 
   const currentYear = new Date().getFullYear();
@@ -160,16 +166,24 @@ export default function LDARReportsModal({
   }, [usingSelection, scopedFacilitiesProp, allFacilities, surveys, leaks]);
   const soldWithHistoryCount = scopedFacilities.length - scopedFacilitiesProp.length;
 
+  const visibleSurveys = useMemo(
+    () =>
+      surveys.filter(
+        s => s.status !== 'draft' || isAccountAdmin || !s.created_by || s.created_by === authUserId,
+      ),
+    [surveys, isAccountAdmin, authUserId],
+  );
+
   const scopedIds = useMemo(() => new Set(scopedFacilities.map(f => f.id)), [scopedFacilities]);
   const facMap = useMemo(() => new Map(scopedFacilities.map(f => [f.id, f])), [scopedFacilities]);
   const scopedSurveys = useMemo(() => {
-    const base = surveys.filter(s => scopedIds.has(s.facility_id));
+    const base = visibleSurveys.filter(s => scopedIds.has(s.facility_id));
     if (periodScope === 'year') {
       const prefix = `${reportingYear}-`;
       return base.filter(s => s.survey_date?.startsWith(prefix));
     }
     return base;
-  }, [surveys, scopedIds, periodScope, reportingYear]);
+  }, [visibleSurveys, scopedIds, periodScope, reportingYear]);
 
   const scopedLeaks = useMemo(() => {
     const base = leaks.filter(l => scopedIds.has(l.facility_id));
@@ -181,8 +195,8 @@ export default function LDARReportsModal({
   }, [leaks, scopedIds, periodScope, reportingYear]);
 
   const allScopedSurveys = useMemo(
-    () => surveys.filter(s => scopedIds.has(s.facility_id)),
-    [surveys, scopedIds],
+    () => visibleSurveys.filter(s => scopedIds.has(s.facility_id) && s.status === 'completed'),
+    [visibleSurveys, scopedIds],
   );
   const allScopedLeaks = useMemo(
     () => leaks.filter(l => scopedIds.has(l.facility_id)),
@@ -788,7 +802,7 @@ export default function LDARReportsModal({
 
       for (const l of scopedLeaks) {
         const facSlug = sanitizePathSegment(facMap.get(l.facility_id)?.name || l.facility_id);
-        const tagSlug = sanitizePathSegment(l.leak_tag_id || l.id.slice(0, 6));
+        const tagSlug = `${sanitizePathSegment(l.leak_tag_id || 'leak')}_${l.id.slice(0, 6)}`;
         if (l.optical_photo_url) {
           const ext = guessExtFromUrl(l.optical_photo_url, 'jpg');
           jobs.push({

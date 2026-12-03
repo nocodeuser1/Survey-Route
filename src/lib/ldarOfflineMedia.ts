@@ -35,7 +35,12 @@ const ORPHAN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days for truly unlinked aban
 let dbPromise: Promise<IDBPDatabase<LdarMediaDB>> | null = null;
 let isFlushing = false;
 let listeners: Array<() => void> = [];
+let coordinatedFlushCallback: (() => Promise<unknown>) | null = null;
 const memoryFallback = new Map<string, PendingLdarMediaEntry>();
+
+export function registerLdarFlushCoordinator(fn: () => Promise<unknown>): void {
+  coordinatedFlushCallback = fn;
+}
 
 function hasIndexedDb(): boolean {
   return typeof indexedDB !== 'undefined';
@@ -49,6 +54,9 @@ function getDb(): Promise<IDBPDatabase<LdarMediaDB>> {
           db.createObjectStore('pending_media', { keyPath: 'id' });
         }
       },
+    }).catch(err => {
+      dbPromise = null;
+      throw err;
     });
   }
   return dbPromise;
@@ -166,7 +174,11 @@ export async function attachRecordIdToQueuedMedia(
   notifyListeners();
 
   if (typeof navigator !== 'undefined' && navigator.onLine) {
-    void flushLdarMediaQueue();
+    if (coordinatedFlushCallback) {
+      void coordinatedFlushCallback();
+    } else {
+      void flushLdarMediaQueue();
+    }
   }
 }
 
@@ -318,14 +330,20 @@ export async function flushLdarMediaQueue(options?: {
         const { data: pub } = supabase.storage.from('ldar-site-plans').getPublicUrl(path);
         const column = columnForTarget(entry.target);
 
-        const { error: updateErr } = await supabase
+        const { error: updateErr, count } = await supabase
           .from(entry.recordTable)
-          .update({
-            [column]: pub.publicUrl,
-            updated_at: new Date().toISOString(),
-          })
+          .update(
+            {
+              [column]: pub.publicUrl,
+              updated_at: new Date().toISOString(),
+            },
+            { count: 'exact' },
+          )
           .eq('id', entry.recordId);
         if (updateErr) throw updateErr;
+        if (typeof count === 'number' && count === 0) {
+          throw new Error('Parent LDAR record has not synced yet');
+        }
 
         await delEntry(entry.id);
         uploaded++;

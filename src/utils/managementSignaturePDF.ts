@@ -41,20 +41,24 @@ export async function findSignaturePagesInPDF(pdfBytes: ArrayBuffer): Promise<{
   substantialHarmIndex: number | null;
 }> {
   const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: pdfBytes.slice(0) }).promise;
-  let mgmt: number | null = null;
-  let harm: number | null = null;
+  try {
+    let mgmt: number | null = null;
+    let harm: number | null = null;
 
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const content = await page.getTextContent();
-    const pageText = (content.items as Array<{ str?: string }>)
-      .map((it) => it.str ?? '')
-      .join(' ');
-    if (mgmt === null && /approval by management/i.test(pageText)) mgmt = i - 1;
-    if (harm === null && /substantial harm criteria/i.test(pageText)) harm = i - 1;
-    if (mgmt !== null && harm !== null) break;
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const pageText = (content.items as Array<{ str?: string }>)
+        .map((it) => it.str ?? '')
+        .join(' ');
+      if (mgmt === null && /approval by management/i.test(pageText)) mgmt = i - 1;
+      if (harm === null && /substantial harm criteria/i.test(pageText)) harm = i - 1;
+      if (mgmt !== null && harm !== null) break;
+    }
+    return { managementApprovalIndex: mgmt, substantialHarmIndex: harm };
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
-  return { managementApprovalIndex: mgmt, substantialHarmIndex: harm };
 }
 
 /**
@@ -212,10 +216,15 @@ export async function stampManagementSignature(opts: {
   const { sourcePdfBytes, signatureDataUrl, peStampDateIso, overrides } = opts;
   const dateLabel = formatPeDateShort(peStampDateIso);
 
-  // If the caller provided overrides, honor them; otherwise auto-detect.
+  // If the caller provided overrides, honor them; only run auto-detection for missing fields.
   let pages: { managementApprovalIndex: number | null; substantialHarmIndex: number | null };
   if (overrides) {
-    const auto = await findSignaturePagesInPDF(sourcePdfBytes);
+    const needsAuto =
+      overrides.managementApprovalIndex === undefined ||
+      overrides.substantialHarmIndex === undefined;
+    const auto = needsAuto
+      ? await findSignaturePagesInPDF(sourcePdfBytes)
+      : { managementApprovalIndex: null, substantialHarmIndex: null };
     pages = {
       managementApprovalIndex:
         overrides.managementApprovalIndex === undefined
@@ -393,11 +402,15 @@ export async function stampManagementSignature(opts: {
     }
   };
 
-  if (pages.managementApprovalIndex !== null) {
-    await stampPage(pages.managementApprovalIndex, '§5.2 Approval by Management');
-  }
-  if (pages.substantialHarmIndex !== null) {
-    await stampPage(pages.substantialHarmIndex, '§5.3 Substantial Harm Criteria');
+  try {
+    if (pages.managementApprovalIndex !== null) {
+      await stampPage(pages.managementApprovalIndex, '§5.2 Approval by Management');
+    }
+    if (pages.substantialHarmIndex !== null) {
+      await stampPage(pages.substantialHarmIndex, '§5.3 Substantial Harm Criteria');
+    }
+  } finally {
+    await pdfjsDoc.destroy().catch(() => {});
   }
 
   if (stampsApplied === 0) {

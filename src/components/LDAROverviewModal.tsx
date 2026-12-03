@@ -26,7 +26,6 @@ import LDARSurveyModal from './LDARSurveyModal';
 import LDARImportModal from './LDARImportModal';
 import {
   getPendingLdarMediaCount,
-  flushLdarMediaQueue,
   onLdarMediaQueueChange,
 } from '../lib/ldarOfflineMedia';
 import {
@@ -58,6 +57,7 @@ import {
   cacheAccountLdarLeaks,
   cacheAccountLdarSurveys,
   enqueueLdarLeakSave,
+  flushAllOfflineQueues,
   getCachedAccountBranding,
   getCachedAccountLdarEquipment,
   getCachedAccountLdarLeaks,
@@ -559,16 +559,18 @@ export default function LDAROverviewModal({
       }
     });
 
-    scopedSurveys.forEach(surv => {
-      const fac = facilityMap.get(surv.facility_id);
-      push(surv.survey_date, {
-        kind: 'survey_done',
-        title: fac?.name || 'Facility',
-        subtitle: `${surv.survey_method} Survey Completed (${surv.leaks_found_count} leaks)`,
-        tone: 'bg-emerald-600',
-        facilityId: surv.facility_id,
+    scopedSurveys
+      .filter(surv => surv.status === 'completed')
+      .forEach(surv => {
+        const fac = facilityMap.get(surv.facility_id);
+        push(surv.survey_date, {
+          kind: 'survey_done',
+          title: fac?.name || 'Facility',
+          subtitle: `${surv.survey_method} Survey Completed (${surv.leaks_found_count} leaks)`,
+          tone: 'bg-emerald-600',
+          facilityId: surv.facility_id,
+        });
       });
-    });
 
     scopedLeaks
       .filter(l => l.status !== 'repaired')
@@ -829,8 +831,8 @@ export default function LDAROverviewModal({
                     onClick={async () => {
                       setSyncingOfflineMedia(true);
                       try {
-                        const res = await flushLdarMediaQueue();
-                        if (res.uploaded > 0) void loadAll();
+                        const res = await flushAllOfflineQueues({ force: true });
+                        if (res.syncedMutations + res.syncedMedia > 0) void loadAll();
                       } finally {
                         setSyncingOfflineMedia(false);
                       }

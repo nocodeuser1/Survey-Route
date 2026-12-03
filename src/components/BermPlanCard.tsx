@@ -18,8 +18,8 @@ import {
 } from 'lucide-react';
 import { supabase, type Facility, type SPCCPlan, type UserSignature } from '../lib/supabase';
 import InlineSPCCPlanUpload from './InlineSPCCPlanUpload';
-import { formatDate, nowInAccountTimeZone } from '../utils/dateUtils';
-import { getBermDisplayLabel, getBermShortLabel, getFacilityWells } from '../utils/spccPlans';
+import { formatDate, nowInAccountTimeZone, parseDateInput } from '../utils/dateUtils';
+import { extractStoragePathFromPublicUrl, getBermDisplayLabel, getBermShortLabel, getFacilityWells } from '../utils/spccPlans';
 import { isPlanRecertificationActive, isRecertificationActive } from '../utils/spccStatus';
 import RecertificationStatusField from './RecertificationStatusField';
 import RecertificationPagePickerModal from './RecertificationPagePickerModal';
@@ -32,21 +32,6 @@ import {
   isOfflineNow,
   isOfflineOrNetworkError,
 } from '../lib/offlineSyncEngine';
-
-/** Parse mm/dd/yy or mm/dd/yyyy → ISO YYYY-MM-DD. Mirrors the helper used in
- *  SPCCPlanDetailModal so the per-berm and facility-level visit-date editors
- *  accept the exact same formats. */
-function parseDateInput(input: string): string | null {
-  const trimmed = input.trim();
-  const match = trimmed.match(/^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$/);
-  if (!match) return null;
-  const month = parseInt(match[1], 10);
-  const day = parseInt(match[2], 10);
-  let year = parseInt(match[3], 10);
-  if (year < 100) year += 2000;
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
 
 /** ISO YYYY-MM-DD → mm/dd/yy for editing display. */
 function formatDateMmddyy(iso: string): string {
@@ -347,7 +332,7 @@ export default function BermPlanCard({
 
       // 5. Upload back to the same storage path. Same upsert pattern the
       //    recertification flow uses so the public URL stays stable.
-      const storagePath = plan.plan_url.replace(/^.*\/spcc-plans\//, '');
+      const storagePath = extractStoragePathFromPublicUrl(plan.plan_url, 'spcc-plans');
       const { error: uploadErr } = await supabase.storage
         .from('spcc-plans')
         .upload(storagePath, new Blob([merged as BlobPart], { type: 'application/pdf' }), {
