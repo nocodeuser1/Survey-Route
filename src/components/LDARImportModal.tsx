@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import {
   X,
@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Loader2,
   ArrowRight,
+  ChevronDown,
   Wind,
   Flame,
   ShieldCheck,
@@ -342,6 +343,9 @@ async function fetchAllRows<T>(
   return out;
 }
 
+/** How long a step's success stays up before the next step opens. */
+const AUTO_ADVANCE_MS = 2800;
+
 /** Why this sheet cannot go into that table, or null when it can. Stops a
  *  Surveys sheet being read as leaks (every row would become a leak). */
 function sheetKindProblem(sheet: ParsedSheet, kind: ImportDatasetKind): string | null {
@@ -562,6 +566,8 @@ export default function LDARImportModal({
   const [linksError, setLinksError] = useState<string | null>(null);
   const [matchFilter, setMatchFilter] = useState('');
   const [matchView, setMatchView] = useState<'review' | 'matched' | 'wrong' | 'all'>('review');
+  // The site list stays folded away while there is nothing to decide.
+  const [matchesOpen, setMatchesOpen] = useState<boolean | null>(null);
   const [savingMatches, setSavingMatches] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   // True until the saved matches for this account are loaded (and while
@@ -670,11 +676,32 @@ export default function LDARImportModal({
       ? steps.find(st => st.n < currentStep.n && !st.done) || null
       : null;
   const nextStep = steps.find(st => !st.done) || null;
+  // Sheets offered outside the steps. In a stepped workbook a sheet the
+  // importer cannot read (a "Read me") is left out.
+  const isExtraSheet = (sh: ParsedSheet, idx: number) =>
+    !steps.some(st => st.sheetIdx === idx) && (steps.length === 0 || sh.kind !== 'unknown');
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const goToStep = (sheetIdx: number) => {
     setSelectedSheetIdx(sheetIdx);
     setKindOverride(null);
     setError(null);
+    bodyRef.current?.scrollTo({ top: 0 });
   };
+  // After a step imports, its success shows over the dialog and the next
+  // step opens by itself, so there is nothing to scroll to or hunt for.
+  const followingStep = currentStep ? steps.find(st => st.n === currentStep.n + 1) || null : null;
+  const followingSheetIdx = resultSummary && followingStep ? followingStep.sheetIdx : null;
+  useEffect(() => {
+    if (followingSheetIdx == null) return;
+    const t = window.setTimeout(() => {
+      setSelectedSheetIdx(followingSheetIdx);
+      setKindOverride(null);
+      setError(null);
+      setResultSummary(null);
+      bodyRef.current?.scrollTo({ top: 0 });
+    }, AUTO_ADVANCE_MS);
+    return () => window.clearTimeout(t);
+  }, [followingSheetIdx]);
 
   // Opening a workbook lands on the first step still to do.
   const [autoPickedSheets, setAutoPickedSheets] = useState<ParsedSheet[] | null>(null);
@@ -923,9 +950,6 @@ export default function LDARImportModal({
   const matchedEntries = matchPreview.entries.filter(e => !!e.resolution.facility);
   const fuzzyEntries = matchedEntries.filter(isFuzzy);
   const wrongEntries = matchPreview.entries.filter(e => e.resolution.how === 'wrong');
-  const unmatchedEntries = matchPreview.entries.filter(
-    e => e.resolution.how === 'none' || e.resolution.how === 'unloaded',
-  );
   // Which Survey Route pads have at least one LeakTracker site pointing at them.
   const coveredPadIds = new Set(matchedEntries.map(e => e.resolution.facility!.id));
   const activePads = facilities.filter(f => f.status !== 'sold');
@@ -1985,6 +2009,7 @@ export default function LDARImportModal({
     }
   };
 
+  const matchesShown = matchesOpen ?? (needsAttention.length > 0 || wrongEntries.length > 0);
   const cardClass = darkMode
     ? 'rounded-xl border border-white/[0.08] bg-[#111827] p-5 shadow-sm'
     : 'rounded-xl border border-slate-200/90 bg-white p-5 shadow-sm';
@@ -2088,6 +2113,92 @@ export default function LDARImportModal({
               </div>
             </div>
           )}
+          {/* Success over the whole dialog once an import finishes */}
+          {resultSummary && !importing && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`ltp-done absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 px-6 text-center backdrop-blur-md ${
+                darkMode ? 'bg-[#0B0F17]/92' : 'bg-slate-50/92'
+              }`}
+            >
+              <style>{`
+                @keyframes ltp-done-in { from { opacity: 0 } to { opacity: 1 } }
+                @keyframes ltp-pop { 0% { transform: scale(.6); opacity: 0 } 60% { transform: scale(1.08); opacity: 1 } 100% { transform: scale(1) } }
+                @keyframes ltp-count { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+                .ltp-done { animation: ltp-done-in .2s ease-out both }
+                .ltp-pop { animation: ltp-pop .45s cubic-bezier(.2,.8,.3,1) both }
+                .ltp-count { transform-origin: left; animation: ltp-count ${AUTO_ADVANCE_MS}ms linear both }
+                @media (prefers-reduced-motion: reduce) {
+                  .ltp-done, .ltp-pop { animation: none }
+                }
+              `}</style>
+              <div className="ltp-pop w-16 h-16 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30">
+                <CheckCircle2 className="w-9 h-9" />
+              </div>
+              <div className="space-y-1.5 max-w-md">
+                {currentStep && (
+                  <div className="text-[11px] font-semibold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+                    Step {currentStep.n} of {steps.length} complete
+                  </div>
+                )}
+                <div className="text-2xl font-semibold tracking-tight">
+                  {resultSummary.imported.toLocaleString()} {resultSummary.kind} imported
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {[
+                    resultSummary.facilitiesCreated > 0 && `${resultSummary.facilitiesCreated} pads created`,
+                    resultSummary.facilitiesUpdated > 0 &&
+                      (resultSummary.kind === 'facilities'
+                        ? `${resultSummary.facilitiesUpdated} existing pads updated`
+                        : `${resultSummary.facilitiesUpdated} pad schedules rolled forward`),
+                    resultSummary.skippedDuplicates > 0 && `${resultSummary.skippedDuplicates} already existed`,
+                    resultSummary.skippedUnmatched > 0 && `${resultSummary.skippedUnmatched} rows had no pad and were skipped`,
+                    resultSummary.rowsMoved > 0 && `${resultSummary.rowsMoved} earlier records moved to their pad`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+              </div>
+              {followingStep ? (
+                <div className="flex flex-col items-center gap-3">
+                  <button
+                    type="button"
+                    autoFocus
+                    onClick={() => {
+                      goToStep(followingStep.sheetIdx);
+                      setResultSummary(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold shadow-sm transition-colors"
+                  >
+                    Step {followingStep.n}: {followingStep.label}
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <div className={`w-40 h-1 rounded-full overflow-hidden ${darkMode ? 'bg-white/[0.08]' : 'bg-slate-200'}`}>
+                    <div className="ltp-count h-full bg-teal-500" />
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Opening the next step…</div>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-3 max-w-md">
+                  {currentStep && (
+                    <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      All {steps.length} steps are done. One thing left: run the post-import script in the Supabase SQL
+                      editor so dates and leak counts are recalculated.
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    autoFocus
+                    onClick={() => setResultSummary(null)}
+                    className="px-5 py-2.5 rounded-full bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold shadow-sm transition-colors"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {/* Header */}
           <div
             className={`px-5 py-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-3.5 border-b flex items-center justify-between gap-3 shrink-0 ${
@@ -2097,12 +2208,10 @@ export default function LDARImportModal({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Upload className="w-4 h-4 text-teal-500 shrink-0" />
-                <h2 className="text-base font-bold tracking-tight">
-                  Import from LeakTracker Pro (.xlsx / .csv)
-                </h2>
+                <h2 className="text-base font-semibold tracking-tight">Import from LeakTracker Pro</h2>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Upload Survey Master, Leak Master, Equipment Log, or Master Log exports — auto-matches facilities &amp; skips duplicates
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                {fileName || 'Bring in facilities, surveys and leaks from a LeakTracker export.'}
               </p>
             </div>
             <button
@@ -2117,9 +2226,9 @@ export default function LDARImportModal({
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
+          <div ref={bodyRef} className="flex-1 overflow-y-auto p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
             {/* Quick LeakTracker Pro Export Guide */}
-            <div
+            {!activeSheet && <div
               className={`rounded-xl border px-4 py-3 text-xs space-y-1 ${
                 darkMode
                   ? 'bg-teal-950/20 border-teal-500/25 text-teal-200'
@@ -2132,7 +2241,7 @@ export default function LDARImportModal({
                 <strong>Survey Master</strong>, <strong>Leak Master</strong>, and{' '}
                 <strong>Equipment Log</strong> as <strong>Excel (.xlsx)</strong> or <strong>CSV</strong>.
               </p>
-            </div>
+            </div>}
 
             {error && (
               <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-300 text-xs flex items-start gap-2">
@@ -2141,62 +2250,36 @@ export default function LDARImportModal({
               </div>
             )}
 
-            {resultSummary && (
-              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-sm">
-                  <CheckCircle2 className="w-4 h-4" />
-                  Imported {resultSummary.imported} {resultSummary.kind} record{resultSummary.imported === 1 ? '' : 's'}
-                </div>
-                <div className="opacity-90">
-                  {resultSummary.skippedDuplicates > 0 && `${resultSummary.skippedDuplicates} already existed (skipped) · `}
-                  {resultSummary.skippedUnmatched > 0 && `${resultSummary.skippedUnmatched} unmatched facility rows skipped · `}
-                  {resultSummary.facilitiesUpdated > 0 &&
-                    (resultSummary.kind === 'facilities'
-                      ? `${resultSummary.facilitiesUpdated} existing facilities updated · `
-                      : `${resultSummary.facilitiesUpdated} facility schedules rolled forward`)}
-                  {resultSummary.facilitiesCreated > 0 && `${resultSummary.facilitiesCreated} facilities created · `}
-                  {resultSummary.rowsMoved > 0 && `${resultSummary.rowsMoved} earlier surveys/leaks moved to their matched pad`}
-                </div>
-                {steps.length > 0 &&
-                  (nextStep ? (
-                    nextStep.sheetIdx !== selectedSheetIdx && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          goToStep(nextStep.sheetIdx);
-                          setResultSummary(null);
-                        }}
-                        className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
-                      >
-                        Continue to step {nextStep.n}: {nextStep.label}
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    )
-                  ) : (
-                    <div className="pt-1 font-semibold">
-                      All {steps.length} steps are done. Last thing: run the post-import script
-                      (supabase/scripts/ldar_leaktracker_post_import.sql) in the Supabase SQL editor.
-                    </div>
-                  ))}
-              </div>
-            )}
-
-            {/* File Dropzone */}
-            <section className={cardClass}>
+            {/* File: a full drop area until one is loaded, then a single line */}
+            <section className={activeSheet ? '' : cardClass}>
               <label
-                className={`flex flex-col items-center justify-center gap-2 py-7 px-4 rounded-xl border-2 border-dashed cursor-pointer transition-colors text-center ${
-                  darkMode
-                    ? 'border-white/[0.14] hover:border-teal-500/60 hover:bg-white/[0.02]'
-                    : 'border-slate-300 hover:border-teal-500 hover:bg-slate-50/60'
-                }`}
+                className={
+                  activeSheet
+                    ? 'flex items-center gap-2 px-1 text-xs cursor-pointer text-slate-500 dark:text-slate-400'
+                    : `flex flex-col items-center justify-center gap-2 py-10 px-4 rounded-xl border-2 border-dashed cursor-pointer transition-colors text-center ${
+                        darkMode
+                          ? 'border-white/[0.14] hover:border-teal-500/60 hover:bg-white/[0.02]'
+                          : 'border-slate-300 hover:border-teal-500 hover:bg-slate-50/60'
+                      }`
+                }
               >
-                <FileSpreadsheet className="w-7 h-7 text-teal-500" />
-                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {fileName ? `Loaded: ${fileName}` : 'Choose a LeakTracker Pro Excel (.xlsx) or CSV file'}
-                </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Supports .xlsx, .xlsm, .xls, and .csv exports
-                </div>
+                {activeSheet ? (
+                  <>
+                    <FileSpreadsheet className="w-4 h-4 text-teal-500 shrink-0" />
+                    <span className="truncate min-w-0">{fileName}</span>
+                    <span className="ml-auto shrink-0 font-semibold text-teal-600 dark:text-teal-400 hover:underline">
+                      Change file
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <FileSpreadsheet className="w-8 h-8 text-teal-500" />
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Choose a LeakTracker export
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Excel (.xlsx, .xls) or CSV</div>
+                  </>
+                )}
                 <input
                   type="file"
                   accept=".xlsx,.xlsm,.xls,.csv"
@@ -2211,57 +2294,61 @@ export default function LDARImportModal({
             </section>
 
             {activeSheet && (
-              <section className={`${cardClass} space-y-4`}>
+              <section className={`${cardClass} sm:p-6 space-y-5`}>
                 {/* Guided steps: Facilities -> Surveys -> Leaks */}
                 {steps.length > 0 && (
                   <div className="space-y-2">
-                    <ol className="grid gap-2 sm:grid-cols-3">
-                      {steps.map(st => {
+                    <ol className="flex items-center">
+                      {steps.map((st, i) => {
                         const active = st.sheetIdx === selectedSheetIdx;
                         const isNext = nextStep?.n === st.n;
                         return (
-                          <li key={st.kind}>
+                          <li key={st.kind} className={`flex items-center ${i > 0 ? 'flex-1' : ''}`}>
+                            {i > 0 && (
+                              <span
+                                aria-hidden="true"
+                                className={`flex-1 h-px mx-2 sm:mx-3 ${
+                                  steps[i - 1].done ? 'bg-emerald-500/60' : darkMode ? 'bg-white/[0.12]' : 'bg-slate-200'
+                                }`}
+                              />
+                            )}
                             <button
                               type="button"
                               aria-current={active ? 'step' : undefined}
+                              title={
+                                st.done
+                                  ? st.imported != null
+                                    ? `Done, ${st.imported.toLocaleString()} imported`
+                                    : 'Done'
+                                  : `${st.rows.toLocaleString()} rows`
+                              }
                               onClick={() => {
                                 goToStep(st.sheetIdx);
                                 setResultSummary(null);
                               }}
-                              className={`w-full flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-colors ${
-                                active
-                                  ? 'border-teal-500 bg-teal-500/10 ring-1 ring-teal-500/40'
-                                  : darkMode
-                                    ? 'border-white/[0.1] bg-[#182234] hover:border-white/[0.25]'
-                                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
-                              }`}
+                              className="group flex items-center gap-2 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
                             >
                               <span
-                                className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${
+                                className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-xs font-semibold transition-colors ${
                                   st.done
                                     ? 'bg-emerald-500 text-white'
-                                    : isNext
+                                    : active || isNext
                                       ? 'bg-teal-600 text-white'
                                       : darkMode
-                                        ? 'bg-white/[0.08] text-slate-300'
-                                        : 'bg-slate-200 text-slate-600'
-                                }`}
+                                        ? 'bg-white/[0.08] text-slate-400'
+                                        : 'bg-slate-200 text-slate-500'
+                                } ${active ? 'ring-4 ring-teal-500/20' : ''}`}
                               >
                                 {st.done ? <CheckCircle2 className="w-4 h-4" /> : st.n}
                               </span>
-                              <span className="min-w-0">
-                                <span className="block text-xs font-bold truncate">
-                                  Step {st.n}: {st.label}
-                                </span>
-                                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                                  {st.done
-                                    ? st.imported != null
-                                      ? `Done · ${st.imported.toLocaleString()} imported`
-                                      : 'Done'
-                                    : isNext
-                                      ? `Up next · ${st.rows.toLocaleString()} rows`
-                                      : `${st.rows.toLocaleString()} rows`}
-                                </span>
+                              <span
+                                className={`text-sm whitespace-nowrap ${
+                                  active
+                                    ? 'font-semibold text-slate-900 dark:text-white'
+                                    : 'font-medium text-slate-500 dark:text-slate-400 group-hover:text-slate-800 dark:group-hover:text-slate-200'
+                                }`}
+                              >
+                                {st.label}
                               </span>
                             </button>
                           </li>
@@ -2292,13 +2379,13 @@ export default function LDARImportModal({
                 )}
 
                 {/* Worksheets that are not one of the steps (or any sheet of a plain file) */}
-                {sheets.length > 1 && sheets.some((_, idx) => !steps.some(st => st.sheetIdx === idx)) && (
+                {sheets.length > 1 && sheets.some((sh, idx) => isExtraSheet(sh, idx)) && (
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                       {steps.length > 0 ? 'Other worksheets:' : 'Worksheet:'}
                     </span>
                     {sheets.map((sh, idx) =>
-                      steps.some(st => st.sheetIdx === idx) ? null : (
+                      !isExtraSheet(sh, idx) ? null : (
                         <button
                           key={sh.sheetName}
                           type="button"
@@ -2325,7 +2412,7 @@ export default function LDARImportModal({
                 {/* Where this worksheet goes. Only a sheet the importer could
                     not recognise lets you choose; a recognised one is fixed so
                     it cannot land in the wrong table. */}
-                {activeSheet.kind !== 'unknown' ? (
+                {currentStep ? null : activeSheet.kind !== 'unknown' ? (
                   <div className="text-xs text-slate-600 dark:text-slate-300">
                     Worksheet <span className="font-semibold">{activeSheet.sheetName}</span> goes into{' '}
                     <span className="font-semibold text-teal-700 dark:text-teal-300">
@@ -2378,42 +2465,52 @@ export default function LDARImportModal({
                   </div>
                 )}
 
-                {/* Match summary stats */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  <div
-                    className={`p-3 rounded-lg border ${
-                      darkMode ? 'bg-[#182234]/60 border-white/[0.08]' : 'bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Rows Found</div>
-                    <div className="text-lg font-bold">{activeSheet.rows.length}</div>
-                  </div>
-                  <div
-                    className={`p-3 rounded-lg border ${
-                      darkMode ? 'bg-[#182234]/60 border-white/[0.08]' : 'bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Ready to Import</div>
-                    <div className="text-lg font-bold text-teal-600 dark:text-teal-400">
-                      {matchPreview.matchedRows}
-                    </div>
-                  </div>
-                  {effectiveKind !== 'equipment' && (
-                    <div
-                      className={`p-3 rounded-lg border ${
-                        darkMode ? 'bg-[#182234]/60 border-white/[0.08]' : 'bg-slate-50 border-slate-200'
-                      }`}
-                    >
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Sites to Review</div>
-                      <div
-                        className={`text-lg font-bold ${needsAttention.length > 0 ? 'text-amber-500' : 'text-emerald-500'}`}
-                      >
-                        {needsAttention.length}
-                        <span className="text-xs font-medium text-slate-400"> / {matchPreview.entries.length}</span>
+                {/* The one thing to know: how much is ready, and is anything waiting on you */}
+                {(() => {
+                  const ready = matchPreview.matchedRows + matchPreview.createRows;
+                  const held = activeSheet.rows.length - ready;
+                  const noun =
+                    effectiveKind === 'facilities'
+                      ? ['facility', 'facilities']
+                      : effectiveKind === 'surveys'
+                        ? ['survey', 'surveys']
+                        : effectiveKind === 'leaks'
+                          ? ['leak', 'leaks']
+                          : ['equipment row', 'equipment rows'];
+                  const waiting = effectiveKind === 'equipment' ? 0 : needsAttention.length;
+                  return (
+                    <div className="flex items-end justify-between gap-4 flex-wrap">
+                      <div>
+                        <div className="text-4xl font-semibold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                          {ready.toLocaleString()}
+                        </div>
+                        <div className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                          {ready === 1 ? noun[0] : noun[1]} ready to import
+                          {held > 0 && ` · ${held.toLocaleString()} held back`}
+                        </div>
                       </div>
+                      {effectiveKind !== 'equipment' &&
+                        (waiting === 0 ? (
+                          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 className="w-4 h-4" />
+                            Every site is matched to a pad
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMatchView('review');
+                              setMatchesOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold hover:bg-amber-500/20 transition-colors"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            {waiting} site{waiting === 1 ? '' : 's'} need{waiting === 1 ? 's' : ''} a pad
+                          </button>
+                        ))}
                     </div>
-                  )}
-                </div>
+                  );
+                })()}
 
                 {effectiveKind === 'facilities' && (
                   <div className="space-y-2">
@@ -2506,11 +2603,24 @@ export default function LDARImportModal({
 
                 {/* Site -> pad review */}
                 {effectiveKind !== 'equipment' && matchPreview.entries.length > 0 && (
-                  <div className="space-y-2 pt-1">
+                  <div className={`pt-4 border-t ${darkMode ? 'border-white/[0.08]' : 'border-slate-200'}`}>
+                    <button
+                      type="button"
+                      aria-expanded={matchesShown}
+                      onClick={() => setMatchesOpen(!matchesShown)}
+                      className="w-full flex items-center justify-between gap-3 text-left group"
+                    >
+                      <span className="text-sm font-semibold text-slate-800 dark:text-slate-100">Site matches</span>
+                      <span className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200">
+                        {matchedEntries.length} of {matchPreview.entries.length} matched
+                        <ChevronDown
+                          className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${matchesShown ? 'rotate-180' : ''}`}
+                        />
+                      </span>
+                    </button>
+                    {matchesShown && (
+                  <div className="space-y-3 pt-4">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        LeakTracker site → Survey Route pad
-                      </div>
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {(
                           [
@@ -2524,7 +2634,7 @@ export default function LDARImportModal({
                             key={view}
                             type="button"
                             onClick={() => setMatchView(view)}
-                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
                               matchView === view
                                 ? on
                                 : 'border-slate-300 dark:border-white/[0.12] text-slate-600 dark:text-slate-300'
@@ -2535,64 +2645,39 @@ export default function LDARImportModal({
                         ))}
                       </div>
                     </div>
-                    {/* At-a-glance answer: did everything find a pad, and how sure is it */}
-                    <div
-                      className={`rounded-lg border p-2.5 text-[11px] leading-relaxed space-y-1 ${
-                        darkMode ? 'bg-[#182234]/60 border-white/[0.08]' : 'bg-slate-50 border-slate-200'
-                      }`}
-                    >
-                      <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-slate-700 dark:text-slate-200">
-                        <span>
-                          <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                            {matchedEntries.length - fuzzyEntries.length}
-                          </span>{' '}
-                          matched
-                        </span>
-                        <span>
-                          <span className="font-bold text-amber-600 dark:text-amber-400">{fuzzyEntries.length}</span>{' '}
-                          matched by a name guess
-                        </span>
-                        <span>
-                          <span className="font-bold text-rose-600 dark:text-rose-400">{unmatchedEntries.length}</span>{' '}
-                          with no pad
-                        </span>
-                        {wrongEntries.length > 0 && (
-                          <span>
-                            <span className="font-bold text-rose-600 dark:text-rose-400">{wrongEntries.length}</span>{' '}
-                            marked wrong, waiting for a pad
-                          </span>
-                        )}
+                    {/* Guessed matches deserve a look; pad coverage only means something on the Facilities sheet */}
+                    {fuzzyEntries.length > 0 && (
+                      <div className="text-xs text-amber-700 dark:text-amber-300">
+                        {fuzzyEntries.length} match{fuzzyEntries.length === 1 ? ' was' : 'es were'} made by a name guess.
+                        Check {fuzzyEntries.length === 1 ? 'it' : 'them'} under Matched.
                       </div>
-                      <div
-                        className={
-                          uncoveredActivePads.length === 0
-                            ? 'font-semibold text-emerald-600 dark:text-emerald-400'
-                            : 'font-semibold text-amber-600 dark:text-amber-400'
-                        }
-                      >
-                        {uncoveredActivePads.length === 0
-                          ? `All ${activePads.length} active pads have a LeakTracker site on this sheet.`
-                          : `${activePads.length - uncoveredActivePads.length} of ${activePads.length} active pads have a LeakTracker site on this sheet.`}
-                      </div>
-                      {uncoveredActivePads.length > 0 && (
-                        <details>
-                          <summary className="cursor-pointer text-slate-600 dark:text-slate-300">
-                            {uncoveredActivePads.length} active pad{uncoveredActivePads.length === 1 ? '' : 's'} with
-                            no site yet
+                    )}
+                    {effectiveKind === 'facilities' &&
+                      (uncoveredActivePads.length === 0 ? (
+                        <div className="text-xs text-emerald-600 dark:text-emerald-400">
+                          All {activePads.length} active pads have a LeakTracker site.
+                        </div>
+                      ) : (
+                        <details className="text-xs text-amber-700 dark:text-amber-300">
+                          <summary className="cursor-pointer">
+                            {uncoveredActivePads.length} of {activePads.length} active pads have no LeakTracker site
                           </summary>
                           <div className="pt-1 text-slate-600 dark:text-slate-300">
                             {uncoveredActivePads.map(f => f.name).join(' · ')}
                           </div>
                         </details>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Matches are saved to the account and used for every sheet (Facilities, Surveys, Leaks) and
-                      every later import. Changing a match later moves that site's already-imported surveys and
-                      leaks to the new pad. Several LeakTracker sites (a pad and its CVS or flare) can point at one
-                      pad. Open Matched to check each site against its pad. Wrong holds a site
-                      back (nothing is imported for it) and lists it under Marked wrong until you pick its pad.
-                    </p>
+                      ))}
+                    <details className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      <summary className="cursor-pointer hover:text-slate-700 dark:hover:text-slate-200">
+                        How matching works
+                      </summary>
+                      <p className="pt-1">
+                        Matches are saved to the account and used for every sheet and every later import. Changing a
+                        match later moves that site's already-imported surveys and leaks to the new pad. Several
+                        LeakTracker sites (a pad and its CVS or flare) can point at one pad. Wrong holds a site back
+                        (nothing is imported for it) and lists it under Marked wrong until you pick its pad.
+                      </p>
+                    </details>
                     <div className="flex items-center gap-2 flex-wrap">
                       <div className="relative flex-1 min-w-[10rem]">
                         <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -2915,6 +3000,8 @@ export default function LDARImportModal({
                       {saveNotice && <span className="text-[11px] text-emerald-600 dark:text-emerald-400">{saveNotice}</span>}
                     </div>
                   </div>
+                    )}
+                  </div>
                 )}
               </section>
             )}
@@ -2954,7 +3041,7 @@ export default function LDARImportModal({
               )}
               {importing
                 ? 'Importing...'
-                : `${currentStep ? `Step ${currentStep.n} of ${steps.length}: ` : ''}Import ${matchPreview.matchedRows + matchPreview.createRows} ${
+                : `Import ${(matchPreview.matchedRows + matchPreview.createRows).toLocaleString()} ${
                     effectiveKind === 'facilities'
                       ? 'Facility'
                       : effectiveKind === 'surveys'
