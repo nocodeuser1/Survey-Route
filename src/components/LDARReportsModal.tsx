@@ -15,6 +15,7 @@ import {
   Database,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import {
   supabase,
   type Facility,
@@ -35,6 +36,10 @@ interface LDARReportsModalProps {
   isOpen: boolean;
   onClose: () => void;
   scopedFacilities: Facility[];
+  /** Every facility in the account, sold ones included. Sold facilities
+   *  that have LDAR records are added to reports (history belongs to them)
+   *  unless the user picked a specific selection. */
+  allFacilities?: Facility[];
   usingSelection: boolean;
   accountId: string;
   isBulkDownloading?: boolean;
@@ -78,7 +83,8 @@ function escapeHtml(raw: unknown): string {
 export default function LDARReportsModal({
   isOpen,
   onClose,
-  scopedFacilities,
+  scopedFacilities: scopedFacilitiesProp,
+  allFacilities = [],
   usingSelection,
   accountId,
   isBulkDownloading = false,
@@ -105,8 +111,14 @@ export default function LDARReportsModal({
     if (!isOpen || !accountId) return;
     setLoading(true);
     Promise.all([
-      supabase.from('ldar_surveys').select('*').eq('account_id', accountId).order('survey_date', { ascending: false }),
-      supabase.from('ldar_leaks').select('*').eq('account_id', accountId).order('detected_at', { ascending: false }),
+      fetchAllPages<LDARSurvey>(() =>
+        supabase.from('ldar_surveys').select('*').eq('account_id', accountId)
+          .order('survey_date', { ascending: false }).order('id'),
+      ),
+      fetchAllPages<LDARLeak>(() =>
+        supabase.from('ldar_leaks').select('*').eq('account_id', accountId)
+          .order('detected_at', { ascending: false }).order('id'),
+      ),
       supabase.from('ldar_equipment_certifications').select('*').eq('account_id', accountId),
       supabase.from('accounts').select('company_name, account_name').eq('id', accountId).maybeSingle(),
     ])
@@ -132,9 +144,24 @@ export default function LDARReportsModal({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [isOpen, onClose]);
 
+  // Sold facilities with LDAR history ride along so multi-year reports and
+  // the annual OOOOa/OOOOb submissions still include sites that were retired
+  // or sold after the reporting period.
+  const scopedFacilities = useMemo(() => {
+    if (usingSelection) return scopedFacilitiesProp;
+    const ids = new Set(scopedFacilitiesProp.map(f => f.id));
+    const withHistory = new Set<string>();
+    for (const sv of surveys) withHistory.add(sv.facility_id);
+    for (const l of leaks) withHistory.add(l.facility_id);
+    const extra = allFacilities.filter(
+      f => f.status === 'sold' && !ids.has(f.id) && withHistory.has(f.id),
+    );
+    return extra.length ? [...scopedFacilitiesProp, ...extra] : scopedFacilitiesProp;
+  }, [usingSelection, scopedFacilitiesProp, allFacilities, surveys, leaks]);
+  const soldWithHistoryCount = scopedFacilities.length - scopedFacilitiesProp.length;
+
   const scopedIds = useMemo(() => new Set(scopedFacilities.map(f => f.id)), [scopedFacilities]);
   const facMap = useMemo(() => new Map(scopedFacilities.map(f => [f.id, f])), [scopedFacilities]);
-
   const scopedSurveys = useMemo(() => {
     const base = surveys.filter(s => scopedIds.has(s.facility_id));
     if (periodScope === 'year') {
@@ -197,17 +224,40 @@ export default function LDARReportsModal({
           ? `${reportingYear}-05-06`
           : `${reportingYear}-12-31`;
 
+    // OOOOa / OOOOb submissions only cover work done under that rule. A
+    // survey's own regulations win (imported history records them); else
+    // the facility's; a record with neither is kept so nothing goes missing.
+    const ruleCode = rule === 'OOOOa' ? 'EPA NSPS OOOOa' : rule === 'OOOOb' ? 'EPA NSPS OOOOb' : null;
+    const underRule = (own: string[] | null | undefined, facilityId: string) => {
+      if (!ruleCode) return true;
+      const regs = own && own.length ? own : facMap.get(facilityId)?.ldar_applicable_regulations || [];
+      return regs.length === 0 || regs.includes(ruleCode);
+    };
     const periodSurveys = allScopedSurveys.filter(
-      s => s.survey_date >= startIso && s.survey_date <= endIso,
+      s => s.survey_date >= startIso && s.survey_date <= endIso && underRule(s.regulations, s.facility_id),
     );
     const periodLeaks = allScopedLeaks.filter(
-      l => l.detected_at >= startIso && l.detected_at <= endIso,
+      l => l.detected_at >= startIso && l.detected_at <= endIso && underRule(l.applicable_regulations, l.facility_id),
+    );
+    const periodFacilityIds = new Set([
+      ...periodSurveys.map(s => s.facility_id),
+      ...periodLeaks.map(l => l.facility_id),
+    ]);
+    // Facilities in the submission: any with records under the rule in the
+    // period, plus active ones the rule applies to (even with no surveys).
+    const ruleFacilities = scopedFacilities.filter(
+      f =>
+        periodFacilityIds.has(f.id) ||
+        (f.status !== 'sold' &&
+          (!ruleCode ||
+            !(f.ldar_applicable_regulations && f.ldar_applicable_regulations.length) ||
+            f.ldar_applicable_regulations.includes(ruleCode))),
     );
 
     const wb = XLSX.utils.book_new();
 
     // Sheet 1: Facility Information
-    const facRows = scopedFacilities.map(f => {
+    const facRows = ruleFacilities.map(f => {
       const comp = getFacilityLdarCompliance(f);
       return {
         Operator_Name: companyName,
@@ -300,6 +350,7 @@ export default function LDARReportsModal({
       .filter(
         l =>
           l.dor_status !== 'none' &&
+          underRule(l.applicable_regulations, l.facility_id) &&
           l.detected_at <= endIso &&
           (!l.confirmed_date || l.confirmed_date >= startIso),
       )
@@ -394,6 +445,9 @@ export default function LDARReportsModal({
         Sky: s.sky_conditions || '',
         Leaks_Found: s.leaks_found_count,
         Deviated: s.deviated_from_plan ? 'YES' : 'NO',
+        Regulations: (s.regulations || []).join('; '),
+        Additional_Inspectors: (s.additional_inspectors || []).join('; '),
+        Source_Survey_Ref: s.external_ref ? `${s.external_source || ''} ${s.external_ref}`.trim() : '',
         Notes: s.notes || '',
       }));
       const leakSheet = scopedLeaks.map(l => ({
@@ -412,6 +466,10 @@ export default function LDARReportsModal({
         Repaired_Date: l.repaired_date || '',
         Confirmed_Date: l.confirmed_date || '',
         DOR_Status: l.dor_status,
+        Repair_Method: l.repair_method || '',
+        Confirmation_Method: l.confirmation_method || '',
+        Original_Tag: l.original_tag || '',
+        Source_Leak_Ref: l.external_ref ? `${l.external_source || ''} ${l.external_ref}`.trim() : '',
         Optical_Photo: l.optical_photo_url || '',
         IR_Photo: l.infrared_photo_url || '',
         IR_Video: l.infrared_video_url || '',
@@ -472,6 +530,9 @@ export default function LDARReportsModal({
           Daily_QA_Passed: s.daily_qa_completed ? 'Yes' : 'No',
           Leaks_Found: s.leaks_found_count,
           Repaired_On_Site: s.leaks_repaired_during_survey,
+          Regulations: (s.regulations || []).join('; '),
+          Additional_Inspectors: (s.additional_inspectors || []).join('; '),
+          Source_Survey_Ref: s.external_ref ? `${s.external_source || ''} ${s.external_ref}`.trim() : '',
           Notes: s.notes || '',
         };
       });
@@ -565,6 +626,10 @@ export default function LDARReportsModal({
           Confirmation_Due: l.confirmation_due_date || '',
           Repaired_Date: l.repaired_date || '',
           Confirmed_Date: l.confirmed_date || '',
+          Repair_Method: l.repair_method || '',
+          Confirmation_Method: l.confirmation_method || '',
+          Original_Tag: l.original_tag || '',
+          Source_Leak_Ref: l.external_ref ? `${l.external_source || ''} ${l.external_ref}`.trim() : '',
           Latitude: l.latitude ?? f?.latitude ?? '',
           Longitude: l.longitude ?? f?.longitude ?? '',
         };
@@ -927,6 +992,14 @@ export default function LDARReportsModal({
                     ? `${scopedFacilities.length} selected`
                     : `${scopedFacilities.length} facilities`}
                 </span>
+                {soldWithHistoryCount > 0 && (
+                  <span
+                    className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-500/15 text-slate-600 dark:text-slate-300"
+                    title="Sold or retired facilities are included because they have LDAR survey or leak history"
+                  >
+                    incl. {soldWithHistoryCount} sold with history
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Export EPA CEDRI multi-sheet annual workbooks, operational logs, and site walking paths

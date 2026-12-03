@@ -19,6 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import LDARLeakModal from './LDARLeakModal';
 import LDARSurveyModal from './LDARSurveyModal';
 import LDARImportModal from './LDARImportModal';
@@ -204,16 +205,22 @@ export default function LDAROverviewModal({
       if (isOfflineNow()) return;
 
       const [survRes, leakRes, eqRes, brandRes] = await Promise.all([
-        supabase
-          .from('ldar_surveys')
-          .select('*')
-          .eq('account_id', accountId)
-          .order('survey_date', { ascending: false }),
-        supabase
-          .from('ldar_leaks')
-          .select('*')
-          .eq('account_id', accountId)
-          .order('detected_at', { ascending: false }),
+        fetchAllPages<LDARSurvey>(() =>
+          supabase
+            .from('ldar_surveys')
+            .select('*')
+            .eq('account_id', accountId)
+            .order('survey_date', { ascending: false })
+            .order('id'),
+        ),
+        fetchAllPages<LDARLeak>(() =>
+          supabase
+            .from('ldar_leaks')
+            .select('*')
+            .eq('account_id', accountId)
+            .order('detected_at', { ascending: false })
+            .order('id'),
+        ),
         supabase
           .from('ldar_equipment_certifications')
           .select('*')

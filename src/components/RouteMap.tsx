@@ -6,6 +6,7 @@ import 'leaflet-rotate';
 import { Square, Route, RefreshCw, Navigation, MapPin, Search, X, Menu, Building2, Navigation2, UserCog, CheckCircle, CheckSquare, Maximize2, Car, Crosshair, Home, SlidersHorizontal, Layers, ListFilter } from 'lucide-react';
 import { OptimizationResult } from '../services/routeOptimizer';
 import { HomeBase, supabase, UserSettings, Inspection, Facility, PlanRouteRunStop, RouteStatusScope, LDARLeak, SPCCPlan, LDARFacilityInventory } from '../lib/supabase';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import { getRouteGeometry } from '../services/osrm';
 import { isFacilityInspectionCurrent } from '../utils/inspectionUtils';
 import { getRouteStatusRenderModel } from '../utils/routeStatus';
@@ -285,10 +286,13 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
 
       if (canAccessLdarMode) {
         try {
-          const { data, error } = await supabase
-            .from('ldar_leaks')
-            .select('*')
-            .eq('account_id', accountId);
+          const { data, error } = await fetchAllPages<LDARLeak>(() =>
+            supabase
+              .from('ldar_leaks')
+              .select('*')
+              .eq('account_id', accountId)
+              .order('id'),
+          );
           if (!error && data && !cancelled) {
             const merged = await mergeLdarLeaksWithOfflineQueue(accountId, data as LDARLeak[]);
             if (!cancelled) {

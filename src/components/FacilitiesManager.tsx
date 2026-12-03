@@ -7881,6 +7881,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
             ? filteredFacilities.filter(f => selectedFacilityIds.has(f.id))
             : filteredFacilities
         }
+        allFacilities={facilities}
         usingSelection={selectedFacilityIds.size > 0}
         accountId={accountId}
         isBulkDownloading={isBulkDownloading}

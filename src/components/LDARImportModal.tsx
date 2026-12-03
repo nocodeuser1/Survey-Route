@@ -159,6 +159,24 @@ function mapRegulationCodes(raw: string): string[] {
   return Array.from(out);
 }
 
+/** Survey cadence from LeakTracker regulation text. The OGI program sets
+ *  the schedule when there is one; plain OOOOa is semi-annual. Keep this
+ *  in step with the SQL in supabase/scripts/ldar_leaktracker_post_import.sql. */
+function deriveLdarFrequency(text: string, deactivated: boolean): string | null {
+  if (deactivated) return 'exempt';
+  const v = text.toLowerCase();
+  const ogi = v.match(/(weekly|monthly|bimonthly|bi-monthly|quarterly|semi-annual|semiannual|annual)\s+ogi/);
+  const any = ogi || v.match(/(weekly|monthly|bimonthly|bi-monthly|quarterly|semi-annual|semiannual|annual)\s+(avo|method 21)/);
+  const word = any?.[1];
+  if (word) {
+    if (word.startsWith('bi')) return 'bi_monthly';
+    if (word.startsWith('semi')) return 'semi_annual';
+    return word;
+  }
+  if (/ooooa/.test(v)) return 'semi_annual';
+  return null;
+}
+
 /** Supabase caps a select at 1,000 rows; page through to get them all. */
 async function fetchAllRows<T>(
   table: string,
@@ -486,6 +504,10 @@ export default function LDARImportModal({
             if (v) metadata[key] = v;
           }
           const ltpStatus = getField(row, ['LeakTracker Status', 'Status']);
+          const frequency = deriveLdarFrequency(
+            [regText, ...schedule.map(x => `${x.regulation} ${x.survey_method || ''}`)].join(', '),
+            /deactiv/i.test(ltpStatus),
+          );
           const patch: Record<string, unknown> = {
             ldar_external_source: EXTERNAL_SOURCE,
             ldar_external_id: ltpId || null,
@@ -496,6 +518,7 @@ export default function LDARImportModal({
             ldar_facility_type: getField(row, ['Facility Type']) || 'Well Site',
             ldar_region_basin: getField(row, ['Region']) || null,
             ...(regs.length ? { ldar_applicable_regulations: regs } : {}),
+            ...(frequency ? { ldar_survey_frequency: frequency } : {}),
             ...(methods.length && methods.every(m => m === 'AVO') ? { ldar_primary_method: 'AVO' } : methods.length ? { ldar_primary_method: 'OGI' } : {}),
           };
 
