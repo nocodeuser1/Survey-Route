@@ -54,6 +54,7 @@ import { ParseResult, ParsedFacility } from '../utils/csvParser';
 import { getCoords } from '../utils/coordinates';
 import { useFacilitiesPreferences } from '../hooks/useFacilitiesPreferences';
 import { useAccount } from '../contexts/AccountContext';
+import { getUSStateName } from '../utils/usStates';
 import { useAuth } from '../contexts/AuthContext';
 import { getFacilitiesWithPhotoHistory, getLatestPhotoDatesByFacility } from '../utils/photoHistory';
 import { normalizeChecklist, type ChecklistItem } from '../utils/siteVisitChecklist';
@@ -100,6 +101,8 @@ interface FacilitiesManagerProps {
 }
 
 const DEMO_USER_ID = '00000000-0000-0000-0000-000000000001';
+// State-filter value for pads that have no state set.
+const NO_STATE = '__none__';
 
 /* ── TouchTooltipButton ──────────────────────────────────────────────
    This compact-toolbar wrapper only supplies concise help text. The shared
@@ -467,6 +470,8 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   // list — on mobile with no visible chip — until the user toggled modes,
   // which is what clears them. Landing in a mode now matches entering it.
   const [statusFilters, setStatusFilters] = useState<string[]>([]);
+  // '' = every state; NO_STATE = pads with no state set.
+  const [stateFilter, setStateFilter] = useState('');
   const [sortColumn, setSortColumn] = useState<ColumnId | null>((facPrefs.sort_column as ColumnId) || 'name');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(facPrefs.sort_direction);
   const [viewingInspection, setViewingInspection] = useState<Inspection | null>(null);
@@ -1670,6 +1675,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   // Determine if any filter is active (for indicator badge)
   const hasActiveFilter =
     statusFilters.length > 0 ||
+    stateFilter !== '' ||
     selectedReportType !== defaultReportTypeForMode ||
     showSoldFacilities ||
     spccPlanFilter !== 'all' ||
@@ -2076,6 +2082,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         if (!isSold) return false;
       } else {
         if (isSold) return false;
+      }
+
+      if (stateFilter && (facility.state_code || '').toUpperCase() !== (stateFilter === NO_STATE ? '' : stateFilter)) {
+        return false;
       }
 
       // Status filter - mode-aware, multi-select (empty = all)
@@ -2497,6 +2507,26 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   };
 
 
+
+  // States present on the pads currently in scope (sold or not, per the sold
+  // toggle), for the toolbar state dropdown. Nothing else is offered.
+  const stateOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const f of facilities) {
+      if ((f.status === 'sold') !== showSoldFacilities) continue;
+      const code = (f.state_code || '').toUpperCase();
+      counts.set(code, (counts.get(code) || 0) + 1);
+    }
+    return [...counts.entries()]
+      .map(([code, count]) => ({ code, count, label: code ? getUSStateName(code) || code : 'No state set' }))
+      .sort((a, b) => (a.code ? a.label : '~').localeCompare(b.code ? b.label : '~'));
+  }, [facilities, showSoldFacilities]);
+  // A chosen state that is no longer in the data falls back to all states.
+  useEffect(() => {
+    if (!stateFilter) return;
+    const wanted = stateFilter === NO_STATE ? '' : stateFilter;
+    if (!stateOptions.some(o => o.code === wanted)) setStateFilter('');
+  }, [stateFilter, stateOptions]);
 
   const filteredFacilities = getFilteredAndSortedFacilities();
   // Only sold visibility changes the total; other filters affect the visible count.
@@ -5632,6 +5662,27 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 containerClassName={`relative min-w-0 flex-1 sm:flex-none sm:transition-[width] sm:duration-300 sm:ease-out motion-reduce:transition-none sm:focus-within:w-96 ${searchQuery ? 'sm:w-96' : 'sm:w-52'}`}
               />
 
+              {/* State: only when the pads span more than one state */}
+              {stateOptions.length > 1 && (
+                <select
+                  aria-label="Filter by state"
+                  value={stateFilter}
+                  onChange={e => setStateFilter(e.target.value)}
+                  className={`flex-shrink-0 max-w-[9.5rem] rounded-md border px-2 py-1.5 text-xs font-medium transition-colors ${
+                    stateFilter
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-500/40 dark:bg-blue-900/30 dark:text-blue-300'
+                      : 'border-gray-200 bg-white text-gray-600 dark:border-gray-600 dark:bg-gray-700/70 dark:text-gray-300'
+                  }`}
+                >
+                  <option value="">All states</option>
+                  {stateOptions.map(o => (
+                    <option key={o.code || NO_STATE} value={o.code || NO_STATE}>
+                      {o.label} ({o.count})
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {/* View controls group */}
               <div className="flex flex-shrink-0 items-center gap-1">
                 <div className="relative" ref={filtersTriggerRef}>
@@ -5660,6 +5711,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                         e.preventDefault();
                         e.stopPropagation();
                         setStatusFilters([]);
+                        setStateFilter('');
                         // Reset to the current mode's default report type, not
                         // hard-coded 'all' — otherwise clicking the X in plan
                         // or inspection mode would flip the report type away

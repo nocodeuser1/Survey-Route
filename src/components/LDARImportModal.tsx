@@ -26,6 +26,7 @@ import {
   type LDARLeakStatus,
 } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
+import { toUSStateCode, getUSStateName } from '../utils/usStates';
 import {
   calculateStrictestLeakDeadlines,
   estimateLeakEmissions,
@@ -83,6 +84,8 @@ interface MatchEntry {
   nearest: { facility: Facility; meters: number } | null;
   /** The sheet rows carry coordinates (needed to create a pad). */
   rowCoords: boolean;
+  /** Two-letter state from the sheet's State column ('' when blank or unknown). */
+  state: string;
 }
 
 // Values the per-site dropdown uses besides a facility id.
@@ -441,6 +444,11 @@ export default function LDARImportModal({
   // Facility master only: create LeakTracker facilities with history that
   // don't exist in Survey Route yet (retired ones are created as sold).
   const [createMissingFacilities, setCreateMissingFacilities] = useState(false);
+  // With the box above: also create pads for unmatched sites that have no
+  // surveys or leaks yet, and which states ('' = no state on the sheet) to
+  // leave out.
+  const [createWithoutHistory, setCreateWithoutHistory] = useState(false);
+  const [createStatesOff, setCreateStatesOff] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [resultSummary, setResultSummary] = useState<{
     imported: number;
@@ -662,6 +670,11 @@ export default function LDARImportModal({
     return resolveDetailed(rowFacilityName(row), rawCode, ltpId);
   };
 
+  /** The create-unmatched box covers this unmatched site: it has history
+   *  (or the no-history box is ticked) and its state is not left out. */
+  const autoCreates = (e: { history: number; state: string }) =>
+    createMissingFacilities && (e.history > 0 || createWithoutHistory) && !createStatesOff.includes(e.state);
+
   // One entry per site name on the sheet, with how it matched and the
   // nearest Survey Route pad as a suggestion. Every row of a site name (the
   // site record and its sub-facilities) goes to the same pad: the site's
@@ -711,8 +724,10 @@ export default function LDARImportModal({
         resolution,
         nearest: null,
         rowCoords: false,
+        state: '',
       };
       for (const row of ordered) {
+        if (!e.state) e.state = toUSStateCode(getField(row, ['State'])) || '';
         if (e.lat === null) {
           const lat = parseOptionalNumber(getField(row, ['Latitude', 'Lat']));
           const lng = parseOptionalNumber(getField(row, ['Longitude', 'Long', 'Lng']));
@@ -754,7 +769,7 @@ export default function LDARImportModal({
         effectiveKind === 'facilities' &&
         !e.resolution.facility &&
         e.rowCoords &&
-        (e.resolution.how === 'create' || (e.resolution.how === 'none' && createMissingFacilities && e.history > 0))
+        (e.resolution.how === 'create' || (e.resolution.how === 'none' && autoCreates(e)))
       ) {
         createRows += e.rows;
       }
@@ -774,7 +789,17 @@ export default function LDARImportModal({
     entries.sort((a, b) => order[a.resolution.how] - order[b.resolution.how] || a.name.localeCompare(b.name));
     return { matchedRows, entries, createRows, siteRes };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSheet, effectiveKind, manualFacilityMap, facilityLookups, linkIndex, facilities, createMissingFacilities]);
+  }, [
+    activeSheet,
+    effectiveKind,
+    manualFacilityMap,
+    facilityLookups,
+    linkIndex,
+    facilities,
+    createMissingFacilities,
+    createWithoutHistory,
+    createStatesOff,
+  ]);
 
   const siteResolution = (row: Record<string, unknown>): Resolution =>
     matchPreview.siteRes.get(rowFacilityName(row)) ?? { facility: null, how: 'none' };
@@ -1255,7 +1280,7 @@ export default function LDARImportModal({
           if (r.res.facility) continue;
           const e = entryByName.get(r.name);
           const wanted =
-            r.res.how === 'create' || (r.res.how === 'none' && createMissingFacilities && (e?.history ?? 0) > 0);
+            r.res.how === 'create' || (r.res.how === 'none' && !!e && autoCreates(e));
           if (!wanted) {
             skippedUnmatched++;
             continue;
@@ -1284,6 +1309,8 @@ export default function LDARImportModal({
             // Retired sites are created as sold so the history has a home
             // without putting them on anyone's route.
             status: anyActive ? 'active' : 'sold',
+            // Without this the pad would inherit the account's default state.
+            ...(entryByName.get(name)?.state ? { state_code: entryByName.get(name)!.state } : {}),
             ...mergePatch(group, null, anyActive),
           });
         }
@@ -2038,19 +2065,85 @@ export default function LDARImportModal({
                 </div>
 
                 {effectiveKind === 'facilities' && (
-                  <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
-                    <input
-                      type="checkbox"
-                      className="mt-0.5"
-                      checked={createMissingFacilities}
-                      onChange={e => setCreateMissingFacilities(e.target.checked)}
-                    />
-                    <span>
-                      Create unmatched facilities that have LDAR surveys or leaks. Deactivated ones are created as
-                      sold so they stay off routes. Facilities with no history are always skipped. Import this sheet
-                      first, then Surveys, then Leaks.
-                    </span>
-                  </label>
+                  <div className="space-y-2">
+                    <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={createMissingFacilities}
+                        onChange={e => setCreateMissingFacilities(e.target.checked)}
+                      />
+                      <span>
+                        Create a pad for unmatched sites that have LDAR surveys or leaks. Sites LeakTracker lists
+                        as deactivated are created as sold so they stay off routes; each new pad gets its state
+                        from the sheet. Match your existing pads first (Use nearest pad), or they will be created
+                        twice. Import this sheet first, then Surveys, then Leaks.
+                      </span>
+                    </label>
+                    {createMissingFacilities &&
+                      (() => {
+                        const open = matchPreview.entries.filter(e => e.resolution.how === 'none' && e.rowCoords);
+                        const noCoords = matchPreview.entries.filter(
+                          e => e.resolution.how === 'none' && !e.rowCoords,
+                        ).length;
+                        const byState = new Map<string, { all: number; withHistory: number }>();
+                        for (const e of open) {
+                          const c = byState.get(e.state) ?? { all: 0, withHistory: 0 };
+                          c.all++;
+                          if (e.history > 0) c.withHistory++;
+                          byState.set(e.state, c);
+                        }
+                        const states = [...byState.keys()].sort((a, b) => (a || 'ZZ').localeCompare(b || 'ZZ'));
+                        const willCreate = open.filter(e => autoCreates(e)).length;
+                        return (
+                          <div className="pl-6 space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                            <label className="flex items-start gap-2">
+                              <input
+                                type="checkbox"
+                                className="mt-0.5"
+                                checked={createWithoutHistory}
+                                onChange={e => setCreateWithoutHistory(e.target.checked)}
+                              />
+                              <span>Also create sites that have no surveys or leaks yet.</span>
+                            </label>
+                            {states.length > 0 && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-slate-500 dark:text-slate-400">Create in:</span>
+                                {states.map(st => {
+                                  const on = !createStatesOff.includes(st);
+                                  const c = byState.get(st)!;
+                                  return (
+                                    <button
+                                      key={st || 'none'}
+                                      type="button"
+                                      aria-pressed={on}
+                                      onClick={() =>
+                                        setCreateStatesOff(prev =>
+                                          prev.includes(st) ? prev.filter(x => x !== st) : [...prev, st],
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                                        on
+                                          ? 'bg-teal-600 text-white border-teal-600'
+                                          : 'border-slate-300 dark:border-white/[0.12] text-slate-500 dark:text-slate-400 line-through'
+                                      }`}
+                                    >
+                                      {st ? getUSStateName(st) || st : 'No state listed'} (
+                                      {createWithoutHistory ? c.all : c.withHistory})
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            <div className="font-semibold text-slate-700 dark:text-slate-200">
+                              {willCreate} new pad{willCreate === 1 ? '' : 's'} will be created.
+                              {noCoords > 0 &&
+                                ` ${noCoords} unmatched site${noCoords === 1 ? ' has' : 's have'} no coordinates and cannot be created.`}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                  </div>
                 )}
 
                 {effectiveKind !== 'equipment' && linksError && (

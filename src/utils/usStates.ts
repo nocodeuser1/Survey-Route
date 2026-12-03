@@ -80,3 +80,13 @@ export function isValidUSStateCode(code: string | null | undefined): boolean {
   if (!code) return false;
   return CODE_TO_NAME.has(code.toUpperCase());
 }
+
+const NAME_TO_CODE = new Map(US_STATES.map(s => [s.name.toLowerCase(), s.code]));
+
+/** 'Wyoming', 'wyoming' or 'WY' -> 'WY'. Null when it is not a US state. */
+export function toUSStateCode(value: string | null | undefined): string | null {
+  const v = (value || '').trim();
+  if (!v) return null;
+  if (CODE_TO_NAME.has(v.toUpperCase())) return v.toUpperCase();
+  return NAME_TO_CODE.get(v.toLowerCase()) ?? null;
+}
