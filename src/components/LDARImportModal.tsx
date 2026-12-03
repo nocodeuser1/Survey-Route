@@ -342,14 +342,42 @@ async function fetchAllRows<T>(
   return out;
 }
 
+/** Why this sheet cannot go into that table, or null when it can. Stops a
+ *  Surveys sheet being read as leaks (every row would become a leak). */
+function sheetKindProblem(sheet: ParsedSheet, kind: ImportDatasetKind): string | null {
+  const h = sheet.headers.map(normalizeHeader);
+  const has = (...needles: string[]) => h.some(x => needles.some(n => x.includes(n)));
+  const label = `"${sheet.sheetName}"`;
+  if (kind === 'leaks' && !has('leak tag', 'leak ref', 'tag id', 'leak id', 'component type')) {
+    return `${label} has no leak columns (Leak Tag ID, Leak Ref, Component Type), so it can't be imported as leaks. Pick the Leaks worksheet.`;
+  }
+  if (kind === 'surveys' && has('leak tag', 'leak ref')) {
+    return `${label} is a leaks sheet, so it can't be imported as surveys. Pick the Surveys worksheet.`;
+  }
+  if (kind === 'surveys' && !(h.includes('survey date') || has('inspection date', 'survey ref'))) {
+    return `${label} has no survey date column, so it can't be imported as surveys.`;
+  }
+  if (kind === 'facilities' && (h.includes('survey date') || has('leak tag', 'leak ref', 'survey ref'))) {
+    return `${label} lists surveys or leaks, not facilities. Pick the Facilities worksheet.`;
+  }
+  return null;
+}
+
 function detectSheetKind(sheetName: string, headers: string[]): ImportDatasetKind | 'unknown' {
   const normName = normalizeHeader(sheetName);
   const normHeaders = headers.map(normalizeHeader);
   const joined = normHeaders.join(' | ');
 
+  // A Leaks or Surveys sheet may carry the LeakTracker facility id as a
+  // plain column, so the row-level columns are checked first. "Survey
+  // Date" is matched whole: the Facilities sheet has First / Last Survey Date.
+  const rowLevel = normHeaders.some(
+    h => h === 'survey date' || h.includes('leak tag') || h.includes('leak ref') || h.includes('survey ref'),
+  );
   if (
-    normHeaders.some(h => h.includes('leaktracker facility id') || h === 'startup date' || h === 'regulation 1') ||
-    (normName.includes('facilit') && !normHeaders.some(h => h.includes('survey date') || h.includes('leak tag')))
+    (!rowLevel &&
+      normHeaders.some(h => h.includes('leaktracker facility id') || h === 'startup date' || h === 'regulation 1')) ||
+    (normName.includes('facilit') && !rowLevel)
   ) {
     return 'facilities';
   }
@@ -539,6 +567,8 @@ export default function LDARImportModal({
   // True until the saved matches for this account are loaded (and while
   // they reload after a save), so nothing is imported against stale ones.
   const [linksLoading, setLinksLoading] = useState(true);
+  // How much LeakTracker history the account already holds, for the steps.
+  const [importedCounts, setImportedCounts] = useState<{ surveys: number; leaks: number } | null>(null);
 
   useEffect(() => {
     setSavedLinks([]);
@@ -579,6 +609,81 @@ export default function LDARImportModal({
       cancelled = true;
     };
   }, [isOpen, accountId, linksVersion]);
+
+  useEffect(() => {
+    if (!isOpen || !accountId) return;
+    let cancelled = false;
+    void (async () => {
+      const count = async (table: 'ldar_surveys' | 'ldar_leaks') => {
+        const { count: n, error: cErr } = await supabase
+          .from(table)
+          .select('id', { count: 'exact', head: true })
+          .eq('account_id', accountId)
+          .eq('external_source', EXTERNAL_SOURCE);
+        if (cErr) throw cErr;
+        return n ?? 0;
+      };
+      try {
+        const [surveys, leaks] = await Promise.all([count('ldar_surveys'), count('ldar_leaks')]);
+        if (!cancelled) setImportedCounts({ surveys, leaks });
+      } catch {
+        // Unknown is fine: the steps then show no progress and block nothing.
+        if (!cancelled) setImportedCounts(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, accountId, linksVersion]);
+
+  // The workbook's Facilities, Surveys and Leaks sheets have to go in in
+  // that order (surveys need their pad, leaks need their survey), so they
+  // are offered as numbered steps when at least two of them are present.
+  const steps = useMemo(() => {
+    const order: Array<{ kind: 'facilities' | 'surveys' | 'leaks'; label: string }> = [
+      { kind: 'facilities', label: 'Facilities' },
+      { kind: 'surveys', label: 'Surveys' },
+      { kind: 'leaks', label: 'Leaks' },
+    ];
+    const found = order
+      .map(o => ({ ...o, sheetIdx: sheets.findIndex(sh => sh.kind === o.kind) }))
+      .filter(o => o.sheetIdx >= 0);
+    if (found.length < 2) return [];
+    const padsLinked = savedLinks.some(l => l.facility_id);
+    return found.map((o, i) => ({
+      ...o,
+      n: i + 1,
+      rows: sheets[o.sheetIdx].rows.length,
+      done:
+        o.kind === 'facilities'
+          ? padsLinked
+          : o.kind === 'surveys'
+            ? (importedCounts?.surveys ?? 0) > 0
+            : (importedCounts?.leaks ?? 0) > 0,
+      imported: o.kind === 'surveys' ? importedCounts?.surveys : o.kind === 'leaks' ? importedCounts?.leaks : undefined,
+    }));
+  }, [sheets, savedLinks, importedCounts]);
+  const currentStep = steps.find(st => st.sheetIdx === selectedSheetIdx && !kindOverride) || null;
+  // An earlier step that has not been imported yet.
+  const blockedBy =
+    currentStep && !linksLoading && importedCounts
+      ? steps.find(st => st.n < currentStep.n && !st.done) || null
+      : null;
+  const nextStep = steps.find(st => !st.done) || null;
+  const goToStep = (sheetIdx: number) => {
+    setSelectedSheetIdx(sheetIdx);
+    setKindOverride(null);
+    setError(null);
+  };
+
+  // Opening a workbook lands on the first step still to do.
+  const [autoPickedSheets, setAutoPickedSheets] = useState<ParsedSheet[] | null>(null);
+  useEffect(() => {
+    if (!steps.length || autoPickedSheets === sheets || linksLoading || !importedCounts) return;
+    setAutoPickedSheets(sheets);
+    const first = steps.find(st => !st.done);
+    if (first) setSelectedSheetIdx(first.sheetIdx);
+  }, [steps, sheets, autoPickedSheets, linksLoading, importedCounts]);
 
   // A LeakTracker site name is the unit of matching: its sub-facility
   // records (CVS, flare...) always follow the site. One best saved link per
@@ -1081,6 +1186,11 @@ export default function LDARImportModal({
 
   const handleRunImport = async () => {
     if (!activeSheet) return;
+    const mismatch = sheetKindProblem(activeSheet, effectiveKind);
+    if (mismatch) {
+      setError(mismatch);
+      return;
+    }
     setImporting(true);
     setError(null);
     setResultSummary(null);
@@ -2047,6 +2157,27 @@ export default function LDARImportModal({
                   {resultSummary.facilitiesCreated > 0 && `${resultSummary.facilitiesCreated} facilities created · `}
                   {resultSummary.rowsMoved > 0 && `${resultSummary.rowsMoved} earlier surveys/leaks moved to their matched pad`}
                 </div>
+                {steps.length > 0 &&
+                  (nextStep ? (
+                    nextStep.sheetIdx !== selectedSheetIdx && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          goToStep(nextStep.sheetIdx);
+                          setResultSummary(null);
+                        }}
+                        className="mt-2 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors"
+                      >
+                        Continue to step {nextStep.n}: {nextStep.label}
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )
+                  ) : (
+                    <div className="pt-1 font-semibold">
+                      All {steps.length} steps are done. Last thing: run the post-import script
+                      (supabase/scripts/ldar_leaktracker_post_import.sql) in the Supabase SQL editor.
+                    </div>
+                  ))}
               </div>
             )}
 
@@ -2081,70 +2212,171 @@ export default function LDARImportModal({
 
             {activeSheet && (
               <section className={`${cardClass} space-y-4`}>
-                {/* Sheet selector (for multi-tab workbooks) */}
-                {sheets.length > 1 && (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Worksheet:</span>
-                    {sheets.map((s, idx) => (
-                      <button
-                        key={s.sheetName}
-                        type="button"
-                        onClick={() => {
-                          setSelectedSheetIdx(idx);
-                          setKindOverride(null);
-                          setResultSummary(null);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
-                          idx === selectedSheetIdx
-                            ? 'bg-teal-600 text-white border-teal-600'
-                            : darkMode
-                              ? 'bg-[#182234] border-white/[0.1] text-slate-300 hover:border-white/[0.25]'
-                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
-                      >
-                        {s.sheetName} ({s.rows.length})
-                      </button>
-                    ))}
+                {/* Guided steps: Facilities -> Surveys -> Leaks */}
+                {steps.length > 0 && (
+                  <div className="space-y-2">
+                    <ol className="grid gap-2 sm:grid-cols-3">
+                      {steps.map(st => {
+                        const active = st.sheetIdx === selectedSheetIdx;
+                        const isNext = nextStep?.n === st.n;
+                        return (
+                          <li key={st.kind}>
+                            <button
+                              type="button"
+                              aria-current={active ? 'step' : undefined}
+                              onClick={() => {
+                                goToStep(st.sheetIdx);
+                                setResultSummary(null);
+                              }}
+                              className={`w-full flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-colors ${
+                                active
+                                  ? 'border-teal-500 bg-teal-500/10 ring-1 ring-teal-500/40'
+                                  : darkMode
+                                    ? 'border-white/[0.1] bg-[#182234] hover:border-white/[0.25]'
+                                    : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
+                              }`}
+                            >
+                              <span
+                                className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${
+                                  st.done
+                                    ? 'bg-emerald-500 text-white'
+                                    : isNext
+                                      ? 'bg-teal-600 text-white'
+                                      : darkMode
+                                        ? 'bg-white/[0.08] text-slate-300'
+                                        : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {st.done ? <CheckCircle2 className="w-4 h-4" /> : st.n}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block text-xs font-bold truncate">
+                                  Step {st.n}: {st.label}
+                                </span>
+                                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  {st.done
+                                    ? st.imported != null
+                                      ? `Done · ${st.imported.toLocaleString()} imported`
+                                      : 'Done'
+                                    : isNext
+                                      ? `Up next · ${st.rows.toLocaleString()} rows`
+                                      : `${st.rows.toLocaleString()} rows`}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                    {blockedBy && (
+                      <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs flex items-center justify-between gap-3 flex-wrap">
+                        <span className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>
+                            Import step {blockedBy.n} ({blockedBy.label}) first.{' '}
+                            {blockedBy.kind === 'facilities'
+                              ? 'Surveys and leaks can only be filed under pads that have been matched.'
+                              : 'Leaks are attached to the survey that found them.'}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => goToStep(blockedBy.sheetIdx)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold transition-colors"
+                        >
+                          Go to step {blockedBy.n}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Dataset type selector */}
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    Import into Survey-Route table:
-                  </div>
-                  <div
-                    className={`inline-flex rounded-lg p-1 border ${
-                      darkMode ? 'bg-[#182234] border-white/[0.08]' : 'bg-slate-100 border-slate-200/80'
-                    }`}
-                  >
-                    {(
-                      [
-                        { id: 'facilities', label: 'Facilities', icon: Building2 },
-                        { id: 'surveys', label: 'LDAR Surveys', icon: Wind },
-                        { id: 'leaks', label: 'LDAR Leaks', icon: Flame },
-                        { id: 'equipment', label: 'Cameras & Certs', icon: ShieldCheck },
-                      ] as const
-                    ).map(opt => {
-                      const Icon = opt.icon;
-                      return (
+                {/* Worksheets that are not one of the steps (or any sheet of a plain file) */}
+                {sheets.length > 1 && sheets.some((_, idx) => !steps.some(st => st.sheetIdx === idx)) && (
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      {steps.length > 0 ? 'Other worksheets:' : 'Worksheet:'}
+                    </span>
+                    {sheets.map((sh, idx) =>
+                      steps.some(st => st.sheetIdx === idx) ? null : (
                         <button
-                          key={opt.id}
+                          key={sh.sheetName}
                           type="button"
-                          onClick={() => setKindOverride(opt.id)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                            effectiveKind === opt.id
-                              ? 'bg-teal-600 text-white shadow-sm'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          onClick={() => {
+                            setSelectedSheetIdx(idx);
+                            setKindOverride(null);
+                            setResultSummary(null);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                            idx === selectedSheetIdx
+                              ? 'bg-teal-600 text-white border-teal-600'
+                              : darkMode
+                                ? 'bg-[#182234] border-white/[0.1] text-slate-300 hover:border-white/[0.25]'
+                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
                           }`}
                         >
-                          <Icon className="w-3.5 h-3.5" />
-                          {opt.label}
+                          {sh.sheetName} ({sh.rows.length})
                         </button>
-                      );
-                    })}
+                      ),
+                    )}
                   </div>
-                </div>
+                )}
+
+                {/* Where this worksheet goes. Only a sheet the importer could
+                    not recognise lets you choose; a recognised one is fixed so
+                    it cannot land in the wrong table. */}
+                {activeSheet.kind !== 'unknown' ? (
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    Worksheet <span className="font-semibold">{activeSheet.sheetName}</span> goes into{' '}
+                    <span className="font-semibold text-teal-700 dark:text-teal-300">
+                      {effectiveKind === 'facilities'
+                        ? 'Facilities'
+                        : effectiveKind === 'surveys'
+                          ? 'LDAR Surveys'
+                          : effectiveKind === 'leaks'
+                            ? 'LDAR Leaks'
+                            : 'Cameras & Certs'}
+                    </span>
+                    .
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Import into Survey-Route table:
+                    </div>
+                    <div
+                      className={`inline-flex rounded-lg p-1 border ${
+                        darkMode ? 'bg-[#182234] border-white/[0.08]' : 'bg-slate-100 border-slate-200/80'
+                      }`}
+                    >
+                      {(
+                        [
+                          { id: 'facilities', label: 'Facilities', icon: Building2 },
+                          { id: 'surveys', label: 'LDAR Surveys', icon: Wind },
+                          { id: 'leaks', label: 'LDAR Leaks', icon: Flame },
+                          { id: 'equipment', label: 'Cameras & Certs', icon: ShieldCheck },
+                        ] as const
+                      ).map(opt => {
+                        const Icon = opt.icon;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setKindOverride(opt.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                              effectiveKind === opt.id
+                                ? 'bg-teal-600 text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Match summary stats */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -2707,6 +2939,7 @@ export default function LDARImportModal({
               disabled={
                 importing ||
                 !activeSheet ||
+                !!blockedBy ||
                 (effectiveKind !== 'equipment' && (!!linksError || linksLoading)) ||
                 (matchPreview.matchedRows + matchPreview.createRows === 0 &&
                   !(effectiveKind === 'facilities' && createMissingFacilities))
@@ -2721,7 +2954,7 @@ export default function LDARImportModal({
               )}
               {importing
                 ? 'Importing...'
-                : `Import ${matchPreview.matchedRows + matchPreview.createRows} ${
+                : `${currentStep ? `Step ${currentStep.n} of ${steps.length}: ` : ''}Import ${matchPreview.matchedRows + matchPreview.createRows} ${
                     effectiveKind === 'facilities'
                       ? 'Facility'
                       : effectiveKind === 'surveys'
