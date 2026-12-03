@@ -6,6 +6,18 @@ import {
   googleMapsUrl,
   launchExternalNavigation,
 } from '../utils/externalNavigation';
+import { statePersistence } from '../utils/statePersistence';
+
+type MapProvider = 'google' | 'apple';
+// Per-device choice. The account setting (mapPreference prop) is only the
+// default for devices that have not picked one, so one crew member picking
+// Apple Maps on an iPhone never changes what an Android teammate gets.
+const DEVICE_MAP_PROVIDER_KEY = 'navigation_mapProvider';
+
+function readDeviceMapProvider(): MapProvider | null {
+  const value = statePersistence.get<string>(DEVICE_MAP_PROVIDER_KEY);
+  return value === 'google' || value === 'apple' ? value : null;
+}
 
 interface NavigationPopupProps {
   latitude: number;
@@ -28,11 +40,20 @@ export default function NavigationPopup({
 }: NavigationPopupProps) {
   const [showCopyPrompt, setShowCopyPrompt] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [preferredProvider] = useState<MapProvider>(() => readDeviceMapProvider() ?? mapPreference);
+  // Synchronous localStorage write before the hand-off: no await may sit
+  // between the tap and opening the maps app, or popup blockers step in.
+  const rememberProvider = (provider: MapProvider) => {
+    statePersistence.set(DEVICE_MAP_PROVIDER_KEY, provider);
+  };
+
   const openGoogleMaps = () => {
+    rememberProvider('google');
     launchExternalNavigation(googleMapsUrl(latitude, longitude), onClose);
   };
 
   const openAppleMaps = () => {
+    rememberProvider('apple');
     launchExternalNavigation(appleMapsUrl(latitude, longitude), onClose);
   };
 
@@ -59,7 +80,8 @@ export default function NavigationPopup({
     launchExternalNavigation(googleEarthUrl(latitude, longitude), onClose);
   };
 
-  const preferredMapLabel = mapPreference === 'google' ? 'Google Maps' : 'Apple Maps';
+  const preferredMapLabel = preferredProvider === 'google' ? 'Google Maps' : 'Apple Maps';
+  const otherMapLabel = preferredProvider === 'google' ? 'Apple Maps' : 'Google Maps';
   const preferredMapIcon = <MapPin className="w-5 h-5" />;
 
   return (
@@ -68,7 +90,7 @@ export default function NavigationPopup({
       onClick={onClose}
     >
       <div
-        className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full"
+        className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-white">Navigate to</h3>
@@ -94,13 +116,26 @@ export default function NavigationPopup({
 
           {/* Preferred Map */}
           <button
-            onClick={mapPreference === 'google' ? openGoogleMaps : openAppleMaps}
+            onClick={preferredProvider === 'google' ? openGoogleMaps : openAppleMaps}
             className="w-full flex items-center gap-3 p-4 border-2 border-blue-600 bg-blue-50 dark:bg-blue-900/30 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors text-left"
           >
             {preferredMapIcon}
             <div className="flex-1">
               <div className="font-semibold text-gray-900 dark:text-white">{preferredMapLabel}</div>
               <div className="text-xs text-gray-600 dark:text-gray-400">Your preferred map app</div>
+            </div>
+          </button>
+
+          {/* The other provider is always offered; picking it makes it this
+              device's default next time. */}
+          <button
+            onClick={preferredProvider === 'google' ? openAppleMaps : openGoogleMaps}
+            className="w-full flex items-center gap-3 p-4 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors text-left"
+          >
+            <MapPin className="w-5 h-5 text-gray-500 dark:text-gray-400" />
+            <div className="flex-1">
+              <div className="font-semibold text-gray-900 dark:text-white">{otherMapLabel}</div>
+              <div className="text-xs text-gray-600 dark:text-gray-400">Use this map app on this device</div>
             </div>
           </button>
 

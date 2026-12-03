@@ -3,6 +3,9 @@ import { Download, Users, MapPin, FileText } from 'lucide-react';
 import { OptimizationResult } from '../services/routeOptimizer';
 import { Facility } from '../lib/supabase';
 import { formatTimeTo12Hour, calculateTimeDifference } from '../utils/timeFormat';
+import { toCsv } from '../utils/csv';
+import { escapeHtml } from '../utils/escapeHtml';
+import { getRouteDayColor } from '../utils/routeDayColors';
 
 interface ExportRoutesProps {
   result: OptimizationResult;
@@ -104,10 +107,12 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
     }
   };
 
-  const generateSingleTeamCSV = () => {
+  // One serializer for both the single-team and per-team exports. Columns 0
+  // and 1 carry the facility name, so they get the spreadsheet formula guard.
+  const generateRoutesCSV = (routes: OptimizationResult['routes']) => {
     const rows = [['Day-Stop-Facility', 'Facility Name', 'Arrival Time', 'Departure Time', 'Hrs:Min from Last Stop', 'Miles from Previous']];
 
-    result.routes.forEach((route) => {
+    routes.forEach((route) => {
       let previousTime = route.startTime;
       route.segments.forEach((segment, idx) => {
         const facilityName = segment.to === 'Home Base' ? 'Return Home' : segment.to;
@@ -127,37 +132,15 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
       });
     });
 
-    return rows.map((row) => row.join(',')).join('\n');
+    return toCsv(rows, new Set([0, 1]));
   };
 
-  const generateTeamCSV = (assignment: any) => {
-    const rows = [['Day-Stop-Facility', 'Facility Name', 'Arrival Time', 'Departure Time', 'Hrs:Min from Last Stop', 'Miles from Previous']];
+  const generateSingleTeamCSV = () => generateRoutesCSV(result.routes);
 
-    assignment.routes.forEach((route: any) => {
-      let previousTime = route.startTime;
-      route.segments.forEach((segment: any, idx: number) => {
-        const facilityName = segment.to === 'Home Base' ? 'Return Home' : segment.to;
-        const dayStopFacility = `Day ${route.day}-Stop ${idx + 1}-${facilityName}`;
-        const timeDiff = calculateTimeDifference(previousTime, segment.arrivalTime);
-
-        rows.push([
-          dayStopFacility,
-          facilityName,
-          formatTimeTo12Hour(segment.arrivalTime),
-          formatTimeTo12Hour(segment.departureTime),
-          timeDiff,
-          segment.distance.toFixed(2),
-        ]);
-
-        previousTime = segment.to === 'Home Base' ? segment.arrivalTime : segment.departureTime;
-      });
-    });
-
-    return rows.map((row) => row.join(',')).join('\n');
-  };
+  const generateTeamCSV = (assignment: any) => generateRoutesCSV(assignment.routes);
 
   const downloadCSV = (csv: string, filename: string) => {
-    const blob = new Blob([csv], { type: 'text/csv' });
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -167,7 +150,9 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
   };
 
   const exportClientReport = () => {
-    const COLORS = ['#3B82F6', '#EF4444', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#14B8A6', '#F97316'];
+    // Every interpolated value goes through h(): facility names are user text,
+    // and the rest is escaped too so a future string field can't slip through.
+    const h = (value: unknown) => escapeHtml(value == null ? '' : String(value));
 
     const html = `<!DOCTYPE html>
 <html lang="en">
@@ -359,37 +344,37 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
     <div class="summary">
       <div class="summary-card">
         <div class="label">Total Days</div>
-        <div class="value">${result.totalDays}</div>
+        <div class="value">${h(result.totalDays)}</div>
       </div>
       <div class="summary-card">
         <div class="label">Facilities</div>
-        <div class="value">${result.totalFacilities}</div>
+        <div class="value">${h(result.totalFacilities)}</div>
       </div>
       <div class="summary-card">
         <div class="label">Total Miles</div>
-        <div class="value">${result.totalMiles.toFixed(0)}</div>
+        <div class="value">${h(result.totalMiles.toFixed(0))}</div>
       </div>
     </div>
 
     <div class="routes-section">
       <h2>Daily Schedule</h2>
 
-      ${result.routes.map((route, routeIdx) => {
-        const color = COLORS[routeIdx % COLORS.length];
+      ${result.routes.map((route) => {
+        const color = h(getRouteDayColor(route.day));
         return `
           <div class="day-card">
             <div class="day-header" style="background: linear-gradient(135deg, ${color} 0%, ${color}dd 100%);">
-              <h3>Day ${route.day}</h3>
+              <h3>Day ${h(route.day)}</h3>
               <div class="day-stats">
-                <span>${route.facilities.length} Stops</span>
-                <span>${route.totalMiles.toFixed(1)} mi</span>
+                <span>${h(route.facilities.length)} Stops</span>
+                <span>${h(route.totalMiles.toFixed(1))} mi</span>
               </div>
             </div>
             <div class="facility-list">
               ${route.facilities.map((facility, idx) => `
                 <div class="facility-item">
-                  <div class="stop-number" style="color: ${color}; border: 2px solid ${color};">${idx + 1}</div>
-                  <div class="facility-name">${facility.name}</div>
+                  <div class="stop-number" style="color: ${color}; border: 2px solid ${color};">${h(idx + 1)}</div>
+                  <div class="facility-name">${h(facility.name)}</div>
                 </div>
               `).join('')}
             </div>
@@ -399,13 +384,13 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
     </div>
 
     <div class="footer">
-      <p>Generated on ${new Date().toLocaleDateString('en-US', {
+      <p>Generated on ${h(new Date().toLocaleDateString('en-US', {
         year: 'numeric',
         month: 'long',
         day: 'numeric',
         hour: '2-digit',
         minute: '2-digit'
-      })}</p>
+      }))}</p>
     </div>
   </div>
 </body>

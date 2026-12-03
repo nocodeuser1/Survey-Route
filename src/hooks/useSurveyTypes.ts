@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase, SurveyType, SurveyField, FacilitySurveyData } from '../lib/supabase';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import { useOnlineStatus } from './useOnlineStatus';
 import { useAuth } from '../contexts/AuthContext';
 import { canUserAccessLdarMode } from '../utils/ldar';
@@ -37,6 +38,8 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
   const [allSurveyData, setAllSurveyData] = useState<FacilitySurveyData[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Only the newest loadSurveyData call may apply its result.
+  const surveyDataLoadSeqRef = useRef(0);
 
   const loadSurveyTypes = useCallback(async () => {
     if (!accountId) {
@@ -118,10 +121,12 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
 
   const loadSurveyData = useCallback(async () => {
     if (!accountId) return;
+    const seq = ++surveyDataLoadSeqRef.current;
     if (!isOnline) {
       try {
         const cached = await getCachedAccountSurveyTypes(accountId);
         const merged = await mergeSurveyDataWithOfflineQueue(accountId, cached?.surveyData || []);
+        if (seq !== surveyDataLoadSeqRef.current) return;
         setAllSurveyData(merged);
       } catch {
         // ignore
@@ -129,12 +134,29 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
       return;
     }
     try {
-      const { data, error: dataError } = await supabase
-        .from('facility_survey_data')
-        .select('*');
+      // Only this account's rows (via the survey type), explicit columns, and
+      // paged with a stable order so PostgREST's 1,000-row cap can't silently
+      // cut the list. `photos` is left out on purpose (legacy rows hold
+      // multi-MB base64): saves add photos against the row as it is on the
+      // server (online, and on offline replay), and no list view shows them.
+      // Rows here therefore have `photos` undefined unless a queued offline
+      // save adds some.
+      const { data, error: dataError } = await fetchAllPages<FacilitySurveyData & { survey_types?: unknown }>(() =>
+        supabase
+          .from('facility_survey_data')
+          .select('id, facility_id, survey_type_id, field_id, value, completed_by, completed_at, created_at, updated_at, survey_types!inner(account_id)')
+          .eq('survey_types.account_id', accountId)
+          .order('id') as unknown as { range(from: number, to: number): PromiseLike<{ data: (FacilitySurveyData & { survey_types?: unknown })[] | null; error: unknown }> },
+      );
 
+      // Never apply or cache a partial list.
       if (dataError) throw dataError;
-      const merged = await mergeSurveyDataWithOfflineQueue(accountId, (data || []) as FacilitySurveyData[]);
+      const rows = (data || []).map(row => {
+        const { survey_types: _join, ...fields } = row; // eslint-disable-line @typescript-eslint/no-unused-vars
+        return fields as FacilitySurveyData;
+      });
+      const merged = await mergeSurveyDataWithOfflineQueue(accountId, rows);
+      if (seq !== surveyDataLoadSeqRef.current) return;
       setAllSurveyData(merged);
 
       const existingCached = await getCachedAccountSurveyTypes(accountId);
@@ -155,15 +177,23 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
   }, [loadSurveyTypes, loadSurveyData]);
 
   useEffect(() => {
-    const unsubChange = onOfflineSyncChange(() => {
-      void loadSurveyData();
-    });
+    // A single flush emits several change events; coalesce them into one reload.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleReload = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void loadSurveyData();
+      }, 750);
+    };
+    const unsubChange = onOfflineSyncChange(scheduleReload);
     const unsubComplete = onOfflineSyncCompleted((res) => {
       if (res.syncedMutations > 0 && isOnline) {
-        void loadSurveyData();
+        scheduleReload();
       }
     });
     return () => {
+      if (timer) clearTimeout(timer);
       unsubChange();
       unsubComplete();
     };

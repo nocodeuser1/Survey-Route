@@ -43,6 +43,13 @@ import {
   type PendingLdarMediaEntry,
 } from './ldarOfflineMedia';
 import { FACILITY_SIGNAGE_QUESTION_ID } from '../utils/inspectionSignage';
+import {
+  applyQueuedSurveyDataEntry,
+  isUploadedSurveyPhoto,
+  mergeQueuedSurveyDataPayload,
+  type QueuedSurveyDataEntry,
+  type SurveyPhotoEntry,
+} from './surveyDataMerge';
 import { zonedPartsToInstant } from '../utils/dateUtils';
 import type { ChecklistItem } from '../utils/siteVisitChecklist';
 
@@ -695,23 +702,148 @@ export async function enqueueFacilitySurveyData(params: {
   surveyTypeId: string;
   surveyTypeName: string;
   userId: string;
-  entries: Array<{
-    existingId?: string | null;
-    field_id: string;
-    value: unknown;
-    photos?: unknown;
-    completed_at: string;
-  }>;
+  /**
+   * `photos` lists the photos a save adds (unioned with the stored ones, never
+   * replacing them); base64 photos are uploaded to storage on replay.
+   * `keep_value` marks a photo-only save that must not change the value.
+   */
+  entries: QueuedSurveyDataEntry[];
 }): Promise<OfflineMutationEntry> {
+  const payload: Record<string, unknown> = { ...params };
   return upsertMutation({
     accountId: params.accountId,
     userId: params.userId,
     kind: 'facility_survey_data_upsert',
     dedupeKey: `custom_survey:${params.facilityId}:${params.surveyTypeId}`,
     priority: 25,
-    payload: { ...params },
+    payload,
     label: `${params.surveyTypeName} · ${params.facilityName}`,
+    // A later save for the same facility + survey type (e.g. the regular form
+    // after a hands-free capture) must not drop the earlier save's photos.
+    mergePayload: (existingPayload) => mergeQueuedSurveyDataPayload(existingPayload, payload),
   });
+}
+
+// ============================================================================
+// Survey photos in Supabase Storage (private `survey-photos` bucket)
+// ============================================================================
+
+export const SURVEY_PHOTOS_BUCKET = 'survey-photos';
+
+/** `<account_id>/<facility_id>/<photo_id>.jpg`; the storage policies key off the account segment. */
+export function surveyPhotoStoragePath(accountId: string, facilityId: string, photoId: string): string {
+  return `${accountId}/${facilityId}/${photoId}.jpg`;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  const match = /^data:([^;,]*)((?:;[^;,]*)*?);base64,(.*)$/s.exec(dataUrl);
+  if (!match) return null;
+  try {
+    const binary = atob(match[3]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: match[1] || 'image/jpeg' });
+  } catch {
+    return null;
+  }
+}
+
+function isStorageDuplicateError(err: unknown): boolean {
+  const candidate = err as { statusCode?: unknown; status?: unknown; message?: unknown } | null;
+  if (!candidate) return false;
+  if (String(candidate.statusCode ?? '') === '409' || candidate.status === 409) return true;
+  return /already exists|duplicate/i.test(String(candidate.message ?? ''));
+}
+
+/**
+ * Upload the base64 photos in `photos` to the `survey-photos` bucket and
+ * return the list with each uploaded photo stored as `{ id, path, ... }`
+ * (no base64). Photos already uploaded, or without an id, pass through.
+ *
+ * Network and auth failures throw, so the caller queues or retries the save.
+ * Any other failure (most likely the bucket migration has not been applied
+ * yet, or a storage policy refused the write) logs a warning and keeps the
+ * remaining photos as base64, exactly as before: saving a survey never fails
+ * because of storage.
+ */
+export async function uploadSurveyPhotos(
+  photos: unknown,
+  target: { accountId: string; facilityId: string },
+): Promise<SurveyPhotoEntry[]> {
+  const list: SurveyPhotoEntry[] = Array.isArray(photos)
+    ? photos.filter((p): p is SurveyPhotoEntry => !!p && typeof p === 'object')
+    : [];
+  if (!target.accountId || !target.facilityId) return list;
+
+  const result: SurveyPhotoEntry[] = [];
+  let storageUnavailable = false;
+  for (const photo of list) {
+    const dataUrl = typeof photo.url === 'string' && photo.url.startsWith('data:') ? photo.url : null;
+    const blob = !storageUnavailable && photo.id && dataUrl && !isUploadedSurveyPhoto(photo)
+      ? dataUrlToBlob(dataUrl)
+      : null;
+    if (!blob) {
+      result.push(photo);
+      continue;
+    }
+
+    const path = surveyPhotoStoragePath(target.accountId, target.facilityId, String(photo.id));
+    let uploadError: unknown = null;
+    try {
+      const { error } = await supabase.storage
+        .from(SURVEY_PHOTOS_BUCKET)
+        .upload(path, blob, { contentType: blob.type || 'image/jpeg' });
+      uploadError = error;
+    } catch (err) {
+      uploadError = err;
+    }
+
+    // A retry after a partly finished save finds the object already there.
+    if (!uploadError || isStorageDuplicateError(uploadError)) {
+      const { url: _inline, ...rest } = photo; // eslint-disable-line @typescript-eslint/no-unused-vars
+      result.push({ ...rest, path });
+      continue;
+    }
+    if (isOfflineOrNetworkError(uploadError) || isAuthError(uploadError)) throw uploadError;
+
+    storageUnavailable = true;
+    console.warn(
+      `[survey-photos] Upload to the "${SURVEY_PHOTOS_BUCKET}" bucket failed; keeping photos inline as base64. ` +
+        'Has the survey_photos_storage migration been applied?',
+      errorMessage(uploadError),
+    );
+    result.push(photo);
+  }
+  return result;
+}
+
+const surveyPhotoUrlCache = new Map<string, { url: string; expiresAt: number }>();
+const SURVEY_PHOTO_URL_TTL_SECONDS = 3600;
+const SURVEY_PHOTO_URL_CACHE_MS = 10 * 60 * 1000;
+
+/**
+ * Image src for a stored survey photo: a briefly cached signed URL for photos
+ * in storage, or the inline base64 data URL for legacy photos.
+ */
+export async function getSurveyPhotoSrc(photo: SurveyPhotoEntry | null | undefined): Promise<string | null> {
+  if (!photo) return null;
+  const inline = typeof photo.url === 'string' && photo.url ? photo.url : null;
+  if (!isUploadedSurveyPhoto(photo)) return inline;
+
+  const path = photo.path as string;
+  const cached = surveyPhotoUrlCache.get(path);
+  if (cached && cached.expiresAt > Date.now()) return cached.url;
+  try {
+    const { data, error } = await supabase.storage
+      .from(SURVEY_PHOTOS_BUCKET)
+      .createSignedUrl(path, SURVEY_PHOTO_URL_TTL_SECONDS);
+    if (error || !data?.signedUrl) throw error ?? new Error('No signed URL returned');
+    surveyPhotoUrlCache.set(path, { url: data.signedUrl, expiresAt: Date.now() + SURVEY_PHOTO_URL_CACHE_MS });
+    return data.signedUrl;
+  } catch (err) {
+    console.warn('[survey-photos] Could not sign photo URL:', errorMessage(err));
+    return inline;
+  }
 }
 
 export async function enqueueLdarSurveySave(params: {
@@ -1438,24 +1570,21 @@ export async function mergeSurveyDataWithOfflineQueue(
     const facilityId = m.payload.facilityId as string;
     const surveyTypeId = m.payload.surveyTypeId as string;
     const userId = m.payload.userId as string;
-    const entries = (m.payload.entries as Array<{
-      existingId?: string | null;
-      field_id: string;
-      value: unknown;
-      photos?: unknown;
-      completed_at: string;
-    }>) || [];
+    const entries = (m.payload.entries as QueuedSurveyDataEntry[]) || [];
 
     for (const entry of entries) {
       const k = keyFor(facilityId, surveyTypeId, entry.field_id);
       const existing = byKey.get(k);
+      // Same rule the replay applies on the server: photos are added, the
+      // value changes unless the save was photo-only.
+      const applied = applyQueuedSurveyDataEntry(existing, entry);
       byKey.set(k, {
         id: existing?.id || entry.existingId || `offline-${k}`,
         facility_id: facilityId,
         survey_type_id: surveyTypeId,
         field_id: entry.field_id,
-        value: entry.value,
-        photos: entry.photos !== undefined ? entry.photos : (existing?.photos ?? null),
+        value: applied.value,
+        photos: applied.photos,
         completed_by: userId,
         completed_at: entry.completed_at,
         created_at: existing?.created_at || entry.completed_at,
@@ -1855,46 +1984,50 @@ async function executeMutation(entry: OfflineMutationEntry): Promise<void> {
       const facilityId = p.facilityId as string;
       const surveyTypeId = p.surveyTypeId as string;
       const userId = p.userId as string;
-      const entries = (p.entries as Array<{
-        existingId?: string | null;
-        field_id: string;
-        value: unknown;
-        photos?: unknown;
-        completed_at: string;
-      }>) || [];
+      const entries = (p.entries as QueuedSurveyDataEntry[]) || [];
 
-      for (const item of entries) {
+      for (const queued of entries) {
+        // Upload queued base64 photos first so the row stores paths; if the
+        // bucket is not there yet they stay base64 (uploadSurveyPhotos warns).
+        const item: QueuedSurveyDataEntry = queued.photos !== undefined
+          ? { ...queued, photos: await uploadSurveyPhotos(queued.photos, { accountId: entry.accountId, facilityId }) }
+          : queued;
+
+        // Read the row as it is now so photos saved by anyone else (or by an
+        // earlier attempt of this save) are kept: queued photos are added.
         const { data: existingRow, error: lookupError } = await supabase
           .from('facility_survey_data')
-          .select('id')
+          .select(item.photos !== undefined ? 'id, value, photos' : 'id, value')
           .eq('facility_id', facilityId)
           .eq('survey_type_id', surveyTypeId)
           .eq('field_id', item.field_id)
           .maybeSingle();
         if (lookupError) throw lookupError;
+        const current = existingRow as { id: string; value?: unknown; photos?: unknown } | null;
+        const applied = applyQueuedSurveyDataEntry(current, item);
 
-        if (existingRow?.id) {
+        if (current?.id) {
           const updateFields: Record<string, unknown> = {
-            value: item.value ?? null,
             completed_by: userId,
             completed_at: item.completed_at,
           };
-          if (item.photos !== undefined) updateFields.photos = item.photos;
+          if (applied.writesValue) updateFields.value = applied.value;
+          if (applied.writesPhotos) updateFields.photos = applied.photos;
           const { error: updErr } = await supabase
             .from('facility_survey_data')
             .update(updateFields)
-            .eq('id', existingRow.id);
+            .eq('id', current.id);
           if (updErr) throw updErr;
         } else {
           const insertRow: Record<string, unknown> = {
             facility_id: facilityId,
             survey_type_id: surveyTypeId,
             field_id: item.field_id,
-            value: item.value ?? null,
+            value: applied.value,
             completed_by: userId,
             completed_at: item.completed_at,
           };
-          if (item.photos !== undefined) insertRow.photos = item.photos;
+          if (applied.writesPhotos && applied.photos && applied.photos.length > 0) insertRow.photos = applied.photos;
           const { error: insErr } = await supabase
             .from('facility_survey_data')
             .insert(insertRow);

@@ -1,5 +1,5 @@
-import { Facility } from '../lib/supabase';
-import { isInspectionValid } from './inspectionUtils';
+import type { Facility, Inspection } from '../lib/supabase';
+import { isFacilityInspectionCurrent } from './inspectionUtils';
 import { getCoords } from './coordinates';
 
 export function calculateDistance(
@@ -38,7 +38,7 @@ export function findNearbyFacilities(
   currentFacility: Facility,
   allFacilities: Facility[],
   radiusMeters: number = 200,
-  inspections: any[] = []
+  inspections: Inspection[] = []
 ): NearbyFacilityWithDistance[] {
   const nearby: NearbyFacilityWithDistance[] = [];
 
@@ -48,29 +48,23 @@ export function findNearbyFacilities(
     return nearby;
   }
 
+  // Group once instead of filtering every inspection for every facility.
+  const inspectionsByFacility = new Map<string, Inspection[]>();
+  for (const inspection of inspections) {
+    const list = inspectionsByFacility.get(inspection.facility_id);
+    if (list) list.push(inspection);
+    else inspectionsByFacility.set(inspection.facility_id, [inspection]);
+  }
+
   for (const facility of allFacilities) {
     if (facility.id === currentFacility.id) {
       continue;
     }
 
-    const hasSPCCCompletion =
-      facility.spcc_completion_type === 'internal' ||
-      facility.spcc_completion_type === 'external';
-
-    const facilityInspections = inspections.filter(
-      (i) => i.facility_id === facility.id
-    );
-    const latestInspection =
-      facilityInspections.length > 0
-        ? facilityInspections.sort(
-            (a, b) =>
-              new Date(b.conducted_at).getTime() -
-              new Date(a.conducted_at).getTime()
-          )[0]
-        : undefined;
-    const hasValidInspection = isInspectionValid(latestInspection);
-
-    if (hasSPCCCompletion || hasValidInspection) {
+    // Same "complete" rule as route planning and the map: drafts never
+    // count, a manual internal/external mark needs a date and expires like an
+    // inspection, and sites inside the 60-day expiry window still need a visit.
+    if (isFacilityInspectionCurrent(facility, inspectionsByFacility.get(facility.id) ?? [])) {
       continue;
     }
 
