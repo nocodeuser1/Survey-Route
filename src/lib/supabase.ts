@@ -771,6 +771,8 @@ export interface NotificationPreferences {
   daily_digest_enabled: boolean;
   daily_digest_time: string;
   notify_for_team_only: boolean;
+  /** Bulk deadline emails (bi-weekly Monday + 1st of month). Absent until its migration runs. */
+  deadline_digest_enabled?: boolean;
   created_at: string;
   updated_at: string;
 }

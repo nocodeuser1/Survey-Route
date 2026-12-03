@@ -779,6 +779,61 @@ function App() {
 
   const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
 
+  // Deep links from deadline emails: /app?facility=<id>&open=ldar|spcc_plan|facility&account=<id>.
+  // Switches to the facility's account if needed, opens the matching facility
+  // view, then removes the params so a refresh doesn't reopen it.
+  const deepLinkHandledRef = useRef<string | null>(null);
+  useEffect(() => {
+    const facilityId = searchParams.get('facility');
+    if (!facilityId || authLoading || accountLoading || !user || !currentAccount) return;
+    if (deepLinkHandledRef.current === facilityId) return;
+
+    const open = searchParams.get('open');
+    const clearParams = () => {
+      const params = new URLSearchParams(searchParams);
+      ['facility', 'open', 'account'].forEach((k) => params.delete(k));
+      setSearchParams(params, { replace: true });
+    };
+
+    let cancelled = false;
+    void (async () => {
+      const { data: fac, error } = await supabase
+        .from('facilities')
+        .select('*')
+        .eq('id', facilityId)
+        .maybeSingle();
+      if (cancelled) return;
+      if (error || !fac) {
+        deepLinkHandledRef.current = facilityId;
+        console.warn('[deep-link] Facility not found or not accessible:', facilityId, error?.message);
+        clearParams();
+        return;
+      }
+      const facility = fac as Facility;
+      if (facility.account_id && facility.account_id !== currentAccount.id) {
+        // Wait for the account switch; this effect reruns with the new account.
+        if (accounts.some((a) => a.id === facility.account_id)) {
+          await selectAccount(facility.account_id);
+          return;
+        }
+      }
+      deepLinkHandledRef.current = facilityId;
+      setCurrentView('facilities');
+      if (open === 'ldar' && canAccessLdarMode) {
+        setAiOpenedLdarFacility({ facility, tab: 'schedule' });
+      } else if (open === 'spcc_plan') {
+        setAiOpenedSpccPlanFacility(facility);
+      } else {
+        setAiOpenedFacility(facility);
+      }
+      clearParams();
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, authLoading, accountLoading, user, currentAccount?.id, canAccessLdarMode]);
+
   // Guard: if a user without LDAR preview access somehow holds 'ldar' in
   // localStorage, reset to 'all' immediately.
   useEffect(() => {

@@ -78,6 +78,11 @@ export default function NotificationSettings({ userId, accountId }: Notification
         daily_digest_time: preferences.daily_digest_time,
         notify_for_team_only: preferences.notify_for_team_only,
       };
+      // Only send the digest switch once the column exists (its migration
+      // may not be applied yet); otherwise the whole save would fail.
+      if (typeof preferences.deadline_digest_enabled === 'boolean') {
+        updateData.deadline_digest_enabled = preferences.deadline_digest_enabled;
+      }
 
       // If user is re-enabling emails and was previously unsubscribed, clear unsubscribe flags
       if (preferences.email_enabled && (preferences as any).email_unsubscribed) {
@@ -247,6 +252,24 @@ export default function NotificationSettings({ userId, accountId }: Notification
               </div>
             </div>
           </label>
+
+          {typeof preferences.deadline_digest_enabled === 'boolean' && (
+            <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={preferences.deadline_digest_enabled}
+                onChange={(e) => setPreferences({ ...preferences, deadline_digest_enabled: e.target.checked })}
+                className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <div>
+                <div className="font-medium">Upcoming Deadline Emails</div>
+                <div className="text-sm text-gray-500 dark:text-gray-400">
+                  Every other Monday: the next month of deadlines. On the 1st: this month and next month.
+                  Each facility links straight to it. Skipped when there is nothing due.
+                </div>
+              </div>
+            </label>
+          )}
 
           <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
             <label className="flex items-center gap-3 cursor-pointer">
