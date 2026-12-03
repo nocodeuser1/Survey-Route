@@ -105,7 +105,10 @@ export default function NavigationSettings({ accountId, authUserId }: Navigation
   return (
     <div className="space-y-6">
       <div>
-        <h4 className="text-sm font-medium text-gray-700 dark:text-gray-200 dark:text-gray-200 mb-4">Navigation App Preference</h4>
+        <h4 className="text-sm font-medium text-gray-700 dark:text-gray-200 dark:text-gray-200 mb-1">Default Navigation App</h4>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
+          Default for the whole account. Each device can pick its own map app from the Navigate menu, and that choice is remembered on that device.
+        </p>
         <div className="space-y-2">
           <label className="flex items-center gap-3 p-3 border border-gray-300 dark:border-gray-600 rounded-md cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 bg-white dark:bg-gray-800 transition-colors duration-200">
             <input

@@ -46,7 +46,8 @@ export interface MapLocationDrawerProps {
   routeDayByFacilityId: Map<string, { day: number; stopIndex: number; color: string; routeFacilityIndex?: number }>;
   availableRouteDays?: Array<{ day: number; count: number; color: string }>;
   nextRouteDayNumber?: number;
-  onReassignToDay?: (facilityId: string, fromDay: number, routeFacilityIndex: number, toDay: number) => void;
+  /** Resolves true once the move is saved; the day picker closes only then. */
+  onReassignToDay?: (facilityId: string, fromDay: number, routeFacilityIndex: number, toDay: number) => boolean | void | Promise<boolean | void>;
   placingPinForSubFacilityId?: string | null;
   onStartPlaceSubFacilityPin?: (parentFacility: Facility, subFacilityId: string) => void;
   onCancelPlaceSubFacilityPin?: () => void;
@@ -55,7 +56,9 @@ export interface MapLocationDrawerProps {
   onLogNewLeak?: (facility: Facility, subFacilityName?: string | null) => void;
   onOpenLeakItem?: (facility: Facility, leakId: string) => void;
   onNavigate: (latitude: number, longitude: number, name: string) => void;
-  onAddToRoute?: (facilityId: string) => void;
+  onAddToRoute?: (facilityId: string) => void | Promise<void>;
+  /** True while a route change is saving: move and add controls are disabled. */
+  isRouteEditing?: boolean;
 }
 
 function getBucketPillStyle(bucket: MapComplianceBucket): CSSProperties {
@@ -210,6 +213,7 @@ export function MapLocationDrawer({
   onOpenLeakItem,
   onNavigate,
   onAddToRoute,
+  isRouteEditing = false,
 }: MapLocationDrawerProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedChips, setSelectedChips] = useState<Set<string>>(() => new Set());
@@ -500,6 +504,7 @@ export function MapLocationDrawer({
           onOpenLeakItem={onOpenLeakItem}
           onNavigate={onNavigate}
           onAddToRoute={onAddToRoute}
+          isRouteEditing={isRouteEditing}
         />
       )}
     </aside>
@@ -515,7 +520,8 @@ interface FocusedUnitViewProps {
   routeDayByFacilityId: Map<string, { day: number; stopIndex: number; color: string; routeFacilityIndex?: number }>;
   availableRouteDays?: Array<{ day: number; count: number; color: string }>;
   nextRouteDayNumber?: number;
-  onReassignToDay?: (facilityId: string, fromDay: number, routeFacilityIndex: number, toDay: number) => void;
+  /** Resolves true once the move is saved; the day picker closes only then. */
+  onReassignToDay?: (facilityId: string, fromDay: number, routeFacilityIndex: number, toDay: number) => boolean | void | Promise<boolean | void>;
   placingPinForSubFacilityId?: string | null;
   copiedCoords: boolean;
   onBackToList: () => void;
@@ -528,7 +534,9 @@ interface FocusedUnitViewProps {
   onLogNewLeak?: (facility: Facility, subFacilityName?: string | null) => void;
   onOpenLeakItem?: (facility: Facility, leakId: string) => void;
   onNavigate: (latitude: number, longitude: number, name: string) => void;
-  onAddToRoute?: (facilityId: string) => void;
+  onAddToRoute?: (facilityId: string) => void | Promise<void>;
+  /** True while a route change is saving: move and add controls are disabled. */
+  isRouteEditing?: boolean;
 }
 
 function FocusedUnitView({
@@ -554,8 +562,33 @@ function FocusedUnitView({
   onOpenLeakItem,
   onNavigate,
   onAddToRoute,
+  isRouteEditing = false,
 }: FocusedUnitViewProps) {
   const [showDayPicker, setShowDayPicker] = useState(false);
+  const [isMoving, setIsMoving] = useState(false);
+  const [isAdding, setIsAdding] = useState(false);
+  const routeActionsDisabled = isRouteEditing || isMoving || isAdding;
+
+  const moveToDay = async (fromDay: number, routeFacilityIndex: number, toDay: number) => {
+    if (!onReassignToDay || routeActionsDisabled) return;
+    setIsMoving(true);
+    try {
+      const saved = await onReassignToDay(selectedUnit.facility.id, fromDay, routeFacilityIndex, toDay);
+      if (saved === true) setShowDayPicker(false);
+    } finally {
+      setIsMoving(false);
+    }
+  };
+
+  const addToRoute = async () => {
+    if (!onAddToRoute || routeActionsDisabled) return;
+    setIsAdding(true);
+    try {
+      await onAddToRoute(selectedUnit.facility.id);
+    } finally {
+      setIsAdding(false);
+    }
+  };
   const { regulations, surveyList, leakList } = unitCompliance;
 
   const subFacilityNameForAction =
@@ -918,10 +951,12 @@ function FocusedUnitView({
             onAddToRoute && (
               <button
                 type="button"
-                onClick={() => onAddToRoute(selectedUnit.facility.id)}
-                className="min-h-9 inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors"
+                onClick={() => void addToRoute()}
+                disabled={routeActionsDisabled}
+                title={isRouteEditing ? 'Your last route change is still saving' : undefined}
+                className="min-h-9 inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
               >
-                + Add to Route
+                {isAdding ? 'Adding…' : '+ Add to Route'}
               </button>
             )
           )}
@@ -935,18 +970,12 @@ function FocusedUnitView({
               <button
                 key={d.day}
                 type="button"
-                disabled={d.day === routeInfo.day}
-                onClick={() => {
-                  onReassignToDay(
-                    selectedUnit.facility.id,
-                    routeInfo.day,
-                    routeInfo.routeFacilityIndex!,
-                    d.day,
-                  );
-                  setShowDayPicker(false);
-                }}
+                disabled={d.day === routeInfo.day || routeActionsDisabled}
+                onClick={() => void moveToDay(routeInfo.day, routeInfo.routeFacilityIndex!, d.day)}
                 className={`rounded px-2 py-1 text-[11px] font-bold text-white transition-transform ${
-                  d.day === routeInfo.day ? 'opacity-50 cursor-default ring-2 ring-gray-900 dark:ring-white' : 'hover:scale-105'
+                  d.day === routeInfo.day
+                    ? 'opacity-50 cursor-default ring-2 ring-gray-900 dark:ring-white'
+                    : routeActionsDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:scale-105'
                 }`}
                 style={{ backgroundColor: d.color }}
               >
@@ -958,16 +987,9 @@ function FocusedUnitView({
               return (
                 <button
                   type="button"
-                  onClick={() => {
-                    onReassignToDay(
-                      selectedUnit.facility.id,
-                      routeInfo.day,
-                      routeInfo.routeFacilityIndex!,
-                      newDay,
-                    );
-                    setShowDayPicker(false);
-                  }}
-                  className="rounded border border-dashed border-gray-400 dark:border-gray-500 px-2 py-1 text-[11px] font-bold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  disabled={routeActionsDisabled}
+                  onClick={() => void moveToDay(routeInfo.day, routeInfo.routeFacilityIndex!, newDay)}
+                  className="rounded border border-dashed border-gray-400 dark:border-gray-500 px-2 py-1 text-[11px] font-bold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   + D{newDay}
                 </button>

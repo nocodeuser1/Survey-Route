@@ -6,6 +6,7 @@ import { supabase, Facility, InspectionTemplate, InspectionResponse, Inspection,
 import { inspectionAuthorship, resolveInspectionIdentity } from '../utils/inspectionIdentity';
 import { alignResponses, draftStarterName, formatDraftTimestamp, isDeviceBackupNewer } from '../utils/inspectionDraft';
 import { fetchInspectionTemplate, readCachedInspectionTemplate } from '../utils/inspectionTemplateCache';
+import { clearFacilityBackups, inspectionBackupKey, isBackupSuperseded, readNewestFacilityBackup } from '../utils/inspectionDeviceBackup';
 import { useAuth } from '../contexts/AuthContext';
 import { photoCreatedAtForBatch, prependPhotoBatch } from '../utils/inspectionPhotoOrder';
 import { claimPhotosForEvent, createInspectionEvent, deleteInspectionEvent, groupResponseEvents, releasePhoto, stripPhotosForClone } from '../utils/inspectionEvents';
@@ -126,6 +127,9 @@ interface InspectionFormProps {
   /** Latest unsubmitted draft the caller already has in memory, so the form
    *  can open on it without waiting for the network. Verified in background. */
   initialDraft?: Inspection | null;
+  /** updated_at of the facility's newest completed inspection, when the caller
+   *  has it. A device backup written before that completion is not restored. */
+  completedAt?: string | null;
   onInspectionCompletedWithFacility?: (facility: Facility, inspectionId: string) => void | Promise<void>;
 }
 
@@ -142,15 +146,16 @@ interface DeviceBackup {
   timestamp: string;
 }
 
-function readDeviceBackup(key: string): DeviceBackup | null {
+// Newest backup for the facility, including keys written by older builds
+// under another id. Never silently delete unsaved field backups after 24
+// hours: crews working multi-day remote trips may stay offline longer.
+function readDeviceBackup(facilityId: string, completedAt?: string | null): DeviceBackup | null {
   try {
-    const stored = localStorage.getItem(key);
-    if (!stored) return null;
-    const backup = JSON.parse(stored) as Partial<DeviceBackup>;
-    if (!Array.isArray(backup.responses) || typeof backup.timestamp !== 'string') return null;
-    // Never silently delete unsaved field backups after 24 hours: crews working
-    // multi-day remote trips may stay offline longer before submitting.
-    return backup as DeviceBackup;
+    const found = readNewestFacilityBackup<InspectionResponse>(facilityId);
+    if (!found) return null;
+    // Replaced by a later completion: skip it (it is not deleted).
+    if (isBackupSuperseded(found.backup.timestamp, completedAt)) return null;
+    return found.backup;
   } catch (error) {
     console.error('[InspectionForm] Failed to check localStorage:', error);
     return null;
@@ -197,13 +202,14 @@ function chooseOpening(
   return { responses: null, draft: null, unsaved: false, shownAt: 0, opened: null };
 }
 
-export default function InspectionForm({ facility, userId, teamNumber, onSaved, onClose, accountId, clonedResponses, initialDraft = null, onInspectionCompletedWithFacility }: InspectionFormProps) {
+export default function InspectionForm({ facility, userId, teamNumber, onSaved, onClose, accountId, clonedResponses, initialDraft = null, completedAt = null, onInspectionCompletedWithFacility }: InspectionFormProps) {
   const templateScope = accountId || userId;
-  const localStorageKey = `inspection_draft_${facility.id}_${userId}`;
+  // One backup per facility and account, whichever screen opened the form.
+  const localStorageKey = inspectionBackupKey(facility.id, templateScope);
   const descriptionHistoryKey = `survey-route:inspection-description-history:v1:${templateScope}`;
   // Everything needed to show the form is read synchronously from memory and
   // the device, so it opens immediately; the network only refreshes it.
-  const [opening] = useState(() => chooseOpening(clonedResponses, initialDraft, readDeviceBackup(localStorageKey)));
+  const [opening] = useState(() => chooseOpening(clonedResponses, initialDraft, readDeviceBackup(facility.id, completedAt)));
   const [template, setTemplate] = useState<InspectionTemplate | null>(() => readCachedInspectionTemplate(templateScope));
   const [responses, setResponses] = useState<InspectionResponse[]>(() =>
     template ? alignResponses(template.questions, opening.responses, blankResponse) : [],
@@ -227,7 +233,18 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
   const [inspectionIdentity, setInspectionIdentity] = useState<{ fullName: string | null; inspectionEmail: string | null } | null>(null);
   const [existingInspection, setExistingInspection] = useState<Inspection | null>(opening.draft);
   const [isSaving, setIsSaving] = useState(false);
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(opening.unsaved);
+  const [hasUnsavedChanges, setUnsavedState] = useState(opening.unsaved);
+  // The unmount cleanup runs from the first render's closure, so it reads
+  // these refs. The ref is updated inside the setter, not during render: a
+  // save's `false` and the parent's unmount can land in the same batch.
+  const unsavedRef = useRef(opening.unsaved);
+  const setHasUnsavedChanges = (value: boolean) => {
+    unsavedRef.current = value;
+    setUnsavedState(value);
+  };
+  // Set once the form is completed or discarded: nothing may write the
+  // backup again after that (late autosave, unmount, page hide).
+  const finalizedRef = useRef(false);
   const [showCloseWarning, setShowCloseWarning] = useState(false);
   const [accountBranding, setAccountBranding] = useState<{ company_name?: string; logo_url?: string }>({});
   const [lastAutoSave, setLastAutoSave] = useState<Date | null>(null);
@@ -239,22 +256,27 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const responsesRef = useRef(responses);
   responsesRef.current = responses;
+  const existingInspectionIdRef = useRef<string | null>(opening.draft?.id ?? null);
+  existingInspectionIdRef.current = existingInspection?.id ?? null;
 
-  const saveToLocalStorage = useCallback(() => {
+  const saveToLocalStorage = useCallback((latest: InspectionResponse[] = responses) => {
+    if (finalizedRef.current) return;
     try {
       const draftData = {
-        responses,
+        responses: latest,
         generalComments,
         facilityId: facility.id,
         facilityName: facility.name,
         timestamp: new Date().toISOString(),
         userId,
-        accountId: accountId || userId
+        accountId: accountId || userId,
+        // Lets Survey Mode skip the recovery prompt once this inspection is completed.
+        inspectionId: existingInspectionIdRef.current,
       };
       localStorage.setItem(localStorageKey, JSON.stringify(draftData));
       console.log('[InspectionForm] Saved to localStorage', {
         facilityId: facility.id,
-        responseCount: responses.length,
+        responseCount: latest.length,
         timestamp: draftData.timestamp
       });
     } catch (error) {
@@ -281,12 +303,13 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
     return () => {
       console.log('[InspectionForm] Component unmounting', {
         facilityId: facility.id,
-        hasUnsavedChanges,
+        hasUnsavedChanges: unsavedRef.current,
         timestamp: new Date().toISOString()
       });
-      // Save to localStorage before unmounting if there are unsaved changes
-      if (hasUnsavedChanges && responses.length > 0) {
-        saveToLocalStorage();
+      // Save the CURRENT answers (not the ones from when the form opened) if
+      // there are unsaved changes. Skipped after Complete/Discard.
+      if (!finalizedRef.current && unsavedRef.current && responsesRef.current.length > 0) {
+        saveToLocalStorage(responsesRef.current);
       }
       // Clear auto-save timer
       if (autoSaveTimerRef.current) {
@@ -550,7 +573,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         applyResponses(data.responses);
         setHasUnsavedChanges(false);
         setOpenedDraft({ startedBy: draftStarterName(data), startedAt: data.created_at, savedAt: data.updated_at, deviceOnly: false });
-        localStorage.removeItem(localStorageKey);
+        clearFacilityBackups(facility.id);
       } else if (!clonedResponses) {
         setOpenedDraft(prev => prev && { ...prev, startedBy: draftStarterName(data), startedAt: data.created_at, deviceOnly: false });
       }
@@ -675,10 +698,14 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
 
       try {
         if (existingInspection) {
+          // Only ever update a row that is still a draft: if a stale list
+          // linked an inspection someone has since completed, autosave must
+          // not turn it back into a draft and clear its signature.
           const { error } = await supabase
             .from('inspections')
             .update(inspectionData)
-            .eq('id', existingInspection.id);
+            .eq('id', existingInspection.id)
+            .eq('status', 'draft');
           if (error) throw error;
         } else {
           const { data, error } = await supabase
@@ -1143,8 +1170,11 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
 
   const confirmClose = () => {
     setShowCloseWarning(false);
-    // "Discard Changes" must not come back as a restored backup next time.
-    localStorage.removeItem(localStorageKey);
+    // "Discard Changes" must not come back as a restored backup next time,
+    // including from the unmount cleanup or an autosave still in flight.
+    setHasUnsavedChanges(false);
+    finalizedRef.current = true;
+    clearFacilityBackups(facility.id);
     onClose?.();
   };
 
@@ -1189,15 +1219,16 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
 
       const finishSave = async (savedInspection: Inspection, savedOffline: boolean) => {
         setExistingInspection(savedInspection);
+        // Before clearing: the unmount cleanup must not write it back.
+        setHasUnsavedChanges(false);
+        if (status === 'completed') finalizedRef.current = true;
 
         try {
-          localStorage.removeItem(localStorageKey);
+          clearFacilityBackups(facility.id);
           console.log('[InspectionForm] Cleared localStorage backup after save');
         } catch (error) {
           console.error('[InspectionForm] Failed to clear localStorage:', error);
         }
-
-        setHasUnsavedChanges(false);
 
         if (status === 'completed') {
           if (onInspectionCompletedWithFacility) {

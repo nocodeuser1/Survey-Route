@@ -9,15 +9,17 @@ import { canUserAccessLdarMode } from '../utils/ldar';
 interface RoutePlanningSettingsProps {
   accountId: string;
   authUserId: string;
-  onVisitDurationChange?: (duration: number) => void;
+  // Sets every existing facility's visit duration for the account. Must reject
+  // (throw) on failure so Apply can report it and stay retryable.
+  onVisitDurationChange?: (duration: number) => Promise<void>;
   onApplyWithTimeRefresh?: () => void;
   onApplyWithFullOptimization?: () => void;
 }
 
-export default function RoutePlanningSettings({ accountId, authUserId, onVisitDurationChange, onApplyWithTimeRefresh, onApplyWithFullOptimization }: RoutePlanningSettingsProps) {
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
-  const [settings, setSettings] = useState<UserSettings>({
+const MIN_VISIT_DURATION = 5;
+const MAX_VISIT_DURATION = 480;
+
+const defaultRouteSettings = (accountId: string): UserSettings => ({
     id: '',
     user_id: accountId,
     account_id: accountId,
@@ -37,11 +39,29 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
     plan_visit_duration_minutes: 60,
     ldar_visit_duration_minutes: 45,
     updated_at: '',
-  });
+});
+
+export default function RoutePlanningSettings({ accountId, authUserId, onVisitDurationChange, onApplyWithTimeRefresh, onApplyWithFullOptimization }: RoutePlanningSettingsProps) {
+  const { user: authUser, supabaseUser } = useAuth();
+  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const [settings, setSettings] = useState<UserSettings>(() => defaultRouteSettings(accountId));
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  // 'loaded' only after the saved row (or a confirmed "no row yet") came back.
+  // Until then Apply stays off so placeholder defaults can never be saved over
+  // the account's real settings.
+  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const settingsLoaded = loadState === 'loaded';
+  const loadAbortRef = useRef<AbortController | null>(null);
+  // Default Visit Duration is edited as a raw string draft and only written
+  // (to user_settings and to every facility) on Apply. appliedDefaultRef is the
+  // value last known to be on the facilities, so Apply only rewrites them when
+  // the default actually changed.
+  const [visitDurationDraft, setVisitDurationDraft] = useState('30');
+  const appliedDefaultRef = useRef(30);
+  const [pendingApply, setPendingApply] = useState<'refresh' | 'reoptimize' | null>(null);
+  const applyingRef = useRef(false);
   // Home base coordinates, used only to compute the seasonal sunset default
   // for "Return to Home Base By". Same default the Update Route Settings
   // modal seeds — see utils/sunset.ts.
@@ -61,22 +81,28 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
       )
     : '';
 
-  // Seed the seasonal default into state exactly once, after both the saved
-  // settings and the home base have loaded — so it actually persists when the
-  // user hits Apply. Guarded by a ref so clearing the field (the X button)
-  // means "no limit" and doesn't immediately snap back to sunset.
-  const seededReturnBy = useRef(false);
+  // Today's sunset is offered as a one-tap suggestion, never saved on its
+  // own: an account-wide deadline seeded from one day's sunset would stick
+  // for every season after it.
   useEffect(() => {
-    if (seededReturnBy.current) return;
-    if (!settingsLoaded || !seasonalReturnBy) return;
-    seededReturnBy.current = true;
-    setSettings(prev => (prev.return_by_time ? prev : { ...prev, return_by_time: seasonalReturnBy }));
-  }, [seasonalReturnBy, settingsLoaded]);
-
-  useEffect(() => {
-    loadSettings();
+    void loadSettings();
     loadHomeBaseCoords();
+    return () => {
+      const controller = loadAbortRef.current;
+      loadAbortRef.current = null;
+      controller?.abort();
+    };
   }, [accountId]);
+
+  // Apply runs the parent's handler after the next commit, so a facilities
+  // update made by onVisitDurationChange has reached the App (and the handler
+  // passed down here) before the refresh / re-optimize reads it.
+  useEffect(() => {
+    if (!pendingApply) return;
+    setPendingApply(null);
+    if (pendingApply === 'refresh') onApplyWithTimeRefresh?.();
+    else onApplyWithFullOptimization?.();
+  }, [pendingApply, onApplyWithTimeRefresh, onApplyWithFullOptimization]);
 
   const loadHomeBaseCoords = async () => {
     try {
@@ -98,36 +124,55 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
   };
 
   const loadSettings = async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    setLoadState('loading');
+    setSaveMessage(null);
+    const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const { data, error } = await supabase
         .from('user_settings')
         .select('*')
         .eq('account_id', accountId)
+        .abortSignal(controller.signal)
         .maybeSingle();
 
-      if (error) throw error;
+      // A newer load (retry, account switch, unmount) superseded this one.
+      if (loadAbortRef.current !== controller) return;
+      if (error || controller.signal.aborted) throw error || new Error('Timed out');
 
-      if (data) {
-        setSettings({
-          ...data,
-          max_hours_per_day: Number(data.max_hours_per_day),
-          clustering_tightness: data.clustering_tightness ?? 0.75,
-          cluster_balance_weight: data.cluster_balance_weight ?? 0.35,
-          start_time: data.start_time ?? '08:00',
-          team_count: data.team_count ?? 1,
-        });
-      }
+      // No row yet (new account) is a successful load: the defaults are right.
+      const loaded: UserSettings = data
+        ? {
+            ...data,
+            max_hours_per_day: Number(data.max_hours_per_day),
+            clustering_tightness: data.clustering_tightness ?? 0.75,
+            cluster_balance_weight: data.cluster_balance_weight ?? 0.35,
+            start_time: data.start_time ?? '08:00',
+            team_count: data.team_count ?? 1,
+          }
+        : defaultRouteSettings(accountId);
+      setSettings(loaded);
+      const loadedDefault = loaded.default_visit_duration_minutes ?? 30;
+      appliedDefaultRef.current = loadedDefault;
+      setVisitDurationDraft(String(loadedDefault));
+      // Gates the seasonal seed — otherwise a fast home-base fetch can seed
+      // before the saved settings land, and they then overwrite the seed.
+      setLoadState('loaded');
     } catch (err) {
+      if (loadAbortRef.current !== controller) return;
       console.error('Error loading settings:', err);
+      setLoadState('error');
     } finally {
-      // Gate the seasonal seed on this — otherwise a fast home-base fetch can
-      // seed before the saved settings land, and loadSettings then overwrites
-      // the seeded value with the empty one from the database.
-      setSettingsLoaded(true);
+      clearTimeout(timeout);
     }
   };
 
-  const saveSettingsToDb = async () => {
+  const saveSettingsToDb = async (settings: UserSettings) => {
+    if (loadState !== 'loaded') {
+      throw new Error('Saved route settings have not loaded yet. Tap Try again once you have signal.');
+    }
     const payloadWithLdar = {
       user_id: authUserId,
       account_id: accountId,
@@ -177,41 +222,83 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
     if (error) throw error;
   };
 
-  const handleApplyAndRefreshTimes = async () => {
-    setIsSaving(true);
+  const applySettings = async (kind: 'refresh' | 'reoptimize') => {
+    if (applyingRef.current || isSaving) return;
     setSaveMessage(null);
 
-    try {
-      await saveSettingsToDb();
-      if (onApplyWithTimeRefresh) {
-        onApplyWithTimeRefresh();
-      }
-    } catch (err: any) {
-      const errorMsg = err.message || JSON.stringify(err);
-      console.error('Error saving settings:', err);
-      setSaveMessage(`Failed to save settings: ${errorMsg}`);
-    } finally {
-      setIsSaving(false);
+    const draft = visitDurationDraft.trim();
+    const nextDefault = Number(draft);
+    if (!/^\d+$/.test(draft) || nextDefault < MIN_VISIT_DURATION || nextDefault > MAX_VISIT_DURATION) {
+      setSaveMessage(`Default Visit Duration must be a whole number from ${MIN_VISIT_DURATION} to ${MAX_VISIT_DURATION} minutes.`);
+      return;
     }
-  };
+    const defaultChanged = nextDefault !== appliedDefaultRef.current;
+    if (defaultChanged && onVisitDurationChange && !window.confirm(
+      `Set the visit duration for every facility in this account to ${nextDefault} min?\n\nThis replaces each facility's current duration (used in "All Facilities" mode).`
+    )) {
+      return;
+    }
 
-  const handleApplyAndReoptimize = async () => {
+    applyingRef.current = true;
     setIsSaving(true);
-    setSaveMessage(null);
+    const settingsToSave = { ...settings, default_visit_duration_minutes: nextDefault };
 
     try {
-      await saveSettingsToDb();
-      if (onApplyWithFullOptimization) {
-        onApplyWithFullOptimization();
-      }
-    } catch (err: any) {
-      const errorMsg = err.message || JSON.stringify(err);
+      await saveSettingsToDb(settingsToSave);
+      setSettings(prev => ({ ...prev, default_visit_duration_minutes: nextDefault }));
+    } catch (err) {
+      const errorMsg = (err as { message?: string } | null)?.message || JSON.stringify(err);
       console.error('Error saving settings:', err);
       setSaveMessage(`Failed to save settings: ${errorMsg}`);
-    } finally {
+      applyingRef.current = false;
       setIsSaving(false);
+      return;
     }
+
+    if (defaultChanged && onVisitDurationChange) {
+      try {
+        await onVisitDurationChange(nextDefault);
+      } catch (err) {
+        // Leave appliedDefaultRef alone so the next Apply retries the
+        // (idempotent) facilities update, and don't refresh with old durations.
+        console.error('Error applying default visit duration to facilities:', err);
+        setSaveMessage("Settings saved, but existing facilities weren't updated. Tap Apply again.");
+        applyingRef.current = false;
+        setIsSaving(false);
+        return;
+      }
+    }
+    appliedDefaultRef.current = nextDefault;
+    applyingRef.current = false;
+    setIsSaving(false);
+    setPendingApply(kind);
   };
+
+  const handleApplyAndRefreshTimes = () => applySettings('refresh');
+
+  const handleApplyAndReoptimize = () => applySettings('reoptimize');
+
+  if (loadState !== 'loaded') {
+    return loadState === 'loading' ? (
+      <p role="status" className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
+        <RefreshCw className="w-4 h-4 animate-spin" />
+        Loading saved route settings...
+      </p>
+    ) : (
+      <div role="alert" className="space-y-2 rounded-lg border border-red-300 p-3 text-sm text-red-700 dark:border-red-800 dark:text-red-300">
+        <p>Couldn't load your saved route settings. Apply stays off so they aren't overwritten.</p>
+        <button
+          type="button"
+          onClick={() => { void loadSettings(); loadHomeBaseCoords(); }}
+          title="Reload saved route settings"
+          className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-600 px-3 font-medium text-white hover:bg-blue-700"
+        >
+          <RefreshCw className="w-4 h-4" />
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -245,21 +332,13 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
           type="number"
           min="5"
           max="480"
-          value={settings.default_visit_duration_minutes}
-          onChange={(e) => {
-            const newDuration = parseInt(e.target.value) || 30;
-            setSettings({
-              ...settings,
-              default_visit_duration_minutes: newDuration,
-            });
-            if (onVisitDurationChange) {
-              onVisitDurationChange(newDuration);
-            }
-          }}
+          step="1"
+          value={visitDurationDraft}
+          onChange={(e) => setVisitDurationDraft(e.target.value)}
           className="w-full px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white transition-colors duration-200"
         />
         <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-          Applied to newly imported facilities and used in "All Facilities" mode
+          Applied to newly imported facilities. Changing it and pressing Apply sets every existing facility's duration (used in "All Facilities" mode; SPCC and LDAR modes use their own durations below).
         </p>
       </div>
 
@@ -608,7 +687,16 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Hard deadline for arriving back at home base — return drive is included. Leave empty for no limit.</p>
               {seasonalReturnBy && (
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  Defaults to today's sunset at your home base ({seasonalReturnByLabel} — {getSeasonLabel()}). Change it and your value sticks.
+                  Today's sunset at your home base is {seasonalReturnByLabel} ({getSeasonLabel()}).{' '}
+                  {settings.return_by_time !== seasonalReturnBy && (
+                    <button
+                      type="button"
+                      onClick={() => setSettings(prev => ({ ...prev, return_by_time: seasonalReturnBy }))}
+                      className="font-medium text-blue-600 underline hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+                    >
+                      Use sunset
+                    </button>
+                  )}
                 </p>
               )}
               <div className="relative mt-2">
@@ -778,7 +866,7 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             onClick={handleApplyAndRefreshTimes}
-            disabled={isSaving}
+            disabled={isSaving || !settingsLoaded}
             className="flex items-center justify-center gap-2 px-4 py-3 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors font-medium text-sm"
             title="Apply settings and refresh route times without reassigning facilities to different days"
           >
@@ -787,7 +875,7 @@ export default function RoutePlanningSettings({ accountId, authUserId, onVisitDu
           </button>
           <button
             onClick={handleApplyAndReoptimize}
-            disabled={isSaving}
+            disabled={isSaving || !settingsLoaded}
             className="flex items-center justify-center gap-2 px-4 py-3 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors font-medium text-sm"
             title="Apply settings and fully re-optimize route, reassigning facilities for best results"
           >

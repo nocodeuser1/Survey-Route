@@ -8,6 +8,7 @@ import { supabase, Facility, SurveyType, SurveyField, FacilitySurveyData } from 
 import { Capacitor } from '@capacitor/core';
 import {
   enqueueFacilitySurveyData,
+  generateOfflineUuid,
   isOfflineNow,
   isOfflineOrNetworkError,
 } from '../lib/offlineSyncEngine';
@@ -78,11 +79,37 @@ function matchesCommand(text: string, commands: string[]): boolean {
   return commands.some(cmd => lower.includes(cmd));
 }
 
-// ─── Unique ID helper ───────────────────────────────────────────────────────
+// ─── Stored photo helpers ───────────────────────────────────────────────────
 
-let _idCounter = 0;
-function uid(): string {
-  return `hf-${Date.now()}-${++_idCounter}`;
+interface StoredSurveyPhoto {
+  id?: string;
+  url?: string;
+  timestamp?: string;
+  [key: string]: unknown;
+}
+
+function surveyPhotoKey(photo: StoredSurveyPhoto): string {
+  if (photo.id) return `id:${photo.id}`;
+  // Photos saved before ids existed: timestamp plus a cheap fingerprint of the
+  // data URL (comparing whole multi-MB strings is wasteful).
+  const url = typeof photo.url === 'string' ? photo.url : '';
+  return `legacy:${photo.timestamp ?? ''}|${url.length}|${url.slice(-64)}`;
+}
+
+/** Earlier photos first, then the new ones not already stored (by photo id). */
+function mergeSurveyPhotos(base: unknown, incoming: StoredSurveyPhoto[]): StoredSurveyPhoto[] {
+  const merged: StoredSurveyPhoto[] = [];
+  const seen = new Set<string>();
+  const add = (photo: unknown) => {
+    if (!photo || typeof photo !== 'object') return;
+    const key = surveyPhotoKey(photo as StoredSurveyPhoto);
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(photo as StoredSurveyPhoto);
+  };
+  if (Array.isArray(base)) base.forEach(add);
+  incoming.forEach(add);
+  return merged;
 }
 
 // ─── Component ──────────────────────────────────────────────────────────────
@@ -132,6 +159,7 @@ export default function HandsFreeMode({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const [editingPhoto, setEditingPhoto] = useState<string | null>(null);
   const [editingCaption, setEditingCaption] = useState('');
   const [editingFieldValue, setEditingFieldValue] = useState<string | null>(null);
@@ -352,7 +380,9 @@ export default function HandsFreeMode({
     const caption = generateCaption(context);
 
     const photo: CapturedPhoto = {
-      id: uid(),
+      // Stored with the photo so later saves append instead of duplicating;
+      // a UUID cannot collide across devices the way a time counter can.
+      id: generateOfflineUuid(),
       dataUrl,
       timestamp,
       fieldId: matchedFieldId,
@@ -384,9 +414,13 @@ export default function HandsFreeMode({
   const triggerPhotoCapture = useCallback(async () => {
     if (isNative) {
       try {
+        setCameraError(null);
         const result = await CapCamera.getPhoto({
           resultType: CameraResultType.Base64,
           quality: 80,
+          // Same cap as inspection photos; full-size base64 makes every save heavier.
+          width: 1920,
+          height: 1920,
           source: CameraSource.Camera,
         });
         if (result.base64String) {
@@ -395,6 +429,13 @@ export default function HandsFreeMode({
         }
       } catch (err) {
         console.error('[HandsFree] Native camera error:', err);
+        const message = err instanceof Error ? err.message : String(err ?? '');
+        // Backing out of the camera is not an error.
+        if (!/cancel/i.test(message)) {
+          setCameraError(/denied|permission|access/i.test(message)
+            ? 'Camera access is blocked. Allow camera for Survey-Route in your phone\'s Settings, then try again.'
+            : `The photo could not be taken${message ? ` (${message})` : ''}. Please try again.`);
+        }
       }
     } else {
       fileInputRef.current?.click();
@@ -632,6 +673,8 @@ export default function HandsFreeMode({
         existing?: FacilitySurveyData;
         field_id: string;
         value: unknown;
+        hasValue: boolean;
+        newPhotos: StoredSurveyPhoto[];
         photos?: unknown;
         completed_at: string;
       }> = [];
@@ -645,6 +688,7 @@ export default function HandsFreeMode({
         if (!hasValue && !hasPhotos) continue;
 
         const photoPayload = fd.photos.map(p => ({
+          id: p.id,
           url: p.dataUrl,
           caption: p.caption,
           timestamp: new Date(p.timestamp).toISOString(),
@@ -655,8 +699,14 @@ export default function HandsFreeMode({
         entriesToSave.push({
           existing,
           field_id: field.id,
-          value: fd.value,
-          photos: hasPhotos ? photoPayload : (existing ? existing.photos : null),
+          // A photo-only capture must not blank the field's saved answer.
+          value: hasValue ? fd.value : (existing?.value ?? null),
+          hasValue,
+          newPhotos: hasPhotos ? photoPayload : [],
+          // Offline the queued write replaces the column, so it carries the
+          // photos already on the field (existingData includes queued saves)
+          // plus the new ones. Undefined leaves the stored photos untouched.
+          photos: hasPhotos ? mergeSurveyPhotos(existing?.photos, photoPayload) : undefined,
           completed_at: completedAt,
         });
       }
@@ -688,16 +738,29 @@ export default function HandsFreeMode({
 
       try {
         for (const item of entriesToSave) {
-          if (item.existing) {
+          // Read the row as it is now (not the possibly stale list) so photos
+          // added by a teammate or an earlier session are kept, and append.
+          const { data: row, error: lookupError } = await supabase
+            .from('facility_survey_data')
+            .select(item.newPhotos.length > 0 ? 'id, photos' : 'id')
+            .eq('facility_id', facility.id)
+            .eq('survey_type_id', surveyType.id)
+            .eq('field_id', item.field_id)
+            .maybeSingle();
+          if (lookupError) throw lookupError;
+          const currentRow = row as { id: string; photos?: unknown } | null;
+
+          if (currentRow?.id) {
+            const updateFields: Record<string, unknown> = {
+              completed_by: userId,
+              completed_at: item.completed_at,
+            };
+            if (item.hasValue) updateFields.value = item.value;
+            if (item.newPhotos.length > 0) updateFields.photos = mergeSurveyPhotos(currentRow.photos, item.newPhotos);
             const { error } = await supabase
               .from('facility_survey_data')
-              .update({
-                value: item.value,
-                photos: item.photos,
-                completed_by: userId,
-                completed_at: item.completed_at,
-              })
-              .eq('id', item.existing.id);
+              .update(updateFields)
+              .eq('id', currentRow.id);
             if (error) throw error;
           } else {
             const { error } = await supabase
@@ -706,8 +769,8 @@ export default function HandsFreeMode({
                 facility_id: facility.id,
                 survey_type_id: surveyType.id,
                 field_id: item.field_id,
-                value: item.value,
-                photos: item.photos,
+                value: item.hasValue ? item.value : null,
+                photos: item.newPhotos.length > 0 ? item.newPhotos : null,
                 completed_by: userId,
                 completed_at: item.completed_at,
               });
@@ -968,6 +1031,16 @@ export default function HandsFreeMode({
             <div className="mt-3 flex items-center gap-2 px-3 py-2 bg-red-500/15 backdrop-blur-sm border border-red-500/30 rounded-xl">
               <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
               <p className="text-red-300 text-xs">{micError}</p>
+            </div>
+          )}
+
+          {cameraError && (
+            <div className="mt-3 flex items-center gap-2 px-3 py-2 bg-red-500/15 backdrop-blur-sm border border-red-500/30 rounded-xl">
+              <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
+              <p className="text-red-300 text-xs flex-1">{cameraError}</p>
+              <button onClick={() => setCameraError(null)} className="text-red-300 hover:text-red-200" aria-label="Dismiss camera error">
+                <X className="w-4 h-4" />
+              </button>
             </div>
           )}
         </div>

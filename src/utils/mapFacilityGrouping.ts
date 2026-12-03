@@ -171,6 +171,14 @@ function pickPrimaryClusterIndex(
   return 0;
 }
 
+// Co-located facilities sharing a facility_group tag join one pad up to this far apart.
+const SAME_GROUP_PAD_RADIUS_MILES = 0.35;
+// Grid cell for the pad-grouping index (~0.7 mi of latitude).
+const GRID_CELL_DEGREES = 0.01;
+const LNG_CELL_COUNT = Math.round(360 / GRID_CELL_DEGREES);
+// haversineMiles uses an earth radius of 3959 mi: one degree of latitude.
+const MILES_PER_DEGREE_LAT = (3959 * Math.PI) / 180;
+
 export function buildMapLocationGroups(params: {
   facilities: Facility[];
   evaluationsByFacilityId: Map<string, FacilityMapEvaluation>;
@@ -199,42 +207,79 @@ export function buildMapLocationGroups(params: {
 
   const clusters: ClusterMember[][] = [];
 
+  // Grid index over every member placed so far. A facility joins the FIRST
+  // cluster (in creation order) holding any member within padRadiusMiles, or
+  // within 0.35 mi with the same group tag. Checking only members in nearby
+  // cells gives the same answer as scanning every cluster, without the
+  // O(n²) cost on large accounts. Clusters only ever grow, so indexes stay valid.
+  type IndexedMember = { clusterIdx: number; groupTag: string; lat: number; lng: number };
+  const searchMiles = Math.max(padRadiusMiles, SAME_GROUP_PAD_RADIUS_MILES);
+  const cellIndex = new Map<string, IndexedMember[]>();
+  const cellKey = (latCell: number, lngCell: number) => `${latCell}:${lngCell}`;
+  const latCellOf = (lat: number) => Math.floor(lat / GRID_CELL_DEGREES);
+  const lngCellOf = (lng: number) =>
+    ((Math.floor(lng / GRID_CELL_DEGREES) % LNG_CELL_COUNT) + LNG_CELL_COUNT) % LNG_CELL_COUNT;
+
   for (const facility of facilities) {
     const coords = getCoords(facility);
     if (!coords) continue;
 
     const groupTag = facility.facility_group?.trim() || '';
-    let targetCluster: ClusterMember[] | null = null;
 
-    for (const cluster of clusters) {
-      const matchesCluster = cluster.some(member => {
-        const dist = haversineMiles(
-          coords.lat,
-          coords.lng,
-          member.coords.lat,
-          member.coords.lng,
-        );
-        if (dist <= padRadiusMiles) return true;
-        const memberGroupTag = member.facility.facility_group?.trim() || '';
-        return Boolean(
-          groupTag &&
-            memberGroupTag &&
-            groupTag === memberGroupTag &&
-            dist <= 0.35,
-        );
-      });
+    // Search window, padded 1.5x so rounding near a threshold can't drop a match.
+    const latSpan = (searchMiles / MILES_PER_DEGREE_LAT) * 1.5;
+    const maxAbsLat = Math.min(90, Math.abs(coords.lat) + latSpan);
+    const cosLat = Math.cos((maxAbsLat * Math.PI) / 180);
+    const lngSpan = cosLat > 0.01 ? (latSpan / cosLat) : 360;
+    const latLo = latCellOf(coords.lat - latSpan);
+    const latHi = latCellOf(coords.lat + latSpan);
+    let targetIdx = -1;
+    const checkBucket = (bucket: IndexedMember[] | undefined) => {
+      if (!bucket) return;
+      for (const member of bucket) {
+        if (targetIdx !== -1 && member.clusterIdx >= targetIdx) continue;
+        const dist = haversineMiles(coords.lat, coords.lng, member.lat, member.lng);
+        const matches =
+          dist <= padRadiusMiles ||
+          Boolean(
+            groupTag &&
+              member.groupTag &&
+              groupTag === member.groupTag &&
+              dist <= SAME_GROUP_PAD_RADIUS_MILES,
+          );
+        if (matches) targetIdx = member.clusterIdx;
+      }
+    };
 
-      if (matchesCluster) {
-        targetCluster = cluster;
-        break;
+    if (lngSpan >= 180) {
+      // Next to a pole every longitude is close: check every member.
+      cellIndex.forEach(checkBucket);
+    } else {
+      const lngSteps =
+        Math.floor((coords.lng + lngSpan) / GRID_CELL_DEGREES) -
+        Math.floor((coords.lng - lngSpan) / GRID_CELL_DEGREES) + 1;
+      const lngStart = lngCellOf(coords.lng - lngSpan);
+      for (let latCell = latLo; latCell <= latHi; latCell++) {
+        for (let step = 0; step < lngSteps; step++) {
+          checkBucket(cellIndex.get(cellKey(latCell, (lngStart + step) % LNG_CELL_COUNT)));
+        }
       }
     }
 
-    if (targetCluster) {
-      targetCluster.push({ facility, coords });
+    let clusterIdx: number;
+    if (targetIdx !== -1) {
+      clusters[targetIdx].push({ facility, coords });
+      clusterIdx = targetIdx;
     } else {
       clusters.push([{ facility, coords }]);
+      clusterIdx = clusters.length - 1;
     }
+
+    const key = cellKey(latCellOf(coords.lat), lngCellOf(coords.lng));
+    const entry: IndexedMember = { clusterIdx, groupTag, lat: coords.lat, lng: coords.lng };
+    const bucket = cellIndex.get(key);
+    if (bucket) bucket.push(entry);
+    else cellIndex.set(key, [entry]);
   }
 
   return clusters.map(cluster => {
@@ -414,4 +459,60 @@ export function buildMapLocationGroups(params: {
       bucketCounts,
     };
   });
+}
+
+export interface GroupRouteStop<T extends { day: number; stopIndex: number }> {
+  facility: Facility;
+  info: T;
+}
+
+export interface GroupRouteStopSummary<T extends { day: number; stopIndex: number }> {
+  /** Routed members of the pad, ordered by day then stop number. */
+  stops: GroupRouteStop<T>[];
+  /** Compact marker label: D2-3, D2-3,4 (two stops, one day) or D2-3+N. Null when nothing is routed. */
+  label: string | null;
+  /** First stop by (day, stop): drives the marker colour and its day. */
+  primaryInfo: T | null;
+  /** Every stop for the tooltip, e.g. "Stops: D2-3, D2-4". Empty when nothing is routed. */
+  tooltipStops: string;
+}
+
+/**
+ * Collect every routed member of a pad so a marker standing for several
+ * stops can say so, instead of showing only the primary facility's stop.
+ */
+export function summarizeGroupRouteStops<T extends { day: number; stopIndex: number }>(
+  group: Pick<MapLocationGroup, 'facilities'>,
+  routeDayByFacilityId: Map<string, T>,
+): GroupRouteStopSummary<T> {
+  const seen = new Set<string>();
+  const stops: GroupRouteStop<T>[] = [];
+  for (const facility of group.facilities) {
+    if (seen.has(facility.id)) continue;
+    seen.add(facility.id);
+    const info = routeDayByFacilityId.get(facility.id);
+    if (info) stops.push({ facility, info });
+  }
+  stops.sort((a, b) => a.info.day - b.info.day || a.info.stopIndex - b.info.stopIndex);
+
+  if (stops.length === 0) {
+    return { stops, label: null, primaryInfo: null, tooltipStops: '' };
+  }
+
+  const first = stops[0].info;
+  let label: string;
+  if (stops.length === 1) {
+    label = `D${first.day}-${first.stopIndex}`;
+  } else if (stops.length === 2 && stops[1].info.day === first.day) {
+    label = `D${first.day}-${first.stopIndex},${stops[1].info.stopIndex}`;
+  } else {
+    label = `D${first.day}-${first.stopIndex}+${stops.length - 1}`;
+  }
+
+  return {
+    stops,
+    label,
+    primaryInfo: first,
+    tooltipStops: `Stops: ${stops.map(s => `D${s.info.day}-${s.info.stopIndex}`).join(', ')}`,
+  };
 }

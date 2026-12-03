@@ -26,8 +26,17 @@ const GEOCODE_TIMEOUT_MS = 15000;
 const ROAD_DETOUR_FACTOR = 1.3;
 const ESTIMATED_SPEED_MPH = 45;
 
-async function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal?.aborted) { resolve(); return; }
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
 }
 
 function isAbortError(error: unknown): boolean {
@@ -42,10 +51,16 @@ function isAbortError(error: unknown): boolean {
 async function fetchJson(
   url: string,
   timeoutMs: number,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  outerSignal?: AbortSignal
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const forwardAbort = () => controller?.abort();
+  if (outerSignal) {
+    if (outerSignal.aborted) forwardAbort();
+    else outerSignal.addEventListener('abort', forwardAbort, { once: true });
+  }
   try {
     const response = await fetch(url, controller ? { ...init, signal: controller.signal } : init);
     if (!response.ok) {
@@ -54,6 +69,7 @@ async function fetchJson(
     return { ok: true, status: response.status, data: await response.json() };
   } finally {
     if (timer) clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', forwardAbort);
   }
 }
 
@@ -211,8 +227,10 @@ export interface RouteGeometry {
 }
 
 export async function getRouteGeometry(
-  locations: Location[]
+  locations: Location[],
+  options: { signal?: AbortSignal } = {}
 ): Promise<RouteGeometry | null> {
+  const { signal } = options;
   if (locations.length < 2) {
     return null;
   }
@@ -223,12 +241,13 @@ export async function getRouteGeometry(
   const url = `${OSRM_SERVER}/route/v1/driving/${toCoordinatePath(locations)}?overview=full&geometries=geojson`;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    if (signal?.aborted) return null;
     try {
-      const { ok, status, data } = await fetchJson(url, ROUTE_TIMEOUT_MS);
+      const { ok, status, data } = await fetchJson(url, ROUTE_TIMEOUT_MS, {}, signal);
 
       if (status === 429) {
         if (attempt < MAX_ATTEMPTS) {
-          await sleep(2000);
+          await sleep(2000, signal);
           continue;
         }
         return null;
@@ -252,10 +271,10 @@ export async function getRouteGeometry(
       };
     } catch (error) {
       if (isAbortError(error) || attempt === MAX_ATTEMPTS) {
-        console.warn('[OSRM] Route geometry unavailable:', error);
+        if (!signal?.aborted) console.warn('[OSRM] Route geometry unavailable:', error);
         return null;
       }
-      await sleep(1000);
+      await sleep(1000, signal);
     }
   }
 

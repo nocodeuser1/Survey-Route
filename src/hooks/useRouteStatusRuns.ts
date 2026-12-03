@@ -147,12 +147,23 @@ export function useRouteStatusRuns({
   }, [facilitiesByName, result]);
   const plannedStopsSignature = useMemo(() => JSON.stringify(plannedStops), [plannedStops]);
 
-  const adoptScope = useCallback((scope: RouteStatusScope, run: RouteStatusRun, stops: RouteStatusRunStop[]) => {
-    setRunsByScope(current => ({ ...current, [scope]: run }));
-    setStopsByScope(current => ({ ...current, [scope]: stops }));
-    setResolvedIdentityByScope(current => ({ ...current, [scope]: identityKey }));
-    if (accountId && routePlanId) writeCache({ version: 2, accountId, routePlanId, teamNumber, scope, run, stops });
-  }, [accountId, identityKey, routePlanId, teamNumber]);
+  // Patch one Plan stop on the newest stop list (never a stale closure copy),
+  // and only while that list and this route's cache still belong to `run`, so
+  // overlapping taps don't overwrite each other and a response that lands after
+  // a route/team switch can't write a foreign list.
+  const patchPlanStop = useCallback((run: RouteStatusRun, facilityId: string,
+    status: PlanRouteRunStop['status'], completedAt: string | null) => {
+    const apply = (stops: RouteStatusRunStop[]) => stops.map(stop => stop.facility_id === facilityId
+      ? { ...stop, status, completed_at: completedAt } : stop);
+    setStopsByScope(current => (
+      current.spcc_plan.length > 0 && current.spcc_plan.every(stop => stop.route_run_id === run.id)
+        ? { ...current, spcc_plan: apply(current.spcc_plan) }
+        : current));
+    if (accountId && routePlanId) {
+      const cached = readCache(accountId, routePlanId, teamNumber, 'spcc_plan');
+      if (cached?.run.id === run.id) writeCache({ ...cached, stops: apply(cached.stops) });
+    }
+  }, [accountId, routePlanId, teamNumber]);
 
   const queuePendingInspectionCompletion = useCallback((pending: PendingInspectionRouteCompletion) => {
     setPendingInspectionCompletions(current => {
@@ -343,12 +354,7 @@ export function useRouteStatusRuns({
         plannedStops,
       });
       const status: PlanRouteRunStop['status'] = completed ? 'completed' : 'pending';
-      if (run) {
-        const next = stopsByScope.spcc_plan.map(stop => stop.facility_id === facilityId
-          ? { ...stop, status, completed_at: completed ? occurredAt : null }
-          : stop);
-        adoptScope('spcc_plan', run, next);
-      }
+      if (run) patchPlanStop(run, facilityId, status, completed ? occurredAt : null);
       if (completed && onFacilityPatch) {
         const zonedNow = nowInAccountTimeZone();
         onFacilityPatch(facilityId, {
@@ -381,10 +387,7 @@ export function useRouteStatusRuns({
       });
       if (saveError) throw saveError;
       const status: PlanRouteRunStop['status'] = data?.status === 'completed' ? 'completed' : 'pending';
-      const next = stopsByScope.spcc_plan.map(stop => stop.facility_id === facilityId
-        ? { ...stop, status, completed_at: status === 'completed' ? data?.completed_at || occurredAt : null }
-        : stop);
-      adoptScope('spcc_plan', run, next);
+      patchPlanStop(run, facilityId, status, status === 'completed' ? data?.completed_at || occurredAt : null);
       if (status === 'completed' && onFacilityPatch) onFacilityPatch(facilityId, {
         photos_taken: true, field_visit_date: data?.field_visit_date, field_visit_time: data?.field_visit_time,
       });
@@ -397,9 +400,10 @@ export function useRouteStatusRuns({
       void reload();
       return false;
     } finally {
-      setSavingFacilityIdByScope(current => ({ ...current, spcc_plan: undefined }));
+      // Only clear the slot if it still holds this stop; a newer tap owns it otherwise.
+      setSavingFacilityIdByScope(current => (current.spcc_plan === facilityId ? { ...current, spcc_plan: undefined } : current));
     }
-  }, [accountId, adoptScope, facilities, isOnline, onFacilityPatch, plannedStops, reload, routePlanId, runsByScope.spcc_plan, startPlanRun, stopsByScope.spcc_plan, teamNumber]);
+  }, [accountId, facilities, isOnline, onFacilityPatch, patchPlanStop, plannedStops, reload, routePlanId, runsByScope.spcc_plan, startPlanRun, teamNumber]);
 
   const completeInspectionStop = useCallback(async (
     facilityId: string,

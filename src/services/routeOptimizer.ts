@@ -38,6 +38,10 @@ export interface DailyRoute {
   endTime: string;
   lastFacilityDepartureTime: string;
   segments: RouteSegment[];
+  /** Per-day "leave the last site for home base by" cut-off ("HH:MM"), set
+   *  from the route list. Saved in plan_data so it survives reloads and
+   *  follows its day when days renumber. Absent/null = no cut-off. */
+  returnBy?: string | null;
 }
 
 export interface RouteSegment {

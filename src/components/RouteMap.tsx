@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
 import ModalPortal from './ModalPortal';
 import { createPortal } from 'react-dom';
 import L from 'leaflet';
@@ -8,6 +8,7 @@ import { OptimizationResult } from '../services/routeOptimizer';
 import { HomeBase, supabase, UserSettings, Inspection, Facility, PlanRouteRunStop, RouteStatusScope, LDARLeak, SPCCPlan, LDARFacilityInventory } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { getRouteGeometry } from '../services/osrm';
+import { getRouteDayColor } from '../utils/routeDayColors';
 import { isFacilityInspectionCurrent } from '../utils/inspectionUtils';
 import { getRouteStatusRenderModel } from '../utils/routeStatus';
 import { getSPCCPlanStatus } from '../utils/spccStatus';
@@ -39,11 +40,13 @@ import {
 } from '../utils/mapStatusEngine';
 import {
   buildMapLocationGroups,
+  summarizeGroupRouteStops,
   type MapLocationGroup,
 } from '../utils/mapFacilityGrouping';
 import { useAuth } from '../contexts/AuthContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { requestMapLocation } from '../utils/mapLocation';
+import { newestCompletedAt } from '../utils/inspectionDeviceBackup';
 import {
   cacheAccountLdarLeaks,
   cacheAccountSpccPlans,
@@ -100,9 +103,14 @@ interface RouteMapProps {
   homeBase: HomeBase | null;
   nextRouteDayNumber?: number;
   selectedDay?: number | null;
-  onReassignFacility?: (facilityIndex: number, fromDay: number, toDay: number) => void;
-  onBulkReassignFacilities?: (facilityKeys: string[], toDay: number) => void;
-  onRemoveFacilityFromRoute?: (facilityIndex: number, fromDay: number) => boolean | Promise<boolean>;
+  /** Resolves true once the move is saved. facilityId is passed whenever the stop has one. */
+  onReassignFacility?: (facilityIndex: number, fromDay: number, toDay: number, facilityId?: string) => boolean | Promise<boolean>;
+  onBulkReassignFacilities?: (facilityKeys: string[], toDay: number) => boolean | Promise<boolean>;
+  onRemoveFacilityFromRoute?: (facilityIndex: number, fromDay: number, facilityId?: string) => boolean | Promise<boolean>;
+  /** True while a whole-plan route write is in flight; route-changing controls are disabled. */
+  isRouteEditing?: boolean;
+  /** Bump to re-fetch SPCC plans and LDAR leaks without remounting the map. */
+  domainRefreshToken?: number;
   isFullScreen?: boolean;
   onUpdateRoute?: () => void;
   accountId?: string;
@@ -130,7 +138,8 @@ interface RouteMapProps {
   onClearTargetCoords?: () => void;
   onFacilityPatch?: (id: string, patch: Record<string, any>) => void;
   onAddFacilityToRoute?: (facilityId: string) => boolean | Promise<boolean>;
-  onAddFacilitiesToRoute?: (facilityIds: string[]) => void | Promise<void>;
+  /** Only a true result counts as saved. */
+  onAddFacilitiesToRoute?: (facilityIds: string[]) => boolean | void | Promise<boolean | void>;
   navigationMode?: boolean;
   onNavigationModeChange?: (enabled: boolean) => void;
   onInspectionFormActiveChange?: (active: boolean) => void;
@@ -159,33 +168,6 @@ interface RouteMapProps {
   planRouteSavingFacilityId?: string | null;
 }
 
-const COLORS = [
-  '#3B82F6', // Blue
-  '#EF4444', // Red
-  '#10B981', // Green
-  '#F59E0B', // Amber
-  '#EC4899', // Pink
-  '#14B8A6', // Teal
-  '#F97316', // Orange
-  '#06B6D4', // Cyan
-  '#84CC16', // Lime
-  '#F43F5E', // Rose
-  '#0EA5E9', // Sky Blue
-  '#22C55E', // Bright Green
-  '#EAB308', // Yellow
-  '#D946EF', // Fuchsia (light purple acceptable)
-  '#FB923C', // Light Orange
-  '#2DD4BF', // Bright Teal
-  '#4ADE80', // Light Green
-  '#FBBF24', // Light Yellow
-  '#F472B6', // Light Pink
-  '#38BDF8', // Light Sky Blue
-  '#A3E635', // Bright Lime
-  '#DC2626', // Dark Red
-  '#059669', // Dark Green
-  '#EA580C', // Dark Orange
-];
-
 type RouteFacilityIdentity = {
   id?: string;
   name: string;
@@ -211,7 +193,87 @@ function findCurrentFacilityForRouteStop(
 const FOLLOW_START_ZOOM = 16;
 const FOLLOW_PAUSE_MS = 20_000;
 
-export default function RouteMap({ result, homeBase, nextRouteDayNumber, selectedDay = null, onReassignFacility, onBulkReassignFacilities, onRemoveFacilityFromRoute, isFullScreen = false, onUpdateRoute, accountId, settings, inspections = [], completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false, hideExternallyCompleted: false, hideCurrentLdar: false }, facilities = [], userId, teamNumber = 1, onFacilitiesChange, onFacilityPatch, onAddFacilityToRoute, onAddFacilitiesToRoute, onShowOnMap, targetCoords, onNavigateToView, onToggleHideCompleted, onToggleMarkerScope, onEnterFullscreen, onExitFullscreen, onClearTargetCoords, navigationMode: externalNavigationMode, onNavigationModeChange, onInspectionFormActiveChange, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, onManualInspectionCompletion, triggerFitBounds, onEditFacility, locationTracking: externalLocationTracking, onLocationTrackingChange, surveyType = 'all', surveyTypeKind, showOnlyRouteFacilities = false, planRouteStopsByFacilityId, routeStatusStopsByScope, routeStatusRunInitialized }: RouteMapProps) {
+// At this zoom and below, nearby markers merge into pixel-radius clusters, so
+// every zoom step re-clusters. Above it markers stand alone and a zoom step
+// needs no rebuild.
+const CLUSTER_MAX_ZOOM = 11;
+
+type RouteLinePoint = { latitude: number; longitude: number };
+type RouteLineSpec = { day: number; locations: RouteLinePoint[] };
+
+// Road geometry already fetched this session, keyed by the coordinate path.
+// Module level so it survives remounts and the separate fullscreen map.
+// Bounded: a full-detail day can hold thousands of points.
+const ROAD_GEOMETRY_CACHE_LIMIT = 50;
+const roadGeometryCache = new Map<string, [number, number][]>();
+function roadGeometryKey(locations: RouteLinePoint[]): string {
+  return locations.map(l => `${l.longitude},${l.latitude}`).join(';');
+}
+function readRoadGeometry(key: string): [number, number][] | undefined {
+  const hit = roadGeometryCache.get(key);
+  if (hit) {
+    roadGeometryCache.delete(key);
+    roadGeometryCache.set(key, hit);
+  }
+  return hit;
+}
+function storeRoadGeometry(key: string, coords: [number, number][]): void {
+  roadGeometryCache.delete(key);
+  roadGeometryCache.set(key, coords);
+  while (roadGeometryCache.size > ROAD_GEOMETRY_CACHE_LIMIT) {
+    const oldest = roadGeometryCache.keys().next().value;
+    if (oldest === undefined) break;
+    roadGeometryCache.delete(oldest);
+  }
+}
+
+// The public OSRM server asks for about one request a second. Geometry
+// requests go one at a time with at least this gap, across every map.
+const ROAD_GEOMETRY_GAP_MS = 1100;
+let lastRoadGeometryRequestAt = 0;
+function waitForRoadGeometrySlot(signal: AbortSignal): Promise<void> {
+  const wait = lastRoadGeometryRequestAt + ROAD_GEOMETRY_GAP_MS - Date.now();
+  if (wait <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, wait);
+    signal.addEventListener('abort', done);
+  });
+}
+
+/**
+ * Place a popover anchored at (x, y): above the point when it fits, otherwise
+ * below; clamped inside the viewport. Returns the box's top-left and how far
+ * the arrow sits from the box's centre.
+ */
+function placeAnchoredPopover(
+  anchor: { x: number; y: number },
+  size: { width: number; height: number },
+  viewport: { width: number; height: number },
+  margins: { top: number; bottom: number; side: number; gap: number },
+): { left: number; top: number; arrowOffset: number; below: boolean } {
+  const half = size.width / 2;
+  const minCenter = margins.side + half;
+  const maxCenter = viewport.width - margins.side - half;
+  const center = minCenter > maxCenter
+    ? viewport.width / 2
+    : Math.min(maxCenter, Math.max(minCenter, anchor.x));
+  const above = anchor.y - margins.gap - size.height >= margins.top;
+  let top = above ? anchor.y - margins.gap - size.height : anchor.y + margins.gap;
+  if (!above) {
+    top = Math.min(top, viewport.height - margins.bottom - size.height);
+    top = Math.max(margins.top, top);
+  }
+  const arrowLimit = Math.max(0, half - 16);
+  const arrowOffset = Math.max(-arrowLimit, Math.min(arrowLimit, anchor.x - center));
+  return { left: center - half, top, arrowOffset, below: !above };
+}
+
+export default function RouteMap({ result, homeBase, nextRouteDayNumber, selectedDay = null, onReassignFacility, onBulkReassignFacilities, onRemoveFacilityFromRoute, isRouteEditing = false, domainRefreshToken, isFullScreen = false, onUpdateRoute, accountId, settings, inspections = [], completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false, hideExternallyCompleted: false, hideCurrentLdar: false }, facilities = [], userId, teamNumber = 1, onFacilitiesChange, onFacilityPatch, onAddFacilityToRoute, onAddFacilitiesToRoute, onShowOnMap, targetCoords, onNavigateToView, onToggleHideCompleted, onToggleMarkerScope, onEnterFullscreen, onExitFullscreen, onClearTargetCoords, navigationMode: externalNavigationMode, onNavigationModeChange, onInspectionFormActiveChange, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, onManualInspectionCompletion, triggerFitBounds, onEditFacility, locationTracking: externalLocationTracking, onLocationTrackingChange, surveyType = 'all', surveyTypeKind, showOnlyRouteFacilities = false, planRouteStopsByFacilityId, routeStatusStopsByScope, routeStatusRunInitialized }: RouteMapProps) {
   const { user } = useAuth();
   const canAccessLdarMode = canUserAccessLdarMode(user?.email);
   const { isOnline } = useOnlineStatus();
@@ -338,7 +400,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     return () => {
       cancelled = true;
     };
-  }, [accountId, isOnline, canAccessLdarMode, facilities.length]);
+  }, [accountId, isOnline, canAccessLdarMode, facilities.length, domainRefreshToken]);
 
   const leaksByFacilityId = useMemo(() => {
     const map = new Map<string, LDARLeak[]>();
@@ -451,6 +513,9 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   const lastFitBoundsTriggerRef = useRef(triggerFitBounds);
   const savedMapViewRef = useRef<{ center: L.LatLng; zoom: number } | null>(null);
   const mapViewRestoreTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Leaflet movestart..moveend: a fly, pan, zoom or drag owns the view, and a
+  // marker rebuild must not save or restore a view in the middle of it.
+  const mapMovingRef = useRef(false);
   const wasFullScreenRef = useRef(isFullScreen);
   const justNavigatedRef = useRef(false);
   const [selectionMode, setSelectionMode] = useState(false);
@@ -458,9 +523,19 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   // each rebuilt day and can repeat across days, which previously caused one
   // selected marker to move a different stop carrying the same index.
   const [selectedFacilities, setSelectedFacilities] = useState<Set<string>>(new Set());
-  const [bulkTargetDay, setBulkTargetDay] = useState<number>(1);
+  // null = nothing picked; the selection bar falls back to the first visible day.
+  const [bulkTargetDay, setBulkTargetDay] = useState<number | null>(null);
+  const [isBulkApplying, setIsBulkApplying] = useState(false);
   const [showRoadRoutes, setShowRoadRoutes] = useState(false);
   const [isLoadingRoutes, setIsLoadingRoutes] = useState(false);
+  // Saved Road Routes preference, per mount: load it once per account, and
+  // never let a late read or a failed save overwrite what the user chose.
+  const roadRoutesPrefRef = useRef<{
+    accountId: string | undefined;
+    loaded: boolean;
+    userChose: boolean;
+    pendingSave: boolean | null;
+  }>({ accountId, loaded: false, userChose: false, pendingSave: null });
   const [navigationTarget, setNavigationTarget] = useState<{ latitude: number; longitude: number; name: string } | null>(null);
   const [surveyFacility, setSurveyFacility] = useState<Facility | null>(null);
   const [spccPlanDetailFacility, setSpccPlanDetailFacility] = useState<Facility | null>(null);
@@ -487,7 +562,18 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   const [newFacilityLng, setNewFacilityLng] = useState('');
   const [addFacilityError, setAddFacilityError] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; facility: Facility } | null>(null);
+  const [contextMenuBusy, setContextMenuBusy] = useState(false);
+  const [contextMenuPlacement, setContextMenuPlacement] = useState<{ left: number; top: number; arrowOffset: number; below: boolean } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const isRouteEditingRef = useRef(isRouteEditing);
+  isRouteEditingRef.current = isRouteEditing;
+  const [isAddingFiltered, setIsAddingFiltered] = useState(false);
+  // Phones in landscape are too short for the exit button under the top-left
+  // control stack; it moves into the bottom-right button row instead.
+  const [isShortLandscape, setIsShortLandscape] = useState(() =>
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(orientation: landscape) and (max-height: 500px)').matches));
   const surveyTypeKindRef = useRef(effectiveKind);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -742,7 +828,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     const dayMap = new Map<string, { day: number; stopIndex: number; color: string; routeFacilityIndex?: number }>();
 
     visibleRoutes.forEach(route => {
-      const color = COLORS[(route.day - 1) % COLORS.length];
+      const color = getRouteDayColor(route.day);
       route.facilities.forEach((rf, idx) => {
         const resolved = findCurrentFacilityForRouteStop(rf, facilitiesById, facilities);
         const fid = resolved?.id || rf.id;
@@ -768,9 +854,53 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     return result.routes.map(r => ({
       day: r.day,
       count: r.facilities.length,
-      color: COLORS[(r.day - 1) % COLORS.length],
+      color: getRouteDayColor(r.day),
     }));
   }, [result]);
+
+  // Every stop on any day of the plan this map shows, resolved the same way as
+  // the markers, so a selected day can't hide stops routed on another day.
+  const allRouteFacilityIds = useMemo(() => {
+    const ids = new Set<string>();
+    result?.routes.forEach(route => route.facilities.forEach(rf => {
+      const fid = findCurrentFacilityForRouteStop(rf, facilitiesById, facilities)?.id || rf.id;
+      if (fid) ids.add(fid);
+    }));
+    return ids;
+  }, [result, facilitiesById, facilities]);
+
+  // What the route lines actually draw, as a string: one entry per visible day
+  // with home base and the active stops' current coordinates. The line effect
+  // keys on this, so zooming, selecting or an unrelated re-render never
+  // redraws (or re-downloads) a line whose path hasn't changed.
+  const routeLinesKey = useMemo(() => {
+    if (!result || !homeBase) return '[]';
+    const homeLat = Number(homeBase.latitude);
+    const homeLng = Number(homeBase.longitude);
+    if (!Number.isFinite(homeLat) || Math.abs(homeLat) > 90 ||
+      !Number.isFinite(homeLng) || Math.abs(homeLng) > 180) return '[]';
+    const home: RouteLinePoint = { latitude: homeLat, longitude: homeLng };
+    const specs: RouteLineSpec[] = [];
+    for (const route of visibleRoutes) {
+      const stops: RouteLinePoint[] = [];
+      for (const f of route.facilities) {
+        const latestData = findCurrentFacilityForRouteStop(f, facilitiesById, facilities);
+        if (latestData && completedFacilityIds.has(latestData.id)) continue;
+        if (latestData && (
+          latestData.day_assignment === -1 ||
+          latestData.day_assignment === -2 ||
+          latestData.status === 'sold'
+        )) continue;
+        stops.push({
+          latitude: Number(latestData?.latitude ?? f.latitude),
+          longitude: Number(latestData?.longitude ?? f.longitude),
+        });
+      }
+      if (stops.length === 0) continue;
+      specs.push({ day: route.day, locations: [home, ...stops, home] });
+    }
+    return JSON.stringify(specs);
+  }, [result, homeBase, visibleRoutes, facilitiesById, facilities, completedFacilityIds]);
 
   const focusedSeedSet = useMemo(
     () => new Set(focusedSeedFacilityIds),
@@ -808,6 +938,12 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     result,
     visibleRouteFacilityIds,
   ]);
+
+  // Filtered facilities that "Add Filtered to Route" would actually add.
+  const routeableFilteredIds = useMemo(
+    () => visibleMappedFacilities.filter(f => !allRouteFacilityIds.has(f.id)).map(f => f.id),
+    [visibleMappedFacilities, allRouteFacilityIds],
+  );
 
   const locationGroups = useMemo(
     () =>
@@ -1284,11 +1420,45 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     focusLocationGroup,
   ]);
 
-  // Load road routes preference from user settings
-  useEffect(() => {
-    const loadRoadRoutesPreference = async () => {
-      if (!accountId || !isOnline) return;
+  // Save the Road Routes choice. A save that fails (or is made offline) is
+  // kept and retried on the next reconnect instead of being reverted by a
+  // later read of the old value.
+  const saveRoadRoutesPreference = async (value: boolean) => {
+    const pref = roadRoutesPrefRef.current;
+    const saveAccountId = pref.accountId;
+    if (!saveAccountId) return;
+    pref.pendingSave = value;
+    if (!navigator.onLine) return;
+    try {
+      const { error } = await supabase
+        .from('user_settings')
+        .update({ show_road_routes: value })
+        .eq('account_id', saveAccountId);
+      if (error) throw error;
+      if (roadRoutesPrefRef.current === pref && pref.pendingSave === value) pref.pendingSave = null;
+    } catch (error) {
+      console.error('Error saving road routes preference:', error);
+    }
+  };
+  const saveRoadRoutesPreferenceRef = useRef(saveRoadRoutesPreference);
+  saveRoadRoutesPreferenceRef.current = saveRoadRoutesPreference;
 
+  // Load the Road Routes preference once per account. isOnline stays a
+  // dependency so a map that mounted offline still loads it after reconnecting.
+  useEffect(() => {
+    if (roadRoutesPrefRef.current.accountId !== accountId) {
+      roadRoutesPrefRef.current = { accountId, loaded: false, userChose: false, pendingSave: null };
+    }
+    const pref = roadRoutesPrefRef.current;
+    if (!accountId || !isOnline) return;
+    if (pref.pendingSave !== null) {
+      void saveRoadRoutesPreferenceRef.current(pref.pendingSave);
+      return;
+    }
+    if (pref.loaded || pref.userChose) return;
+
+    let cancelled = false;
+    const loadRoadRoutesPreference = async () => {
       try {
         const { data, error } = await supabase
           .from('user_settings')
@@ -1297,16 +1467,22 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           .maybeSingle();
 
         if (error) throw error;
+        // A toggle made while this read was in flight wins.
+        if (cancelled || roadRoutesPrefRef.current !== pref || pref.userChose) return;
+        pref.loaded = true;
 
-        if (data && data.show_road_routes !== undefined) {
-          setShowRoadRoutes(data.show_road_routes);
+        if (data && data.show_road_routes !== undefined && data.show_road_routes !== null) {
+          setShowRoadRoutes(Boolean(data.show_road_routes));
         }
       } catch (err) {
         console.error('Error loading road routes preference:', err);
       }
     };
 
-    loadRoadRoutesPreference();
+    void loadRoadRoutesPreference();
+    return () => {
+      cancelled = true;
+    };
   }, [accountId, isOnline]);
 
   // Check if coordinates were updated when component becomes visible
@@ -1355,6 +1531,11 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
 
       // Guard against double-fire (e.g. touchend + click).
       if (btn.dataset.assigning === '1') return;
+      if (isRouteEditingRef.current) {
+        setAssignSuccessMsg('Failed: your last route change is still saving');
+        setTimeout(() => setAssignSuccessMsg(null), 3000);
+        return;
+      }
       btn.dataset.assigning = '1';
 
       try {
@@ -1390,6 +1571,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
 
   useEffect(() => {
     if (!mapContainerRef.current) return;
+    let removeDragZoomListeners: (() => void) | null = null;
 
     if (!mapRef.current) {
       mapRef.current = L.map(mapContainerRef.current, {
@@ -1485,34 +1667,70 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         }
       });
 
-      // Add double-tap-hold-drag zoom for mobile
-      let lastTapTime = 0;
+      // A move already under way (the fly back out of facility focus, a
+      // cluster fly-in, a drag) owns the view. The marker effect checks this
+      // so it never snapshots a mid-flight view and snaps back to it.
+      mapRef.current.on('movestart', () => { mapMovingRef.current = true; });
+      mapRef.current.on('moveend', () => { mapMovingRef.current = false; });
+
+      // Double-tap-hold-drag zoom for mobile. It engages only when a clean
+      // one-finger tap is followed quickly by another one-finger touch near
+      // it, so a staggered two-finger pinch or rotate, or rapid flick panning,
+      // is never mistaken for it.
+      const DOUBLE_TAP_MS = 300;
+      const TAP_SLOP_PX = 15;
+      const DOUBLE_TAP_SLOP_PX = 80;
       let isDraggingZoom = false;
       let dragStartY = 0;
       let dragStartZoom = 0;
+      // The current one-finger touch, kept only while it still qualifies as a tap.
+      let tapCandidate: { x: number; y: number; time: number } | null = null;
+      // Where and when the last clean tap lifted.
+      let lastTap: { x: number; y: number; time: number } | null = null;
 
       const mapElement = mapRef.current.getContainer();
 
-      mapElement.addEventListener('touchstart', (e: TouchEvent) => {
-        const now = Date.now();
-        const timeSinceLastTap = now - lastTapTime;
+      const endDragZoom = () => {
+        if (!isDraggingZoom) return;
+        isDraggingZoom = false;
+        mapRef.current?.dragging.enable();
+      };
 
-        if (timeSinceLastTap < 300 && timeSinceLastTap > 0) {
-          // Double tap detected
+      const handleDragZoomTouchStart = (e: TouchEvent) => {
+        if (e.touches.length !== 1) {
+          // A pinch or rotate: let Leaflet have it untouched.
+          endDragZoom();
+          tapCandidate = null;
+          lastTap = null;
+          return;
+        }
+        const touch = e.touches[0];
+        const now = Date.now();
+        const isSecondTap = Boolean(
+          lastTap &&
+          now - lastTap.time < DOUBLE_TAP_MS &&
+          Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) <= DOUBLE_TAP_SLOP_PX,
+        );
+        lastTap = null;
+        if (isSecondTap && mapRef.current) {
           e.preventDefault();
           isDraggingZoom = true;
-          dragStartY = e.touches[0].clientY;
-          dragStartZoom = mapRef.current!.getZoom();
-
+          dragStartY = touch.clientY;
+          dragStartZoom = mapRef.current.getZoom();
           // Disable map dragging temporarily
-          mapRef.current!.dragging.disable();
+          mapRef.current.dragging.disable();
+          tapCandidate = null;
+          return;
         }
+        tapCandidate = { x: touch.clientX, y: touch.clientY, time: now };
+      };
 
-        lastTapTime = now;
-      });
-
-      mapElement.addEventListener('touchmove', (e: TouchEvent) => {
+      const handleDragZoomTouchMove = (e: TouchEvent) => {
         if (isDraggingZoom) {
+          if (e.touches.length !== 1) {
+            endDragZoom();
+            return;
+          }
           e.preventDefault();
           const currentY = e.touches[0].clientY;
           const deltaY = dragStartY - currentY;
@@ -1521,15 +1739,29 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           const zoomChange = -deltaY / 100; // Sensitivity factor
           const newZoom = Math.max(1, Math.min(19, dragStartZoom + zoomChange));
 
-          mapRef.current!.setZoom(newZoom, { animate: false });
+          mapRef.current?.setZoom(newZoom, { animate: false });
+          return;
         }
-      });
+        if (tapCandidate) {
+          const touch = e.touches[0];
+          if (
+            e.touches.length !== 1 ||
+            !touch ||
+            Math.hypot(touch.clientX - tapCandidate.x, touch.clientY - tapCandidate.y) > TAP_SLOP_PX
+          ) {
+            tapCandidate = null;
+          }
+        }
+      };
 
-      mapElement.addEventListener('touchend', () => {
-        if (isDraggingZoom) {
-          isDraggingZoom = false;
-          // Re-enable map dragging
-          mapRef.current!.dragging.enable();
+      const handleDragZoomTouchEnd = (e: TouchEvent) => {
+        endDragZoom();
+        if (e.touches.length === 0) {
+          const now = Date.now();
+          lastTap = e.type === 'touchend' && tapCandidate && now - tapCandidate.time < DOUBLE_TAP_MS
+            ? { x: tapCandidate.x, y: tapCandidate.y, time: now }
+            : null;
+          tapCandidate = null;
         }
         // Fix for map disappearing after touch: force map to recalculate size
         setTimeout(() => {
@@ -1537,23 +1769,22 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
             mapRef.current.invalidateSize({ animate: false });
           }
         }, 50);
-      });
+      };
 
-      mapElement.addEventListener('touchcancel', () => {
-        if (isDraggingZoom) {
-          isDraggingZoom = false;
-          mapRef.current!.dragging.enable();
-        }
-        // Fix for map disappearing after touch: force map to recalculate size
-        setTimeout(() => {
-          if (mapRef.current) {
-            mapRef.current.invalidateSize({ animate: false });
-          }
-        }, 50);
-      });
+      mapElement.addEventListener('touchstart', handleDragZoomTouchStart, { passive: false });
+      mapElement.addEventListener('touchmove', handleDragZoomTouchMove, { passive: false });
+      mapElement.addEventListener('touchend', handleDragZoomTouchEnd);
+      mapElement.addEventListener('touchcancel', handleDragZoomTouchEnd);
+      removeDragZoomListeners = () => {
+        mapElement.removeEventListener('touchstart', handleDragZoomTouchStart);
+        mapElement.removeEventListener('touchmove', handleDragZoomTouchMove);
+        mapElement.removeEventListener('touchend', handleDragZoomTouchEnd);
+        mapElement.removeEventListener('touchcancel', handleDragZoomTouchEnd);
+      };
     }
 
     return () => {
+      removeDragZoomListeners?.();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -1890,14 +2121,25 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetCoords, mapReady, cancelPendingLocationRequest]);
 
+  // Primitive copies, so a fresh-but-equal object from the parent on every
+  // render doesn't rebuild every marker.
+  const inspectionRunInitialized = routeStatusRunInitialized?.spcc_inspection ?? false;
+  const planRunInitialized = routeStatusRunInitialized?.spcc_plan ?? Boolean(planRouteStopsByFacilityId);
+  const ldarRunInitialized = routeStatusRunInitialized?.ldar ?? false;
+  // Clustering is per pixel distance, so every zoom up to CLUSTER_MAX_ZOOM
+  // regroups; above it a zoom step changes nothing the markers show.
+  const clusterZoom = mapZoom <= CLUSTER_MAX_ZOOM ? mapZoom : CLUSTER_MAX_ZOOM + 1;
+
   useEffect(() => {
     const map = mapRef.current;
     if (!mapReady || !map) return;
 
-    let cancelled = false;
+    // A move already under way owns the view: saving it mid-flight and
+    // re-setting it 50ms later would cancel that move.
+    const viewInMotion = mapMovingRef.current;
 
     // Save current map view before updating markers (skip on initial load or when focused/navigating)
-    if (!initialLoadRef.current && !targetCoords && !focusedGroup) {
+    if (!initialLoadRef.current && !targetCoords && !focusedGroup && !viewInMotion) {
       savedMapViewRef.current = {
         center: map.getCenter(),
         zoom: map.getZoom(),
@@ -1950,44 +2192,54 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       !focusedGroup &&
       !selectionMode &&
       !navigationMode &&
-      mapZoom <= 11 &&
+      clusterZoom <= CLUSTER_MAX_ZOOM &&
       locationGroups.length > 1;
 
     const renderGroupMarker = (group: MapLocationGroup, dimmed: boolean) => {
       const primary = group.primaryFacility;
+      // The routed stop this pad stands for: the primary if it is routed,
+      // otherwise the first routed member. The context menu acts on it.
       const routeFacilityMatch =
         routeDayByFacilityId.has(primary.id)
           ? primary
           : group.facilities.find(f => routeDayByFacilityId.has(f.id)) ?? primary;
-      const routeInfo = routeDayByFacilityId.get(routeFacilityMatch.id);
+      // Every routed member of the pad, for the label, colour and check mark.
+      const routeSummary = summarizeGroupRouteStops(group, routeDayByFacilityId);
+      const routeInfo = routeSummary.primaryInfo ?? undefined;
 
       let showRouteCheck = false;
       let isExternalCompletion = false;
       if (routeInfo) {
-        const facInspections = inspectionsByFacilityId.get(routeFacilityMatch.id) || [];
-        const hasCompletedInspection = isFacilityInspectionCurrent(routeFacilityMatch, facInspections);
-        isExternalCompletion = routeFacilityMatch.spcc_completion_type === 'external' && hasCompletedInspection;
-        const planResult = getSPCCPlanStatus(routeFacilityMatch);
-        const hasValidSPCCPlan = planResult.status === 'valid' || planResult.status === 'recertified';
-        const hasCurrentLdarCompliance = Boolean(
-          includeLdarInRouteStatus && !facilityNeedsLdarAttention(routeFacilityMatch),
-        );
-        const routeStatusModel = getRouteStatusRenderModel({
-          surveyTypeKind: effectiveKind,
-          isCurrentRouteStop: true,
-          inspectionRunInitialized: routeStatusRunInitialized?.spcc_inspection ?? false,
-          planRunInitialized: routeStatusRunInitialized?.spcc_plan ?? Boolean(planRouteStopsByFacilityId),
-          ldarRunInitialized: includeLdarInRouteStatus ? (routeStatusRunInitialized?.ldar ?? false) : false,
-          inspectionStop: routeStatusStopsByScope?.spcc_inspection.get(routeFacilityMatch.id),
-          planStop:
-            routeStatusStopsByScope?.spcc_plan.get(routeFacilityMatch.id) ??
-            planRouteStopsByFacilityId?.get(routeFacilityMatch.id),
-          ldarStop: includeLdarInRouteStatus ? routeStatusStopsByScope?.ldar?.get(routeFacilityMatch.id) : undefined,
-          inspectionComplianceCurrent: hasCompletedInspection,
-          planComplianceCurrent: hasValidSPCCPlan,
-          ldarComplianceCurrent: hasCurrentLdarCompliance,
-        });
-        showRouteCheck = routeStatusModel.showRouteCheck;
+        // A pad with several stops is only "done" when every one of them is.
+        showRouteCheck = true;
+        let allExternal = true;
+        for (const { facility: stopFacility } of routeSummary.stops) {
+          const facInspections = inspectionsByFacilityId.get(stopFacility.id) || [];
+          const hasCompletedInspection = isFacilityInspectionCurrent(stopFacility, facInspections);
+          const planResult = getSPCCPlanStatus(stopFacility);
+          const hasValidSPCCPlan = planResult.status === 'valid' || planResult.status === 'recertified';
+          const hasCurrentLdarCompliance = Boolean(
+            includeLdarInRouteStatus && !facilityNeedsLdarAttention(stopFacility),
+          );
+          const routeStatusModel = getRouteStatusRenderModel({
+            surveyTypeKind: effectiveKind,
+            isCurrentRouteStop: true,
+            inspectionRunInitialized,
+            planRunInitialized,
+            ldarRunInitialized: includeLdarInRouteStatus ? ldarRunInitialized : false,
+            inspectionStop: routeStatusStopsByScope?.spcc_inspection.get(stopFacility.id),
+            planStop:
+              routeStatusStopsByScope?.spcc_plan.get(stopFacility.id) ??
+              planRouteStopsByFacilityId?.get(stopFacility.id),
+            ldarStop: includeLdarInRouteStatus ? routeStatusStopsByScope?.ldar?.get(stopFacility.id) : undefined,
+            inspectionComplianceCurrent: hasCompletedInspection,
+            planComplianceCurrent: hasValidSPCCPlan,
+            ldarComplianceCurrent: hasCurrentLdarCompliance,
+          });
+          if (!routeStatusModel.showRouteCheck) showRouteCheck = false;
+          if (!(stopFacility.spcc_completion_type === 'external' && hasCompletedInspection)) allExternal = false;
+        }
+        isExternalCompletion = showRouteCheck && allExternal;
       }
 
       const isManuallyRemoved = primary.day_assignment === -2 && !routeInfo;
@@ -2008,8 +2260,10 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>'
         : showRouteCheck && routeInfo
           ? '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>'
-          : mapFilter.colorMode === 'route_day' && routeInfo
-            ? `D${routeInfo.day}-${routeInfo.stopIndex}`
+          : mapFilter.colorMode === 'route_day' && routeInfo && routeSummary.label
+            ? routeSummary.label.length > 5
+              ? `<span style="font-size:9px;letter-spacing:-0.2px;">${routeSummary.label}</span>`
+              : routeSummary.label
             : wellDropletSvg;
 
       const completionBorderColor = isExternalCompletion ? '#EAB308' : '#3B82F6';
@@ -2068,7 +2322,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
 
       if (!dimmed) {
         marker.bindTooltip(
-          `${escapeHtml(primary.name)}${group.subUnitCount > 0 ? ` (+${group.subUnitCount})` : ''}`,
+          `${escapeHtml(primary.name)}${group.subUnitCount > 0 ? ` (+${group.subUnitCount})` : ''}${routeSummary.stops.length > 1 ? `<br>${escapeHtml(routeSummary.tooltipStops)}` : ''}`,
           { direction: 'top', offset: [0, -14] },
         );
       }
@@ -2095,42 +2349,67 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         );
       });
 
-      // Preserve desktop right-click and mobile long-press for Remove/Restore from Route
+      // Preserve desktop right-click and mobile long-press for Remove/Restore
+      // from Route. The menu acts on the routed stop, not the pad's primary,
+      // so it never marks an unrouted sibling as removed.
       marker.on('contextmenu', (e) => {
         L.DomEvent.stopPropagation(e as any);
         L.DomEvent.preventDefault(e as any);
         setContextMenu({
           x: (e.originalEvent as MouseEvent).clientX,
           y: (e.originalEvent as MouseEvent).clientY,
-          facility: primary,
+          facility: routeFacilityMatch,
         });
       });
 
       const markerElement = marker.getElement();
       if (markerElement) {
+        // Long-press: a still finger for 600ms. Small jitter (under 10px) is
+        // allowed, since iOS WKWebView has no native contextmenu fallback.
+        let pressStart: { x: number; y: number } | null = null;
+        let longPressFired = false;
+        const clearLongPress = () => {
+          if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+        };
         markerElement.addEventListener('touchstart', (e) => {
+          clearLongPress();
+          longPressFired = false;
+          pressStart = null;
+          const touches = (e as TouchEvent).touches;
+          if (touches.length !== 1) return;
+          const start = { x: touches[0].clientX, y: touches[0].clientY };
+          pressStart = start;
           longPressTimerRef.current = setTimeout(() => {
-            const touch = (e as TouchEvent).touches[0];
-            if (touch) {
-              setContextMenu({
-                x: touch.clientX,
-                y: touch.clientY,
-                facility: primary,
-              });
-            }
+            longPressTimerRef.current = null;
+            longPressFired = true;
+            setContextMenu({ x: start.x, y: start.y, facility: routeFacilityMatch });
           }, 600);
         });
-        markerElement.addEventListener('touchmove', () => {
-          if (longPressTimerRef.current) {
-            clearTimeout(longPressTimerRef.current);
-            longPressTimerRef.current = null;
+        markerElement.addEventListener('touchmove', (e) => {
+          const touches = (e as TouchEvent).touches;
+          if (
+            !pressStart ||
+            touches.length !== 1 ||
+            Math.hypot(touches[0].clientX - pressStart.x, touches[0].clientY - pressStart.y) > 10
+          ) {
+            clearLongPress();
           }
         });
-        markerElement.addEventListener('touchend', () => {
-          if (longPressTimerRef.current) {
-            clearTimeout(longPressTimerRef.current);
-            longPressTimerRef.current = null;
+        markerElement.addEventListener('touchend', (e) => {
+          clearLongPress();
+          // The menu just opened under this finger: keep the synthetic click
+          // from closing it or also running the marker's tap action.
+          if (longPressFired) {
+            e.preventDefault();
+            longPressFired = false;
           }
+        });
+        markerElement.addEventListener('touchcancel', () => {
+          clearLongPress();
+          longPressFired = false;
         });
       }
 
@@ -2151,8 +2430,15 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       }
       const clusters: PixelCluster[] = [];
       const radiusPx = 58;
+      // In route-day colours a stop keeps its own day colour and stop number:
+      // only facilities that aren't on the route merge into clusters.
+      const keepRouteStopsSeparate = mapFilter.colorMode === 'route_day' && routeDayByFacilityId.size > 0;
 
       for (const group of locationGroups) {
+        if (keepRouteStopsSeparate && group.facilities.some(f => routeDayByFacilityId.has(f.id))) {
+          groupsToRenderIndividually.push(group);
+          continue;
+        }
         const pt = map.latLngToContainerPoint([group.latitude, group.longitude]);
         let matched: PixelCluster | null = null;
         for (const c of clusters) {
@@ -2292,84 +2578,6 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       }
     }
 
-    // Redraw route polylines ONLY when result & homeBase are available
-    polylinesRef.current.forEach(polyline => {
-      map.removeLayer(polyline);
-    });
-    polylinesRef.current.clear();
-
-    if (result && homeBase && homePoint) {
-      const drawRoutes = async () => {
-        for (const route of visibleRoutes) {
-          if (cancelled) return;
-          const color = COLORS[(route.day - 1) % COLORS.length];
-
-          const activeFacilities = route.facilities.filter(f => {
-            const latestData = findCurrentFacilityForRouteStop(f, facilitiesById, facilities);
-            if (latestData && completedFacilityIds.has(latestData.id)) return false;
-            if (!latestData) return true;
-            return (
-              latestData.day_assignment !== -1 &&
-              latestData.day_assignment !== -2 &&
-              latestData.status !== 'sold'
-            );
-          });
-          if (activeFacilities.length === 0) continue;
-
-          const facilitiesWithCurrentCoords = activeFacilities.map(f => {
-            const latestData = findCurrentFacilityForRouteStop(f, facilitiesById, facilities);
-            return {
-              latitude: Number(latestData?.latitude ?? f.latitude),
-              longitude: Number(latestData?.longitude ?? f.longitude),
-            };
-          });
-
-          let routeCoords: L.LatLngExpression[];
-          if (showRoadRoutes) {
-            const locations = [
-              { latitude: Number(homeBase.latitude), longitude: Number(homeBase.longitude) },
-              ...facilitiesWithCurrentCoords,
-              { latitude: Number(homeBase.latitude), longitude: Number(homeBase.longitude) },
-            ];
-            const geometry = await getRouteGeometry(locations);
-            if (cancelled) return;
-            if (geometry && geometry.coordinates.length > 0) {
-              routeCoords = geometry.coordinates as L.LatLngExpression[];
-            } else {
-              routeCoords = [
-                [Number(homeBase.latitude), Number(homeBase.longitude)],
-                ...facilitiesWithCurrentCoords.map(f => [f.latitude, f.longitude] as L.LatLngExpression),
-                [Number(homeBase.latitude), Number(homeBase.longitude)],
-              ];
-            }
-          } else {
-            routeCoords = [
-              [Number(homeBase.latitude), Number(homeBase.longitude)],
-              ...facilitiesWithCurrentCoords.map(f => [f.latitude, f.longitude] as L.LatLngExpression),
-              [Number(homeBase.latitude), Number(homeBase.longitude)],
-            ];
-          }
-
-          if (cancelled || !mapRef.current) return;
-          const polyline = L.polyline(routeCoords, {
-            color,
-            weight: 6,
-            opacity: 0.8,
-          }).addTo(mapRef.current);
-
-          polylinesRef.current.set(route.day, polyline);
-        }
-        if (!cancelled) setIsLoadingRoutes(false);
-      };
-
-      if (showRoadRoutes) {
-        setIsLoadingRoutes(true);
-      }
-      void drawRoutes();
-    } else {
-      setIsLoadingRoutes(false);
-    }
-
     // Default framing & view preservation
     const fitBoundsRequested =
       triggerFitBounds !== lastFitBoundsTriggerRef.current &&
@@ -2390,6 +2598,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       savedMapViewRef.current = null;
     } else if (
       savedMapViewRef.current &&
+      !viewInMotion &&
       !targetCoords &&
       !justNavigatedRef.current &&
       !locationTracking &&
@@ -2401,21 +2610,20 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       if (mapViewRestoreTimeoutRef.current) clearTimeout(mapViewRestoreTimeoutRef.current);
       mapViewRestoreTimeoutRef.current = setTimeout(() => {
         mapViewRestoreTimeoutRef.current = null;
-        if (mapRef.current === map && viewGeneration === locationRequestGenerationRef.current && savedView) {
+        if (
+          mapRef.current === map &&
+          viewGeneration === locationRequestGenerationRef.current &&
+          savedView &&
+          !mapMovingRef.current
+        ) {
           mapRef.current.setView(savedView.center, savedView.zoom, { animate: false });
         }
       }, 50);
     }
-
-    return () => {
-      cancelled = true;
-    };
   }, [
     mapReady,
-    mapZoom,
-    result,
+    clusterZoom,
     homeBase,
-    visibleRoutes,
     locationGroups,
     focusedGroup,
     focusedUnitId,
@@ -2426,12 +2634,8 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     evaluationsByFacilityId,
     routeDayByFacilityId,
     inspectionsByFacilityId,
-    completedFacilityIds,
-    facilitiesById,
-    facilities,
     selectionMode,
     selectedFacilities,
-    showRoadRoutes,
     triggerFitBounds,
     isFullScreen,
     locationTracking,
@@ -2439,10 +2643,84 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     targetCoords,
     planRouteStopsByFacilityId,
     routeStatusStopsByScope,
-    routeStatusRunInitialized,
+    inspectionRunInitialized,
+    planRunInitialized,
+    ldarRunInitialized,
     getFrameHomePoint,
     syncFrameCoverage,
   ]);
+
+  // Route lines, in their own layer. Keyed on the drawn path (routeLinesKey),
+  // not on zoom, selection or parent re-renders. Each day is drawn straight
+  // at once (or from cached road geometry), then swapped for the road shape
+  // as it arrives, one request at a time.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!mapReady || !map) return;
+
+    let specs: RouteLineSpec[] = [];
+    try {
+      specs = JSON.parse(routeLinesKey) as RouteLineSpec[];
+    } catch {
+      specs = [];
+    }
+
+    const controller = new AbortController();
+    let stopped = false;
+    const lines: L.Polyline[] = [];
+    const linesByDay = new Map<number, L.Polyline>();
+    const misses: Array<{ key: string; locations: RouteLinePoint[]; line: L.Polyline }> = [];
+
+    for (const spec of specs) {
+      const key = roadGeometryKey(spec.locations);
+      const cached = showRoadRoutes ? readRoadGeometry(key) : undefined;
+      const coords: L.LatLngExpression[] = cached ??
+        spec.locations.map(point => [point.latitude, point.longitude] as L.LatLngExpression);
+      const line = L.polyline(coords, {
+        color: getRouteDayColor(spec.day),
+        weight: 6,
+        opacity: 0.8,
+      }).addTo(map);
+      lines.push(line);
+      linesByDay.set(spec.day, line);
+      if (showRoadRoutes && !cached) misses.push({ key, locations: spec.locations, line });
+    }
+    // The zoomanim/zoomend handler redraws these through polylinesRef.
+    polylinesRef.current = linesByDay;
+
+    const shouldFetch = misses.length > 0 && isOnline;
+    setIsLoadingRoutes(shouldFetch);
+    if (shouldFetch) {
+      void (async () => {
+        try {
+          for (const miss of misses) {
+            await waitForRoadGeometrySlot(controller.signal);
+            if (stopped) return;
+            lastRoadGeometryRequestAt = Date.now();
+            const geometry = await getRouteGeometry(miss.locations, { signal: controller.signal });
+            if (stopped) return;
+            if (geometry && geometry.coordinates.length > 0) {
+              storeRoadGeometry(miss.key, geometry.coordinates);
+              miss.line.setLatLngs(geometry.coordinates as L.LatLngExpression[]);
+            }
+          }
+        } catch (error) {
+          if (!stopped) console.warn('[RouteMap] Road route geometry failed:', error);
+        } finally {
+          if (!stopped) setIsLoadingRoutes(false);
+        }
+      })();
+    }
+
+    return () => {
+      stopped = true;
+      controller.abort();
+      if (polylinesRef.current === linesByDay) polylinesRef.current = new Map();
+      if (mapRef.current === map) {
+        lines.forEach(line => map.removeLayer(line));
+      }
+    };
+  }, [mapReady, routeLinesKey, showRoadRoutes, isOnline]);
 
   // Copy coordinates to clipboard
   const handleCopyCoordinates = (latitude: number, longitude: number) => {
@@ -2611,6 +2889,31 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       </div>
     `;
 
+    // Wire the popup's buttons. They live in the content Leaflet rebuilds on
+    // every setPopupContent, so this runs on each open and after each update
+    // while open (fresh buttons, never a duplicate listener). The handlers
+    // read the latest fix at click time, not the one this popup was made with.
+    const attachUserPopupHandlers = () => {
+      const popupElement = userMarkerRef.current?.getPopup?.()?.getElement?.();
+      const copyBtn = popupElement?.querySelector<HTMLButtonElement>('#copy-coords-btn')
+        ?? document.getElementById('copy-coords-btn');
+      const addFacilityBtn = popupElement?.querySelector<HTMLButtonElement>('#add-facility-btn')
+        ?? document.getElementById('add-facility-btn');
+
+      copyBtn?.addEventListener('click', () => {
+        const here = userLocationRef.current;
+        if (!here) return;
+        handleCopyCoordinates(here.lat, here.lng);
+      });
+
+      addFacilityBtn?.addEventListener('click', () => {
+        const here = userLocationRef.current;
+        if (!here) return;
+        handleOpenAddFacility(here.lat, here.lng);
+        userMarkerRef.current?.closePopup();
+      });
+    };
+
     if (mapRef.current) {
       const userIcon = createUserIcon(navigationMode);
 
@@ -2618,6 +2921,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         userMarkerRef.current.setLatLng(latLng);
         userMarkerRef.current.setIcon(userIcon);
         userMarkerRef.current.setPopupContent(popupContent);
+        if (userMarkerRef.current.isPopupOpen?.()) attachUserPopupHandlers();
       } else {
         userMarkerRef.current = L.marker(latLng, {
           icon: userIcon,
@@ -2627,21 +2931,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           .bindPopup(popupContent);
 
         // Add click handlers after popup opens
-        userMarkerRef.current.on('popupopen', () => {
-          const copyBtn = document.getElementById('copy-coords-btn');
-          const addFacilityBtn = document.getElementById('add-facility-btn');
-
-          if (copyBtn) {
-            copyBtn.addEventListener('click', () => handleCopyCoordinates(latitude, longitude));
-          }
-
-          if (addFacilityBtn) {
-            addFacilityBtn.addEventListener('click', () => {
-              handleOpenAddFacility(latitude, longitude);
-              userMarkerRef.current?.closePopup();
-            });
-          }
-        });
+        userMarkerRef.current.on('popupopen', attachUserPopupHandlers);
       }
     }
   };
@@ -3573,23 +3863,80 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   const toggleRoadRouteVisibility = async () => {
     const nextValue = !showRoadRoutes;
     setShowRoadRoutes(nextValue);
-
-    if (accountId) {
-      try {
-        await supabase
-          .from('user_settings')
-          .update({ show_road_routes: nextValue })
-          .eq('account_id', accountId);
-      } catch (error) {
-        console.error('Error saving road routes preference:', error);
-      }
-    }
+    roadRoutesPrefRef.current.userChose = true;
+    await saveRoadRoutesPreference(nextValue);
   };
 
   const toggleMultiSelectMode = () => {
     setSelectionMode(current => !current);
     setSelectedFacilities(new Set());
+    setBulkTargetDay(null);
   };
+
+  useEffect(() => {
+    const query = window.matchMedia?.('(orientation: landscape) and (max-height: 500px)');
+    if (!query) return;
+    const sync = () => setIsShortLandscape(query.matches);
+    sync();
+    query.addEventListener?.('change', sync);
+    return () => query.removeEventListener?.('change', sync);
+  }, []);
+
+  // Context menu: a tap or click anywhere outside closes it, and so does
+  // Escape. Registered after it opens, so the press that opened it can't.
+  // Capture phase, so Leaflet can't swallow the event first.
+  const contextMenuOpen = Boolean(contextMenu);
+  useEffect(() => {
+    if (!contextMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!contextMenuRef.current?.contains(event.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      // Stops the fullscreen Escape handler from also exiting focus/fullscreen.
+      event.preventDefault();
+      setContextMenu(null);
+    };
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [contextMenuOpen]);
+
+  // Keep the context menu fully on screen: above the finger when it fits,
+  // otherwise below it, clamped to the sides and clear of the notch.
+  useLayoutEffect(() => {
+    if (!contextMenu) {
+      setContextMenuPlacement(null);
+      return;
+    }
+    const menu = contextMenuRef.current;
+    if (!menu) return;
+    const rect = menu.getBoundingClientRect();
+    let safeTop = 0;
+    let safeBottom = 0;
+    try {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);';
+      document.body.appendChild(probe);
+      const style = getComputedStyle(probe);
+      safeTop = parseFloat(style.paddingTop) || 0;
+      safeBottom = parseFloat(style.paddingBottom) || 0;
+      probe.remove();
+    } catch {
+      // ignore: no safe-area support
+    }
+    setContextMenuPlacement(placeAnchoredPopover(
+      { x: contextMenu.x, y: contextMenu.y },
+      { width: rect.width, height: rect.height },
+      { width: window.innerWidth, height: window.innerHeight },
+      { top: 8 + safeTop, bottom: 8 + safeBottom, side: 8, gap: 20 },
+    ));
+  }, [contextMenu]);
 
   useEffect(() => {
     if (!isFullScreen) return;
@@ -3659,12 +4006,50 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     showAddFacilityModal,
   ]);
 
-  const handleBulkReassign = () => {
-    if (selectedFacilities.size === 0 || !onBulkReassignFacilities) return;
+  // The bulk "Reassign to" target: the day the user picked if it still exists
+  // (or is the new-day slot), otherwise the first day this map shows. Derived
+  // at render so renumbered or team-filtered days can never send stops to a
+  // day the user can't see.
+  const bulkNewDayNumber = nextRouteDayNumber
+    ?? Math.max(0, ...(result?.routes.map(route => route.day) ?? [])) + 1;
+  const bulkValidTargetDays = new Set<number>([
+    ...(result?.routes.map(route => route.day) ?? []),
+    bulkNewDayNumber,
+  ]);
+  const effectiveBulkTargetDay: number | null =
+    bulkTargetDay !== null && bulkValidTargetDays.has(bulkTargetDay)
+      ? bulkTargetDay
+      : visibleRoutes[0]?.day ?? result?.routes[0]?.day ?? null;
 
-    onBulkReassignFacilities(Array.from(selectedFacilities), bulkTargetDay);
-    setSelectedFacilities(new Set());
-    setSelectionMode(false);
+  const handleBulkReassign = async () => {
+    if (
+      selectedFacilities.size === 0 ||
+      !onBulkReassignFacilities ||
+      effectiveBulkTargetDay === null ||
+      isRouteEditing ||
+      isBulkApplying
+    ) return;
+
+    const count = selectedFacilities.size;
+    const toDay = effectiveBulkTargetDay;
+    setIsBulkApplying(true);
+    let saved = false;
+    try {
+      saved = (await onBulkReassignFacilities(Array.from(selectedFacilities), toDay)) === true;
+    } catch (err) {
+      console.error('[RouteMap] Bulk reassign failed:', err);
+    } finally {
+      setIsBulkApplying(false);
+    }
+    if (saved) {
+      setSelectedFacilities(new Set());
+      setSelectionMode(false);
+      setBulkTargetDay(null);
+      setAssignSuccessMsg(`Moved ${count} facilit${count === 1 ? 'y' : 'ies'} to Day ${toDay}`);
+    } else {
+      setAssignSuccessMsg('Failed to move the selected facilities');
+    }
+    setTimeout(() => setAssignSuccessMsg(null), 3000);
   };
 
   const handleClearSelection = () => {
@@ -3774,6 +4159,8 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   };
 
   const handleRemoveFacility = async (facility: Facility) => {
+    if (isRouteEditing || contextMenuBusy) return;
+    setContextMenuBusy(true);
     try {
       // A routed stop is removed by the parent's atomic route+assignment save.
       // Never prewrite -2: an OSRM/RPC failure must leave the prior route and
@@ -3797,9 +4184,9 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         }
 
         if (facilityIndex !== null && facilityDay !== null) {
+          const removed = await onRemoveFacilityFromRoute(facilityIndex, facilityDay, facility.id);
+          if (removed !== true) throw new Error('The route could not be updated.');
           setContextMenu(null);
-          const removed = await onRemoveFacilityFromRoute(facilityIndex, facilityDay);
-          if (removed === false) throw new Error('The route could not be updated.');
           return;
         }
       }
@@ -3818,10 +4205,14 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     } catch (err) {
       console.error('Error removing facility from route:', err);
       alert('Failed to remove facility from route');
+    } finally {
+      setContextMenuBusy(false);
     }
   };
 
   const handleRestoreFacility = async (facility: Facility) => {
+    if (isRouteEditing || contextMenuBusy) return;
+    setContextMenuBusy(true);
     try {
       if (onAddFacilityToRoute) {
         const restored = await onAddFacilityToRoute(facility.id);
@@ -3844,8 +4235,22 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     } catch (err) {
       console.error('Error restoring facility to route:', err);
       alert('Failed to restore facility to route');
+    } finally {
+      setContextMenuBusy(false);
     }
   };
+
+  const exitFullscreenButton = (
+    <button
+      type="button"
+      onClick={exitFullscreenMap}
+      aria-label="Exit fullscreen map"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-md transition-colors hover:border-blue-500 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
+      title="Exit fullscreen map"
+    >
+      <Minimize2 className="h-5 w-5" aria-hidden="true" />
+    </button>
+  );
 
   return (
     <div className={isFullScreen ? "h-full flex flex-col relative" : "bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-hidden transition-colors duration-200"}>
@@ -3982,7 +4387,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                         <Route className={`h-4 w-4 ${showRoadRoutes ? 'text-green-600 dark:text-green-400' : 'text-gray-600 dark:text-gray-300'}`} />
                         <span className="text-gray-900 dark:text-white">Road Routes</span>
                         <span className="ml-auto text-xs text-gray-500 dark:text-gray-400">
-                          {showRoadRoutes ? 'On' : 'Off'}
+                          {isLoadingRoutes ? 'Loading…' : showRoadRoutes ? 'On' : 'Off'}
                         </span>
                       </button>
                       {onBulkReassignFacilities && (
@@ -4074,7 +4479,6 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                 title="Toggle actual road routes"
                 aria-label="Show road routes"
                 aria-pressed={showRoadRoutes}
-                disabled={isLoadingRoutes}
               >
                 <Route className="w-4 h-4" />
                 <span className="hidden sm:inline">{isLoadingRoutes ? 'Loading...' : 'Road Routes'}</span>
@@ -4153,8 +4557,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                         void toggleRoadRouteVisibility();
                         setShowMapToolsMenu(false);
                       }}
-                      disabled={isLoadingRoutes}
-                      className="flex min-h-11 w-full items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-gray-100 disabled:opacity-50 dark:hover:bg-gray-700"
+                      className="flex min-h-11 w-full items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-gray-100 dark:hover:bg-gray-700"
                       aria-pressed={showRoadRoutes}
                     >
                       <Route className={`h-4 w-4 ${showRoadRoutes ? 'text-green-600 dark:text-green-400' : 'text-gray-600 dark:text-gray-300'}`} />
@@ -4312,11 +4715,12 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
             </label>
             <div className="flex gap-2 flex-wrap">
               {result.routes.map(r => {
-                const color = COLORS[(r.day - 1) % COLORS.length];
-                const isSelected = bulkTargetDay === r.day;
+                const color = getRouteDayColor(r.day);
+                const isSelected = effectiveBulkTargetDay === r.day;
                 return (
                   <button
                     key={r.day}
+                    type="button"
                     onClick={() => setBulkTargetDay(r.day)}
                     className={`px-3 py-2 rounded-md text-sm font-semibold transition-all ${isSelected ? 'ring-2 ring-offset-2 ring-gray-800 scale-105' : 'hover:scale-105'
                       }`}
@@ -4332,12 +4736,12 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                 );
               })}
               {(() => {
-                const newDayNumber = nextRouteDayNumber
-                  ?? Math.max(0, ...result.routes.map(route => route.day)) + 1;
-                const color = COLORS[(newDayNumber - 1) % COLORS.length];
-                const isSelected = bulkTargetDay === newDayNumber;
+                const newDayNumber = bulkNewDayNumber;
+                const color = getRouteDayColor(newDayNumber);
+                const isSelected = effectiveBulkTargetDay === newDayNumber;
                 return (
                   <button
+                    type="button"
                     onClick={() => setBulkTargetDay(newDayNumber)}
                     className={`px-3 py-2 rounded-md text-sm font-semibold transition-all border-2 border-dashed ${isSelected ? 'ring-2 ring-offset-2 ring-gray-800 scale-105 border-gray-800' : 'hover:scale-105 border-gray-400'
                       }`}
@@ -4354,10 +4758,13 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
               })()}
             </div>
             <button
-              onClick={handleBulkReassign}
-              className="ml-4 min-h-11 px-4 py-1.5 bg-gray-500 text-white rounded-md hover:bg-gray-600 transition-colors text-sm font-semibold"
+              type="button"
+              onClick={() => void handleBulkReassign()}
+              disabled={effectiveBulkTargetDay === null || isRouteEditing || isBulkApplying}
+              title={isRouteEditing ? 'Your last route change is still saving' : effectiveBulkTargetDay === null ? 'Pick a day' : undefined}
+              className="ml-4 min-h-11 px-4 py-1.5 bg-gray-500 text-white rounded-md hover:bg-gray-600 transition-colors text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-gray-500"
             >
-              Apply
+              {isBulkApplying ? 'Applying…' : 'Apply'}
             </button>
             <button
               onClick={handleClearSelection}
@@ -4484,41 +4891,62 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           totalMappedFacilitiesCount={mappedEligibleFacilities.length}
           isFullScreen={isFullScreen}
           toggleContainer={filterControlContainer}
+          routeableFilteredCount={routeableFilteredIds.length}
+          routeActionsDisabled={isRouteEditing || isAddingFiltered}
           onRouteFilteredFacilities={
             onAddFacilitiesToRoute || onAddFacilityToRoute
               ? async () => {
-                  const ids = visibleMappedFacilities.map(f => f.id);
-                  if (ids.length === 0) return;
-                  if (onAddFacilitiesToRoute) {
-                    await onAddFacilitiesToRoute(ids);
-                    setRecentlyAssignedIds(prev => {
-                      const next = new Set(prev);
-                      ids.forEach(id => next.add(id));
-                      return next;
-                    });
-                    setAssignSuccessMsg(
-                      `Added ${ids.length} filtered facilit${ids.length === 1 ? 'y' : 'ies'} to route`,
-                    );
+                  if (isRouteEditing || isAddingFiltered) return;
+                  // Only facilities not already on the plan: re-sending routed
+                  // stops would rebuild the route for nothing.
+                  const ids = routeableFilteredIds;
+                  if (ids.length === 0) {
+                    setAssignSuccessMsg('Filtered facilities are already on this route');
                     setTimeout(() => setAssignSuccessMsg(null), 3000);
-                  } else if (onAddFacilityToRoute) {
-                    let addedCount = 0;
-                    for (const id of ids) {
-                      if (!visibleRouteFacilityIds.has(id)) {
-                        const ok = await onAddFacilityToRoute(id);
-                        if (ok) addedCount += 1;
+                    return;
+                  }
+                  setIsAddingFiltered(true);
+                  try {
+                    if (onAddFacilitiesToRoute) {
+                      let saved = false;
+                      try {
+                        saved = (await onAddFacilitiesToRoute(ids)) === true;
+                      } catch (err) {
+                        console.error('[RouteMap] Failed to add filtered facilities:', err);
                       }
+                      if (saved) {
+                        setRecentlyAssignedIds(prev => {
+                          const next = new Set(prev);
+                          ids.forEach(id => next.add(id));
+                          return next;
+                        });
+                        setAssignSuccessMsg(
+                          `Added ${ids.length} filtered facilit${ids.length === 1 ? 'y' : 'ies'} to route`,
+                        );
+                      } else {
+                        setAssignSuccessMsg('Failed to add facilities to route');
+                      }
+                      setTimeout(() => setAssignSuccessMsg(null), 3000);
+                    } else if (onAddFacilityToRoute) {
+                      const addedIds: string[] = [];
+                      for (const id of ids) {
+                        const ok = await onAddFacilityToRoute(id);
+                        if (ok) addedIds.push(id);
+                      }
+                      setRecentlyAssignedIds(prev => {
+                        const next = new Set(prev);
+                        addedIds.forEach(id => next.add(id));
+                        return next;
+                      });
+                      setAssignSuccessMsg(
+                        addedIds.length > 0
+                          ? `Added ${addedIds.length} filtered facilit${addedIds.length === 1 ? 'y' : 'ies'} to route`
+                          : 'Failed to add facilities to route',
+                      );
+                      setTimeout(() => setAssignSuccessMsg(null), 3000);
                     }
-                    setRecentlyAssignedIds(prev => {
-                      const next = new Set(prev);
-                      ids.forEach(id => next.add(id));
-                      return next;
-                    });
-                    setAssignSuccessMsg(
-                      addedCount > 0
-                        ? `Added ${addedCount} filtered facilit${addedCount === 1 ? 'y' : 'ies'} to route`
-                        : 'Filtered facilities are already on this route',
-                    );
-                    setTimeout(() => setAssignSuccessMsg(null), 3000);
+                  } finally {
+                    setIsAddingFiltered(false);
                   }
                 }
               : undefined
@@ -4555,10 +4983,20 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           routeDayByFacilityId={routeDayByFacilityId}
           availableRouteDays={availableRouteDays}
           nextRouteDayNumber={nextRouteDayNumber}
+          isRouteEditing={isRouteEditing}
           onReassignToDay={
             onReassignFacility
-              ? (_facId, fromDay, routeFacIdx, toDay) => {
-                  onReassignFacility(routeFacIdx, fromDay, toDay);
+              ? async (facId, fromDay, routeFacIdx, toDay) => {
+                  if (isRouteEditingRef.current) return false;
+                  let saved = false;
+                  try {
+                    saved = (await onReassignFacility(routeFacIdx, fromDay, toDay, facId)) === true;
+                  } catch (err) {
+                    console.error('[RouteMap] Failed to move stop:', err);
+                  }
+                  setAssignSuccessMsg(saved ? `Moved to Day ${toDay}` : 'Failed to move stop to another day');
+                  setTimeout(() => setAssignSuccessMsg(null), 3000);
+                  return saved;
                 }
               : undefined
           }
@@ -4638,6 +5076,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           onAddToRoute={
             onAddFacilityToRoute
               ? async (facId) => {
+                  if (isRouteEditingRef.current) return;
                   const ok = await onAddFacilityToRoute(facId);
                   if (ok) {
                     setRecentlyAssignedIds(prev => new Set(prev).add(facId));
@@ -4771,6 +5210,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
             accountId={accountId}
             initialDraft={inspectionFormState.initialDraft || null}
             clonedResponses={inspectionFormState.clonedResponses}
+            completedAt={newestCompletedAt(inspections || [], inspectionFormState.facility.id)}
             onClose={() => setInspectionFormState(null)}
             onSaved={() => {
               setInspectionFormState(null);
@@ -4992,32 +5432,34 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         <>
           <ModalPortal>
           <div
-            className="fixed inset-0 z-[1200]"
-            onClick={() => setContextMenu(null)}
-            style={{ pointerEvents: 'none' }}
-          />
-          <div
-            className="fixed bg-white dark:bg-gray-800 rounded-xl shadow-2xl border border-gray-300 dark:border-gray-600 overflow-hidden z-[1300]"
+            ref={contextMenuRef}
+            className="fixed bg-white dark:bg-gray-800 rounded-xl shadow-2xl border border-gray-300 dark:border-gray-600 z-[1300]"
             style={{
-              left: `${contextMenu.x}px`,
-              top: `${contextMenu.y}px`,
-              transform: 'translate(-50%, calc(-100% - 20px))',
+              // Measured, then placed on screen (see placeAnchoredPopover);
+              // hidden for the one frame before that.
+              left: `${contextMenuPlacement?.left ?? 0}px`,
+              top: `${contextMenuPlacement?.top ?? 0}px`,
+              visibility: contextMenuPlacement ? 'visible' : 'hidden',
               minWidth: '240px',
-              maxWidth: '280px',
+              maxWidth: 'min(280px, calc(100vw - 16px))',
               pointerEvents: 'auto'
             }}
           >
-            {/* Arrow pointing down */}
+            {/* Arrow pointing at the marker: below the menu, or above it when flipped */}
             <div
-              className="absolute left-1/2 -translate-x-1/2 w-0 h-0 border-l-[10px] border-l-transparent border-r-[10px] border-r-transparent border-t-[10px] border-t-white dark:border-t-gray-800"
+              className={`absolute w-0 h-0 border-l-[10px] border-l-transparent border-r-[10px] border-r-transparent ${contextMenuPlacement?.below
+                ? 'border-b-[10px] border-b-gray-50 dark:border-b-gray-800'
+                : 'border-t-[10px] border-t-white dark:border-t-gray-800'}`}
               style={{
-                bottom: '-10px',
+                left: `calc(50% + ${contextMenuPlacement?.arrowOffset ?? 0}px)`,
+                transform: 'translateX(-50%)',
+                ...(contextMenuPlacement?.below ? { top: '-10px' } : { bottom: '-10px' }),
                 filter: 'drop-shadow(0 2px 1px rgba(0,0,0,0.1))'
               }}
             />
 
             {/* Header */}
-            <div className="px-4 py-3 bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-900 border-b border-gray-200 dark:border-gray-700">
+            <div className="rounded-t-xl px-4 py-3 bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-900 border-b border-gray-200 dark:border-gray-700">
               <p className="font-semibold text-gray-900 dark:text-white text-base leading-tight">{contextMenu.facility.name}</p>
               <p className="text-xs text-gray-600 dark:text-gray-400 mt-1.5 font-mono">
                 {(() => {
@@ -5031,8 +5473,11 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
             <div className="py-1">
               {contextMenu.facility.day_assignment === -2 ? (
                 <button
-                  onClick={() => handleRestoreFacility(contextMenu.facility)}
-                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-blue-50 dark:hover:bg-blue-900/30 active:bg-blue-100 transition-colors text-left touch-manipulation"
+                  type="button"
+                  onClick={() => void handleRestoreFacility(contextMenu.facility)}
+                  disabled={isRouteEditing || contextMenuBusy}
+                  title={isRouteEditing ? 'Your last route change is still saving' : undefined}
+                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-blue-50 dark:hover:bg-blue-900/30 active:bg-blue-100 transition-colors text-left touch-manipulation disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <div className="flex items-center justify-center w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900/50">
                     <CheckCircle className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -5041,8 +5486,11 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                 </button>
               ) : (
                 <button
-                  onClick={() => handleRemoveFacility(contextMenu.facility)}
-                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-red-50 dark:hover:bg-red-900/30 active:bg-red-100 transition-colors text-left touch-manipulation"
+                  type="button"
+                  onClick={() => void handleRemoveFacility(contextMenu.facility)}
+                  disabled={isRouteEditing || contextMenuBusy}
+                  title={isRouteEditing ? 'Your last route change is still saving' : undefined}
+                  className="w-full flex items-center gap-3 px-4 py-3 hover:bg-red-50 dark:hover:bg-red-900/30 active:bg-red-100 transition-colors text-left touch-manipulation disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <div className="flex items-center justify-center w-8 h-8 rounded-full bg-red-100 dark:bg-red-900/50">
                     <X className="w-5 h-5 text-red-600 dark:text-red-400" />
@@ -5051,8 +5499,9 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                 </button>
               )}
               <button
+                type="button"
                 onClick={() => setContextMenu(null)}
-                className="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-100 dark:hover:bg-gray-700 active:bg-gray-200 transition-colors text-left border-t border-gray-200 dark:border-gray-700 touch-manipulation"
+                className="w-full flex items-center gap-3 rounded-b-xl px-4 py-3 hover:bg-gray-100 dark:hover:bg-gray-700 active:bg-gray-200 transition-colors text-left border-t border-gray-200 dark:border-gray-700 touch-manipulation"
               >
                 <div className="w-8 h-8 flex items-center justify-center">
                   <X className="w-4 h-4 text-gray-500 dark:text-gray-400" />
@@ -5067,20 +5516,17 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
 
       {isFullScreen && (
         <>
-          <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-4 z-[1000]">
-            <button
-              type="button"
-              onClick={exitFullscreenMap}
-              aria-label="Exit fullscreen map"
-              className="flex h-11 w-11 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-md transition-colors hover:border-blue-500 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
-              title="Exit fullscreen map"
-            >
-              <Minimize2 className="h-5 w-5" aria-hidden="true" />
-            </button>
-          </div>
+          {/* One exit button only: bottom-left normally; in the bottom-right
+              row on short landscape phones, where the top-left control stack
+              reaches down to the bottom-left corner. */}
+          {!isShortLandscape && (
+            <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] left-[calc(1rem+env(safe-area-inset-left))] z-[1000]">
+              {exitFullscreenButton}
+            </div>
+          )}
 
           {(isLocating || locationTracking || locationError) && (
-            <div className="fixed bottom-[calc(9rem+env(safe-area-inset-bottom))] right-4 z-[1000] max-w-[calc(100vw-2rem)] rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-lg dark:border-gray-600 dark:bg-gray-800 dark:text-white sm:max-w-sm">
+            <div className="fixed bottom-[calc(9rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-[1000] max-w-[calc(100vw-2rem)] rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-lg dark:border-gray-600 dark:bg-gray-800 dark:text-white sm:max-w-sm">
               {locationError ? (
                 <>
                   <p role="alert">{locationError}</p>
@@ -5095,7 +5541,8 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
             </div>
           )}
 
-          <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-4 z-[1000] flex items-center gap-2">
+          <div className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-[1000] flex items-center gap-2">
+            {isShortLandscape && exitFullscreenButton}
             <button
               type="button"
               onClick={() => void toggleNavigationMode()}
@@ -5137,7 +5584,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
       )}
 
       {navigationMode && nextFacility && (
-        <div className="fixed left-4 right-4 top-[calc(8.25rem+env(safe-area-inset-top))] z-[1000] overflow-hidden rounded-lg border-2 border-blue-500 bg-white shadow-xl dark:bg-gray-800 sm:left-auto sm:w-80 sm:max-w-xs">
+        <div className="fixed left-[calc(1rem+env(safe-area-inset-left))] right-[calc(1rem+env(safe-area-inset-right))] top-[calc(8.25rem+env(safe-area-inset-top))] z-[1000] overflow-hidden rounded-lg border-2 border-blue-500 bg-white shadow-xl dark:bg-gray-800 sm:left-auto sm:w-80 sm:max-w-xs">
           <button
             onClick={() => {
               // Pan map to next facility

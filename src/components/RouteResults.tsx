@@ -1,8 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import ModalPortal from './ModalPortal';
 import { Clock, TrendingUp, MapPin, Navigation, RefreshCw, CheckCircle, FileText, AlertCircle, ChevronDown, ChevronUp, Undo2, Route, Info, Home, Pencil, Download, Save, FolderOpen, Plus, X as XIcon, CheckSquare, Square, ClipboardList, FileCheck, Settings, Camera, Trash2, CalendarClock, Wind, Flame } from 'lucide-react';
 import ExportSurveys from './ExportSurveys';
-import { OptimizationResult, FacilityWithIndex, calculateDayRoute, rebuildDayRoute, endsAfterDeadline, lastDepartureMinutes, deadlineMinutes } from '../services/routeOptimizer';
+import { OptimizationResult, FacilityWithIndex, calculateDayRoute, rebuildDayRoute, recalculateRouteTimes, endsAfterDeadline, lastDepartureMinutes, deadlineMinutes } from '../services/routeOptimizer';
+import { fetchAllPages } from '../lib/fetchAllPages';
+import { getRouteDayColor } from '../utils/routeDayColors';
 import { formatTimeTo12Hour } from '../utils/timeFormat';
 import { getSunTimes, getDefaultReturnByTime, minutesTo12Hour, getSeasonLabel } from '../utils/sunset';
 import { UserSettings, Facility, Inspection, RoutePlan, RouteVisitEvent, PlanRouteRunStop, ResetRouteStatusScope, supabase } from '../lib/supabase';
@@ -61,7 +63,16 @@ interface RouteResultsProps {
   onPersistRouteResult?: (newResult: OptimizationResult) => Promise<boolean>;
   onMoveFacility?: (facilityId: string, fromDay: number, toDay: number) => Promise<boolean>;
   onMoveFacilities?: (facilityKeys: string[], toDay: number) => Promise<boolean>;
-  onAddFacilitiesToRoute?: (facilityIds: string[]) => Promise<void> | void;
+  /** App resolves true when the stops were added and saved. Only `true` counts as success. */
+  onAddFacilitiesToRoute?: (facilityIds: string[]) => boolean | void | Promise<boolean | void>;
+  /** True while App has any whole-plan route write in flight (the route edit
+   *  lock). Route-editing controls are disabled while it is set. */
+  isRouteEditing?: boolean;
+  /** Runs a whole-plan route edit under App's lock. Resolves undefined
+   *  without running the task when another edit already holds the lock. */
+  runRouteEdit?: <T>(task: () => Promise<T>) => Promise<T | undefined>;
+  /** Survey-mode-aware visit length for a facility (App's getVisitDuration). */
+  visitDurationFor?: (facility: Facility) => number;
   completedVisibility?: {
     hideAllCompleted: boolean;
     hideInternallyCompleted: boolean;
@@ -116,7 +127,14 @@ interface RouteResultsProps {
 // String to allow either the legacy SPCC enum members OR a survey_types.id UUID.
 type SurveyType = string;
 
-export default function RouteResults({ result, settings, facilities, userId, teamNumber, onRefresh, accountId, onFacilitiesUpdated, isRefreshing, showOnlySettings = false, showOnlyRouteList = false, homeBase, onSaveCurrentRoute, onLoadRoute, currentRouteId, onRouteRenamed, currentRouteName, nextRouteDayNumber, routeStopCount, routeScopeIsSubset = false, onUseAllEligible, onRegenerateAllEligible, onConfigureHomeBase, showRefreshOptions: externalShowRefreshOptions, onShowRefreshOptions, onUpdateResult, onPersistRouteResult, onMoveFacility, onMoveFacilities, onAddFacilitiesToRoute, completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideExternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false }, onShowOnMap, onApplyWithTimeRefresh, surveyType: externalSurveyType, onSurveyTypeChange, surveyTypeKind: externalSurveyTypeKind, planRouteProgress }: RouteResultsProps) {
+/** "Xh Ym" for a minute count. Rounds the total once, then splits, so 90
+ *  reads "1h 30m" (not "2h 30m") and 119.6 reads "2h 0m" (not "1h 60m"). */
+const formatHoursMinutes = (minutes: number): string => {
+  const total = Number.isFinite(minutes) ? Math.max(0, Math.round(minutes)) : 0;
+  return `${Math.floor(total / 60)}h ${total % 60}m`;
+};
+
+export default function RouteResults({ result, settings, facilities, userId, teamNumber, onRefresh, accountId, onFacilitiesUpdated, isRefreshing, showOnlySettings = false, showOnlyRouteList = false, homeBase, onSaveCurrentRoute, onLoadRoute, currentRouteId, onRouteRenamed, currentRouteName, nextRouteDayNumber, routeStopCount, routeScopeIsSubset = false, onUseAllEligible, onRegenerateAllEligible, onConfigureHomeBase, showRefreshOptions: externalShowRefreshOptions, onShowRefreshOptions, onUpdateResult, onPersistRouteResult, onMoveFacility, onMoveFacilities, onAddFacilitiesToRoute, isRouteEditing = false, runRouteEdit, visitDurationFor, completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideExternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false }, onShowOnMap, onApplyWithTimeRefresh, surveyType: externalSurveyType, onSurveyTypeChange, surveyTypeKind: externalSurveyTypeKind, planRouteProgress }: RouteResultsProps) {
   const { user: authUser, supabaseUser } = useAuth();
   const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
   const [inspections, setInspections] = useState<Map<string, Inspection>>(new Map());
@@ -157,6 +175,41 @@ export default function RouteResults({ result, settings, facilities, userId, tea
     }
     return false;
   };
+  // The latest plan, for async flows. A flow that awaits OSRM or a save must
+  // not keep working from the plan its click handler closed over — another
+  // edit may have landed meanwhile.
+  const resultRef = useRef(result);
+  resultRef.current = result;
+  // Local whole-plan flows (Add/Delete Day, start-time Apply, deadline
+  // Clear) that aren't covered by isRefitting / isReoptimizing /
+  // isApplyingVisitDays. A ref so two taps in one frame can't both start.
+  const localEditRef = useRef(false);
+  const [localEditBusy, setLocalEditBusy] = useState(false);
+  /** Run a flow that saves the whole plan under App's route-edit lock.
+   *  Resolves undefined when the lock is held (App tells the user). Never
+   *  call onMoveFacility / onMoveFacilities / onAddFacilitiesToRoute in
+   *  here: those take the lock themselves and would be refused. */
+  const runEdit = async <T,>(task: () => Promise<T>): Promise<T | undefined> =>
+    runRouteEdit ? runRouteEdit(task) : task();
+  /** runEdit + a local in-flight flag for flows that have no spinner of their own. */
+  const runLocalEdit = async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
+    if (localEditRef.current) return undefined;
+    localEditRef.current = true;
+    setLocalEditBusy(true);
+    try {
+      return await runEdit(task);
+    } finally {
+      localEditRef.current = false;
+      setLocalEditBusy(false);
+    }
+  };
+  /** Visit length a re-clock should use: the survey mode's duration when App
+   *  supplies it, else the facility row / account default as before. */
+  const visitMinutesFor = (facility: Facility): number =>
+    (visitDurationFor ? visitDurationFor(facility) : 0)
+    || facility.visit_duration_minutes
+    || settings?.default_visit_duration_minutes
+    || 30;
 
   const showRefreshOptions = externalShowRefreshOptions !== undefined ? externalShowRefreshOptions : internalShowRefreshOptions;
   const setShowRefreshOptions = onShowRefreshOptions || setInternalShowRefreshOptions;
@@ -188,6 +241,16 @@ export default function RouteResults({ result, settings, facilities, userId, tea
   const [listSelectionMode, setListSelectionMode] = useState(false);
   const [selectedFacilityNames, setSelectedFacilityNames] = useState<Set<string>>(new Set());
   const [bulkReassignTargetDay, setBulkReassignTargetDay] = useState<number>(1);
+  // What the bulk-move select shows and Apply sends: the chosen day while it
+  // is still one of this view's days (or the new-day option), otherwise the
+  // first day listed. A team view whose days start at 4 must not silently
+  // send Day 1, and a day that vanished after a renumber must not linger.
+  const effectiveBulkTargetDay = (
+    result.routes.some(route => route.day === bulkReassignTargetDay)
+    || bulkReassignTargetDay === nextAvailableRouteDay
+  )
+    ? bulkReassignTargetDay
+    : (result.routes[0]?.day ?? nextAvailableRouteDay);
   const [draggedFacility, setDraggedFacility] = useState<{
     facilityId?: string;
     facilityName: string;
@@ -219,26 +282,29 @@ export default function RouteResults({ result, settings, facilities, userId, tea
     }, 2500);
   };
 
-  // Per-day start times
-  const [dayStartTimes, setDayStartTimes] = useState<Record<number, string>>({});
+  // Per-day start times. Each day's saved route.startTime is the source of
+  // truth (it is what plan_data stores and every other device loads), so it
+  // is read straight off the plan (getDayStartTime) instead of a session-only
+  // map that went stale on remount, reload, route load and day renumbering.
   const [showStartTimeModal, setShowStartTimeModal] = useState(false);
   const [tempDayStartTimes, setTempDayStartTimes] = useState<Record<number, string>>({});
 
   // Per-day "leave for home base by" deadlines, set from the Home Base row
   // inside a day: the latest the crew may leave the last site. The day keeps
   // its start time; the deadline caps how much work fits in it and the plan
-  // re-packs around that — see refitDeadlines below.
-  const [dayReturnByTimes, setDayReturnByTimes] = useState<Record<number, string>>({});
+  // re-packs around that — see refitDeadlines below. Stored on each route
+  // (route.returnBy) in plan_data, so it survives remounts and reloads and
+  // follows its day when days are deleted or renumbered.
+  const returnByTimesOf = (routes: OptimizationResult['routes']): Record<number, string> => {
+    const out: Record<number, string> = {};
+    routes.forEach(route => {
+      if (route.returnBy) out[route.day] = route.returnBy;
+    });
+    return out;
+  };
+  const dayReturnByTimes = useMemo(() => returnByTimesOf(result.routes), [result]);
   const [returnByModalDay, setReturnByModalDay] = useState<number | null>(null);
   const [tempReturnByTime, setTempReturnByTime] = useState<string>('');
-
-  const addMinutesToTimeLocal = (time: string, minutes: number): string => {
-    const [hours, mins] = time.split(':').map(Number);
-    const totalMinutes = Math.round(hours * 60 + mins + minutes);
-    const newHours = Math.floor(totalMinutes / 60) % 24;
-    const newMins = totalMinutes % 60;
-    return `${String(newHours).padStart(2, '0')}:${String(newMins).padStart(2, '0')}`;
-  };
 
   const timeToMinutesLocal = (time: string): number => {
     const [hours, mins] = (time || '00:00').split(':').map(Number);
@@ -248,115 +314,120 @@ export default function RouteResults({ result, settings, facilities, userId, tea
   type DayRoute = OptimizationResult['routes'][number];
 
   /**
-   * Re-walk one day's segment chain from a new departure time. Pulled out of
-   * applyDayStartTimes so the "be back by" path can reuse the exact same
-   * arithmetic — anything that recomputes a day's clock goes through here.
+   * Re-clock one day from a new departure time, keeping its stop order and
+   * legs. Used by the Day Start Times Apply and the elapsed-time readout.
    *
-   * ALWAYS recompute, even when newStartTime matches route.startTime. The old
-   * early-return left routes whose endTime / segment times had stale values
-   * (e.g. routes saved before the calculateDayRoute fix for
-   * lastFacilityDepartureTime) untouched on Apply — the user's "times don't
-   * refresh after Apply" report. Re-walking is cheap (<= 15 facilities/day in
-   * practice) and guarantees every value the day card renders is fresh.
+   * Goes through recalculateRouteTimes — the same walk generation, load and
+   * Refresh Times use — so the lunch break stays in the day. The hand-rolled
+   * walk this replaced added only drive + visit minutes and silently dropped
+   * lunch from every multi-stop day on Apply.
+   *
+   * ALWAYS recompute, even when newStartTime matches route.startTime, so a
+   * route with stale segment times is refreshed on Apply.
    */
   const rescheduleRoute = (route: DayRoute, newStartTime: string): DayRoute => {
     // Empty placeholder day (from Add Day with nothing assigned yet) —
     // just stamp the new start time and bail; segments are empty.
+    // (recalculateRouteTimes returns an empty day unchanged, which would
+    // leave its end time on the old start.)
     if (!route.segments || route.segments.length === 0) {
       return { ...route, startTime: newStartTime, endTime: newStartTime, lastFacilityDepartureTime: newStartTime };
     }
-
-    const updatedSegments = [];
-    let currentTime = newStartTime;
-    let totalVisitMinutes = 0;
-    let totalDriveMinutes = 0;
-
-    for (const segment of route.segments) {
-      // Drive to this location
-      currentTime = addMinutesToTimeLocal(currentTime, segment.duration);
-      totalDriveMinutes += segment.duration || 0;
-      const arrivalTime = currentTime;
-
-      let departureTime = arrivalTime;
-      if (segment.to !== 'Home Base') {
-        // Find visit duration from the existing segment timing
-        const oldArrival = segment.arrivalTime;
-        const oldDepart = segment.departureTime;
-        const [aH, aM] = oldArrival.split(':').map(Number);
-        const [dH, dM] = oldDepart.split(':').map(Number);
-        const visitMinutes = Math.max((dH * 60 + dM) - (aH * 60 + aM), 0);
-        totalVisitMinutes += visitMinutes;
-        departureTime = addMinutesToTimeLocal(arrivalTime, visitMinutes);
-        currentTime = departureTime;
-      }
-
-      updatedSegments.push({
-        ...segment,
-        arrivalTime,
-        departureTime,
-      });
-    }
-
-    // Compute last facility departure (second to last segment)
-    const lastFacilityDept = updatedSegments.length > 1
-      ? updatedSegments[updatedSegments.length - 2].departureTime
-      : updatedSegments[updatedSegments.length - 1]?.departureTime || newStartTime;
-
-    return {
-      ...route,
-      startTime: newStartTime,
-      endTime: updatedSegments[updatedSegments.length - 1]?.arrivalTime || newStartTime,
-      lastFacilityDepartureTime: lastFacilityDept,
-      totalDriveTime: totalDriveMinutes,
-      totalVisitTime: totalVisitMinutes,
-      totalTime: totalDriveMinutes + totalVisitMinutes,
-      segments: updatedSegments,
-    };
+    return recalculateRouteTimes({ ...route, startTime: newStartTime }, settings?.lunch_break_minutes || 0);
   };
 
   /**
    * Elapsed minutes from leaving home base to pulling back in, for the day as
-   * currently sequenced. Measured by re-walking the chain from midnight
-   * rather than summing raw segment durations, so the per-segment rounding in
-   * addMinutesToTimeLocal can't make the derived start drift by a minute
-   * (which would leave the sync effect re-applying forever).
+   * currently sequenced (lunch included). Measured by re-clocking the chain
+   * from midnight.
    */
   const getRouteElapsedMinutes = (route: DayRoute): number => {
     if (!route.segments || route.segments.length === 0) return 0;
     return timeToMinutesLocal(rescheduleRoute(route, '00:00').endTime);
   };
 
-  /** The start time a day runs on: its per-day override, else the account default. */
+  /** The start time a day runs on: an explicit override, else the day's own
+   *  saved start, else the account default. */
   const computeStartTime = (route: DayRoute, startTimes: Record<number, string>): string =>
-    startTimes[route.day] || settings?.start_time || '08:00';
+    startTimes[route.day] || route.startTime || settings?.start_time || '08:00';
 
-  const getEffectiveStartTime = (route: DayRoute) => computeStartTime(route, dayStartTimes);
+  /** A day's start time as the plan stores it (falls back to the account default). */
+  const getDayStartTime = (day: number, routes: DayRoute[] = result?.routes ?? []): string =>
+    routes.find(r => r.day === day)?.startTime || settings?.start_time || '08:00';
 
-  const getDayStartTime = (day: number) => dayStartTimes[day] || settings?.start_time || '08:00';
+  /** Re-clock every day from the given per-day start times. Returns the
+   *  re-clocked routes once saved (null on failure) so a follow-up refit
+   *  works from them instead of the plan the click handler closed over. */
+  const applyDayStartTimes = async (startTimes: Record<number, string>): Promise<DayRoute[] | null> => {
+    const current = resultRef.current;
+    if (!current) return null;
 
-  /** Re-clock every day from the given per-day start times. */
-  const applyDayStartTimes = async (startTimes: Record<number, string>) => {
-    if (!result) return false;
-
-    const updatedRoutes = result.routes.map(route =>
+    const updatedRoutes = current.routes.map(route =>
       rescheduleRoute(route, computeStartTime(route, startTimes))
     );
 
     // Re-aggregate result-level totals so the summary cards above the day
-    // list ("19h 23m total", drive time, etc.) also refresh.
+    // list ("19h 23m total", drive time, etc.) also refresh. totalTime sums
+    // each day's own total so lunch breaks are counted.
     const totalDriveTime = updatedRoutes.reduce((sum, r) => sum + (r.totalDriveTime || 0), 0);
     const totalVisitTime = updatedRoutes.reduce((sum, r) => sum + (r.totalVisitTime || 0), 0);
-    const totalTime = totalDriveTime + totalVisitTime;
+    const totalTime = updatedRoutes.reduce((sum, r) => sum + (r.totalTime || 0), 0);
 
     const saved = await persistEditedResult({
-      ...result,
+      ...current,
       routes: updatedRoutes,
       totalDriveTime,
       totalVisitTime,
       totalTime,
     });
-    if (saved) setDayStartTimes(startTimes);
-    return saved;
+    return saved ? updatedRoutes : null;
+  };
+
+  /** Save the plan with each day's cut-off set from `returnByTimes` (no
+   *  re-pack). Used to clear a cut-off, and to record one on a day that has
+   *  no sites yet. */
+  const saveReturnByTimes = async (returnByTimes: Record<number, string>, baseRoutes?: DayRoute[]): Promise<boolean> => {
+    const current = resultRef.current;
+    if (!current) return false;
+    const routes = baseRoutes ?? current.routes;
+    let changed = false;
+    const updatedRoutes = routes.map(route => {
+      const next = returnByTimes[route.day] || null;
+      if ((route.returnBy || null) === next) return route;
+      changed = true;
+      return { ...route, returnBy: next };
+    });
+    if (!changed) return true;
+    return persistEditedResult({
+      ...current,
+      routes: updatedRoutes,
+      totalDays: updatedRoutes.length,
+      totalMiles: updatedRoutes.reduce((sum, r) => sum + (r.totalMiles || 0), 0),
+      totalFacilities: updatedRoutes.reduce((sum, r) => sum + r.facilities.length, 0),
+      totalDriveTime: updatedRoutes.reduce((sum, r) => sum + (r.totalDriveTime || 0), 0),
+      totalVisitTime: updatedRoutes.reduce((sum, r) => sum + (r.totalVisitTime || 0), 0),
+      totalTime: updatedRoutes.reduce((sum, r) => sum + (r.totalTime || 0), 0),
+    });
+  };
+
+  /** Fingerprint of everything the overrun watcher reacts to. */
+  const refitSignature = (routes: DayRoute[]) => JSON.stringify(
+    routes.map(r => [r.day, r.startTime, r.returnBy || '', r.facilities.map(f => f.id || f.name)])
+  );
+
+  /** Drop one day's cut-off. It's saved on the plan, so this is a (small)
+   *  route edit. The day keeps its sites until something re-packs it. */
+  const clearDayReturnBy = async (day: number): Promise<boolean> => {
+    if (routeEditBusy) {
+      alert(ROUTE_BUSY_MESSAGE);
+      return false;
+    }
+    const saved = await runLocalEdit(() => {
+      const next = returnByTimesOf(resultRef.current.routes);
+      delete next[day];
+      return saveReturnByTimes(next);
+    });
+    return saved === true;
   };
 
   const openReturnByModal = (day: number) => {
@@ -386,17 +457,22 @@ export default function RouteResults({ result, settings, facilities, userId, tea
   // unconstrained day swallowing the entire plan. Days beyond the end of the
   // plan (only reached when sites are being pushed back) are uncapped.
   const [isRefitting, setIsRefitting] = useState(false);
+  // Read by runRefit's re-entry guard; the state above only drives the UI and
+  // is stale inside a closure.
+  const refittingRef = useRef(false);
   // Plan+deadline fingerprint of the last automatic refit. Stops the passive
   // overrun watcher below from retrying forever on a deadline that simply
   // can't be met (a single site that already blows past it).
   const lastRefitSignatureRef = useRef<string>('');
 
   /** The live facility row behind a route entry, falling back to the route's
-   *  own copy if the facility has since been deleted (same rule as Refresh
-   *  Times: never silently drop a site from the plan). */
+   *  own copy if the facility is not in this view's list — deleted, sold, or
+   *  on another team (same rule as Refresh Times: never silently drop a site
+   *  from the plan). The copy keeps the stop's real id so the save can still
+   *  match it; only an id-less legacy stop gets a placeholder. */
   const resolveRouteFacility = (rf: DayRoute['facilities'][number]): Facility =>
     facilities.find(f => rf.id ? f.id === rf.id : f.name === rf.name) ?? ({
-      id: `route-only-${rf.name}`,
+      id: rf.id || `route-only-${rf.name}`,
       name: rf.name,
       latitude: rf.latitude,
       longitude: rf.longitude,
@@ -413,9 +489,12 @@ export default function RouteResults({ result, settings, facilities, userId, tea
     // has slack before the shared arrival deadline — that's the whole
     // point of the account-wide field, vs. a per-day cut-off which only
     // ever reshuffles the days at and after the one the user flagged.
-    fillAll = false
+    fillAll = false,
+    // Explicit per-day starts (the Day Start Times Apply passes what it just
+    // saved). Otherwise each day keeps the start its route carries.
+    startTimes?: Record<number, string>,
   ): Promise<boolean> => {
-    const routes = (baseRoutes ?? result?.routes ?? []).slice().sort((a, b) => a.day - b.day);
+    const routes = (baseRoutes ?? resultRef.current?.routes ?? []).slice().sort((a, b) => a.day - b.day);
     if (!settings || !homeBase || !onUpdateResult || routes.length === 0) return false;
 
     const deadlineDays = Object.keys(returnByTimes)
@@ -455,8 +534,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
     if (pool.length === 0) {
       // Nothing to move (e.g. a cut-off set on a day with no sites yet) —
       // record it so it applies the moment the day has work in it.
-      setDayReturnByTimes(returnByTimes);
-      return true;
+      return saveReturnByTimes(returnByTimes, routes);
     }
 
     // One matrix for home base + the whole pool; index 0 is home base.
@@ -466,17 +544,27 @@ export default function RouteResults({ result, settings, facilities, userId, tea
     ]);
 
     const calcFacilities = pool.map((f, idx) => ({
-      id: f.id,
+      // An id-less legacy stop keeps no id, so the save can match it by name.
+      id: f.id.startsWith('route-only-') ? undefined : f.id,
       index: idx + 1,
       name: f.name,
       latitude: Number(f.latitude),
       longitude: Number(f.longitude),
-      visitDuration: f.visit_duration_minutes || settings.default_visit_duration_minutes || 30,
+      visitDuration: visitMinutesFor(f),
     }));
+    // Stops that aren't in this view's facility list (sold, another team's)
+    // get an index above every index in use, so they can never share one with
+    // a live stop on the same day.
+    const unresolvedIndexBase = Math.max(
+      facilities.length,
+      ...untouched.flatMap(route => route.facilities.map(stop => stop.index || 0)),
+    );
     const stableIndexByLocal = new Map(
       calcFacilities.map(calcFacility => {
-        const recordIndex = facilities.findIndex(facility => facility.id === calcFacility.id);
-        return [calcFacility.index, recordIndex >= 0 ? recordIndex + 1 : calcFacility.index];
+        const recordIndex = calcFacility.id
+          ? facilities.findIndex(facility => facility.id === calcFacility.id)
+          : -1;
+        return [calcFacility.index, recordIndex >= 0 ? recordIndex + 1 : unresolvedIndexBase + calcFacility.index];
       }),
     );
     const restoreStableRouteIndexes = (route: DayRoute): DayRoute => ({
@@ -531,7 +619,13 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       // deadline against every day since none of them have their own.
       const leaveByDeadline = returnByTimes[dayNum] || '';
       const arriveByDeadline = leaveByDeadline ? '' : (settings.return_by_time || '');
-      const startTime = dayStartTimes[dayNum] || settings.start_time || '08:00';
+      // The slot's own start (from the routes this refit was handed, so a
+      // just-applied start time is respected); a brand-new day past the end
+      // gets the account default, like Add Day.
+      const startTime = startTimes?.[dayNum]
+        || routes.find(r => r.day === dayNum)?.startTime
+        || settings.start_time
+        || '08:00';
       // Days the user didn't put a deadline on hold their current size —
       // UNLESS this is the account-wide fill, where every day is meant to
       // grow toward the shared deadline.
@@ -589,7 +683,9 @@ export default function RouteResults({ result, settings, facilities, userId, tea
         );
         built.push({
           slot: dayNum,
-          route: { ...restoreStableRouteIndexes(rebuiltRoute), day: dayNum },
+          // The cut-off rides on its day's route; a day that ends up empty
+          // drops out and takes its cut-off with it.
+          route: { ...restoreStableRouteIndexes(rebuiltRoute), day: dayNum, returnBy: returnByTimes[dayNum] || null },
         });
       }
       dayNum++;
@@ -612,27 +708,9 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       ?? nextAvailableRouteDay + (index - repackDays.length)
     );
     const finalRoutes: DayRoute[] = [
-      ...untouched,
+      ...untouched.map(route => ({ ...route, returnBy: returnByTimes[route.day] || null })),
       ...built.map((b, idx) => ({ ...b.route, day: assignedDayNumbers[idx] })),
     ];
-
-    const dayRemap = new Map<number, number>();
-    built.forEach((b, idx) => dayRemap.set(b.slot, assignedDayNumbers[idx]));
-    const remapDays = (src: Record<number, string>): Record<number, string> => {
-      const out: Record<number, string> = {};
-      Object.entries(src).forEach(([key, value]) => {
-        const day = Number(key);
-        if (!value) return;
-        if (day < firstDay) {
-          out[day] = value;
-          return;
-        }
-        // A day that vanished takes its override with it.
-        const mapped = dayRemap.get(day);
-        if (mapped) out[mapped] = value;
-      });
-      return out;
-    };
 
     const totalMiles = finalRoutes.reduce((sum, r) => sum + (r.totalMiles || 0), 0);
     const totalDriveTime = finalRoutes.reduce((sum, r) => sum + (r.totalDriveTime || 0), 0);
@@ -645,36 +723,58 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       totalFacilities: untouched.reduce((sum, r) => sum + r.facilities.length, 0) + pool.length,
       totalDriveTime,
       totalVisitTime,
-      totalTime: totalDriveTime + totalVisitTime,
+      totalTime: finalRoutes.reduce((sum, r) => sum + (r.totalTime || 0), 0),
     });
-    if (!saved) return false;
-    setDayStartTimes(prev => remapDays(prev));
-    setDayReturnByTimes(remapDays(returnByTimes));
-    return true;
+    return saved;
   };
 
-  /** refitDeadlines + spinner + the one place refit failures get reported. */
-  const runRefit = async (returnByTimes: Record<number, string>, baseRoutes?: DayRoute[], fillAll = false) => {
-    if (isRefitting) return false;
+  /** refitDeadlines + spinner + the one place refit failures get reported.
+   *  Does NOT take the route-edit lock: call it from inside a flow that
+   *  already holds it (Refresh Times, start-time Apply), or use runRefit. */
+  const runRefitUnlocked = async (
+    returnByTimes: Record<number, string>,
+    baseRoutes?: DayRoute[],
+    fillAll = false,
+    startTimes?: Record<number, string>,
+  ) => {
+    if (refittingRef.current) return false;
+    refittingRef.current = true;
     setIsRefitting(true);
     try {
-      return await refitDeadlines(returnByTimes, baseRoutes, fillAll);
+      return await refitDeadlines(returnByTimes, baseRoutes, fillAll, startTimes);
     } catch (err) {
       console.error('[RouteResults] Error refitting days to deadline:', err);
       alert(`Failed to refit the plan: ${err instanceof Error ? err.message : 'Unknown error'}`);
       return false;
     } finally {
+      refittingRef.current = false;
       setIsRefitting(false);
     }
   };
+
+  /** A refit as its own route edit (deadline modal Apply, overrun watcher).
+   *  Resolves undefined when another route edit holds the lock. */
+  const runRefit = (returnByTimes: Record<number, string>, baseRoutes?: DayRoute[], fillAll = false) =>
+    runEdit(() => runRefitUnlocked(returnByTimes, baseRoutes, fillAll));
+
+  /** Any whole-plan route write in flight, here or anywhere in App. Route
+   *  editing controls are disabled while it is set. */
+  const routeEditBusy = isRouteEditing || isRefitting || isReoptimizing || isApplyingVisitDays || localEditBusy;
+  const ROUTE_BUSY_MESSAGE = 'Your last route change is still saving. Try again when it finishes.';
 
   // Passive guard: keep deadlines true when the result is rebuilt beneath us.
   // Apply & Refresh Times re-clocks every day from the account settings (new
   // visit durations, a new start time), which can push a day past a deadline
   // the user set. Overrun only — this never pulls extra work forward on its
   // own; that happens when the user applies a deadline or hits Refresh Times.
+  // Cut-offs are saved on the plan, so this also runs when the list opens on
+  // a plan that already overruns one. Only the route-list instance runs it
+  // (the settings-only instance sees the unfiltered plan), never offline,
+  // and never while a route edit is in flight.
   useEffect(() => {
-    if (!result || !onUpdateResult || isRefitting) return;
+    if (showOnlySettings) return;
+    if (!result || !onUpdateResult || isRefitting || isRouteEditing) return;
+    if (navigator.onLine === false) return;
     const overrunDays = result.routes.filter(route =>
       dayReturnByTimes[route.day] &&
       route.facilities.length > 0 &&
@@ -682,42 +782,90 @@ export default function RouteResults({ result, settings, facilities, userId, tea
     );
     if (overrunDays.length === 0) return;
 
-    const signature = JSON.stringify([
-      result.routes.map(r => [r.day, r.startTime, r.facilities.map(f => f.name)]),
-      dayReturnByTimes,
-    ]);
+    const signature = refitSignature(result.routes);
     if (signature === lastRefitSignatureRef.current) return;
     lastRefitSignatureRef.current = signature;
-    void runRefit(dayReturnByTimes);
-  }, [result, dayReturnByTimes, isRefitting]);
+    void runRefit(dayReturnByTimes).then(outcome => {
+      // Refused because another edit took the lock first: forget the
+      // signature so the overrun is retried once that edit finishes.
+      if (outcome === undefined && lastRefitSignatureRef.current === signature) {
+        lastRefitSignatureRef.current = '';
+      }
+    });
+  }, [result, dayReturnByTimes, isRefitting, isRouteEditing]);
+
+  // Request sequence numbers: a slower, older response must never overwrite
+  // a newer one (and nothing is set after unmount).
+  const visitsRequestSeqRef = useRef(0);
+  const inspectionsRequestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => { isMountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     loadInspections();
-    loadRouteVisitEvents();
     setExcludedCount(facilities.filter(f => f.day_assignment === -1).length);
     checkRemovedFacilities();
   }, [facilities]);
 
+  // Visit history is only read for stops on the current route, so it reloads
+  // when the route's membership changes as well as when facilities change.
+  const routeStopKey = useMemo(
+    () => result.routes.map(route => route.facilities.map(f => f.id || `name:${f.name}`).join(',')).join('|'),
+    [result],
+  );
+  useEffect(() => {
+    loadRouteVisitEvents();
+  }, [facilities, routeStopKey]);
+
+  /** Keep `.in()` filters short enough for a URL on large accounts. */
+  const ID_CHUNK_SIZE = 300;
+  const chunkIds = (ids: string[]): string[][] => {
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += ID_CHUNK_SIZE) chunks.push(ids.slice(i, i + ID_CHUNK_SIZE));
+    return chunks;
+  };
+
   const loadRouteVisitEvents = async () => {
     if (navigator.onLine === false) return;
-    const facilityIds = facilities.map(f => f.id);
+    const seq = ++visitsRequestSeqRef.current;
+    const isCurrent = () => isMountedRef.current && seq === visitsRequestSeqRef.current;
+    // Only the current route's stops: the summary is scoped to them anyway.
+    // Legacy id-less stops resolve to their facility by name.
+    const stopIds = new Set<string>();
+    resultRef.current.routes.forEach(route => route.facilities.forEach(stop => {
+      if (stop.id) {
+        stopIds.add(stop.id);
+        return;
+      }
+      const live = facilities.find(facility => facility.name === stop.name);
+      if (live) stopIds.add(live.id);
+    }));
+    const facilityIds = Array.from(stopIds);
     if (facilityIds.length === 0) {
-      setRouteVisitEvents([]);
+      if (isCurrent()) setRouteVisitEvents([]);
       return;
     }
 
-    const { data, error } = await supabase
-      .from('route_visit_events')
-      .select('id, facility_id, account_id, recorded_by, visited_at')
-      .in('facility_id', facilityIds)
-      .order('visited_at', { ascending: true });
+    const rows: RouteVisitEvent[] = [];
+    for (const ids of chunkIds(facilityIds)) {
+      const { data, error } = await fetchAllPages<RouteVisitEvent>(() => supabase
+        .from('route_visit_events')
+        .select('id, facility_id, account_id, recorded_by, visited_at')
+        .in('facility_id', ids)
+        .order('visited_at', { ascending: true })
+        .order('id', { ascending: true }));
 
-    if (error) {
-      // The migration may not be deployed yet; route results should remain usable.
-      console.warn('[RouteResults] Route visit history unavailable:', error.message);
-      return;
+      if (error) {
+        // The migration may not be deployed yet; route results should remain usable.
+        console.warn('[RouteResults] Route visit history unavailable:', (error as { message?: string })?.message ?? error);
+        return;
+      }
+      rows.push(...(data ?? []));
     }
-    setRouteVisitEvents((data ?? []) as RouteVisitEvent[]);
+    if (isCurrent()) setRouteVisitEvents(rows);
   };
 
   // Auto re-optimize routes after facility day reassignment. Waits out an
@@ -762,12 +910,13 @@ export default function RouteResults({ result, settings, facilities, userId, tea
         start_time: settings.start_time || '08:00',
         lunch_break_minutes: settings.lunch_break_minutes ?? 0,
         max_drive_time_minutes: settings.max_drive_time_minutes ?? 0,
-        // Only seed the seasonal default when the user has never set one.
-        // An explicit value they saved earlier always wins.
-        return_by_time: settings.return_by_time || seasonalReturnBy,
+        // Show exactly what is saved. Today's sunset is offered as a
+        // one-tap suggestion in the dialog, never pre-filled: pre-filling
+        // saved it on any Apply and froze that date's sunset for good.
+        return_by_time: settings.return_by_time || '',
       });
     }
-  }, [showRefreshOptions, settings, accountId, seasonalReturnBy]);
+  }, [showRefreshOptions, settings, accountId]);
 
   useEffect(() => {
     if (!showRouteActionsMenu) return;
@@ -1105,24 +1254,35 @@ export default function RouteResults({ result, settings, facilities, userId, tea
 
   const loadInspections = async () => {
     if (navigator.onLine === false) return;
+    const seq = ++inspectionsRequestSeqRef.current;
     try {
+      // Every facility in view, not just route stops: the survey-type counts
+      // and the detail modal's history use this map too. Chunked so the
+      // `.in()` URL stays short, and paged past PostgREST's 1,000-row cap.
+      // select('*') stays: the rows go to FacilityDetailModal as Inspection.
       const facilityIds = facilities.map(f => f.id);
-      const { data, error } = await supabase
-        .from('inspections')
-        .select('*')
-        .in('facility_id', facilityIds)
-        .eq('status', 'completed')
-        .order('conducted_at', { ascending: false });
-
-      if (error) throw error;
-
       const inspectionMap = new Map<string, Inspection>();
-      data?.forEach(inspection => {
-        if (!inspectionMap.has(inspection.facility_id)) {
-          inspectionMap.set(inspection.facility_id, inspection);
-        }
-      });
-      setInspections(inspectionMap);
+      for (const ids of chunkIds(facilityIds)) {
+        const { data, error } = await fetchAllPages<Inspection>(() => supabase
+          .from('inspections')
+          .select('*')
+          .in('facility_id', ids)
+          .eq('status', 'completed')
+          .order('conducted_at', { ascending: false })
+          .order('id', { ascending: true }));
+
+        if (error) throw error;
+
+        // Newest first, so the first row seen per facility is its latest.
+        data?.forEach(inspection => {
+          if (!inspectionMap.has(inspection.facility_id)) {
+            inspectionMap.set(inspection.facility_id, inspection);
+          }
+        });
+      }
+      if (isMountedRef.current && seq === inspectionsRequestSeqRef.current) {
+        setInspections(inspectionMap);
+      }
     } catch (err) {
       console.error('Error loading inspections:', err);
     }
@@ -1398,6 +1558,10 @@ export default function RouteResults({ result, settings, facilities, userId, tea
 
   const reassignFacilityToDay = async (facility: Facility, targetDay: number) => {
     if (!accountId) return;
+    if (routeEditBusy) {
+      alert(ROUTE_BUSY_MESSAGE);
+      return;
+    }
     const currentRoute = result.routes.find(route => route.facilities.some(routeFacility =>
       routeFacility.id
         ? routeFacility.id === facility.id
@@ -1588,30 +1752,35 @@ export default function RouteResults({ result, settings, facilities, userId, tea
   };
 
   const handleAddDay = async () => {
-    if (!result || !settings) return;
+    if (!result || !settings || routeEditBusy) return;
     const newDayNumber = nextAvailableRouteDay;
 
-    const newRoute = {
-      day: newDayNumber,
-      facilities: [],
-      sequence: [],
-      totalMiles: 0,
-      totalDriveTime: 0,
-      totalVisitTime: 0,
-      totalTime: 0,
-      startTime: settings.start_time || '08:00',
-      endTime: settings.start_time || '08:00',
-      lastFacilityDepartureTime: settings.start_time || '08:00',
-      segments: []
-    };
+    const saved = await runLocalEdit(async () => {
+      const current = resultRef.current;
+      const newRoute = {
+        day: newDayNumber,
+        facilities: [],
+        sequence: [],
+        totalMiles: 0,
+        totalDriveTime: 0,
+        totalVisitTime: 0,
+        totalTime: 0,
+        startTime: settings.start_time || '08:00',
+        endTime: settings.start_time || '08:00',
+        lastFacilityDepartureTime: settings.start_time || '08:00',
+        segments: [],
+        // Team views only list days that hold one of the team's stops, so an
+        // empty day carries its team to stay visible (and deletable) in the
+        // view that created it. Ignored in single-team accounts.
+        teamAssignment: teamNumber,
+      };
 
-    const updatedResult = {
-      ...result,
-      routes: [...result.routes, newRoute],
-      totalDays: result.routes.length + 1,
-    };
-
-    const saved = await persistEditedResult(updatedResult);
+      return persistEditedResult({
+        ...current,
+        routes: [...current.routes, newRoute],
+        totalDays: current.routes.length + 1,
+      });
+    });
     if (!saved) return;
 
     setCollapsedDays(prev => {
@@ -1623,23 +1792,40 @@ export default function RouteResults({ result, settings, facilities, userId, tea
 
   // Delete an empty day from the route. Refused if the day has any
   // facilities — Delete is only offered for empty days, but the guard
-  // here protects against a stale UI state. Subsequent day numbers slide
-  // down by 1 so there are no gaps (e.g. delete Day 2 from [1,2,3] → [1,2]).
-  // The map view reads the same `result.routes` so its "Move to Day N"
-  // options update automatically.
+  // here protects against a stale UI state. App closes the gap when it
+  // saves (later days slide down by 1, e.g. delete Day 2 from [1,2,3] →
+  // [1,2]); start times and cut-offs live on each route, so they move with
+  // their day. The map view reads the same `result.routes` so its "Move to
+  // Day N" options update automatically.
   const handleDeleteDay = async (dayToDelete: number) => {
-    if (!result) return;
-    const target = result.routes.find(r => r.day === dayToDelete);
-    if (!target || target.facilities.length > 0) return;
+    if (!result || routeEditBusy) return;
 
-    const remaining = result.routes
-      .filter(r => r.day !== dayToDelete)
-      .sort((a, b) => a.day - b.day);
+    const saved = await runLocalEdit(async () => {
+      const current = resultRef.current;
+      const target = current.routes.find(r => r.day === dayToDelete);
+      if (!target || target.facilities.length > 0) return false;
 
-    await persistEditedResult({
-      ...result,
-      routes: remaining,
-      totalDays: remaining.length,
+      const remaining = current.routes
+        .filter(r => r.day !== dayToDelete)
+        .sort((a, b) => a.day - b.day);
+
+      return persistEditedResult({
+        ...current,
+        routes: remaining,
+        totalDays: remaining.length,
+      });
+    });
+    if (!saved) return;
+
+    // Collapsed state is keyed by day number: follow App's renumbering
+    // (every later day moves down by one).
+    setCollapsedDays(prev => {
+      const next = new Set<number>();
+      prev.forEach(day => {
+        if (day < dayToDelete) next.add(day);
+        else if (day > dayToDelete) next.add(day - 1);
+      });
+      return next;
     });
   };
 
@@ -1665,6 +1851,18 @@ export default function RouteResults({ result, settings, facilities, userId, tea
 
   const handleBulkReassign = async () => {
     if (selectedFacilityNames.size === 0 || !accountId) return;
+    if (routeEditBusy) {
+      alert(ROUTE_BUSY_MESSAGE);
+      return;
+    }
+    // Only a day this view lists (or the new-day option) may be sent. A
+    // stale or default value could name another team's day and move these
+    // stops onto that team.
+    const targetDay = effectiveBulkTargetDay;
+    if (!result.routes.some(route => route.day === targetDay) && targetDay !== nextAvailableRouteDay) {
+      alert('Pick a day from the list to move these facilities to.');
+      return;
+    }
 
     try {
       if (!onMoveFacilities) {
@@ -1672,7 +1870,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       }
       const moved = await onMoveFacilities(
         Array.from(selectedFacilityNames),
-        bulkReassignTargetDay,
+        targetDay,
       );
       if (!moved) throw new Error('The route could not be updated.');
       setSelectedFacilityNames(new Set());
@@ -1684,6 +1882,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
   };
 
   const handleDragStart = (facility: Facility, fromDay: number) => {
+    if (routeEditBusy) return;
     setDraggedFacility({
       facilityId: facility.id,
       facilityName: facility.name,
@@ -1692,16 +1891,16 @@ export default function RouteResults({ result, settings, facilities, userId, tea
   };
 
   const handleReoptimizeDays = async () => {
-    if (!settings || !homeBase || isReoptimizing) return;
+    if (!settings || !homeBase || isReoptimizing || routeEditBusy) return;
 
     setIsReoptimizing(true);
     try {
+      // One route edit: the re-order save and the cut-off refit after it run
+      // under the same lock, so nothing can land between them.
+      await runEdit(async () => {
+      // The plan as it is now, not as it was when the button was rendered.
+      const result = resultRef.current;
       console.log('[RouteResults] Starting re-optimization', { settings, homeBase });
-
-      // Fall back to the account's configured visit duration rather than a
-      // hard-coded 30, so a day re-clocked here matches what a regenerate
-      // would produce for the same facilities.
-      const defaultVisitDuration = settings.default_visit_duration_minutes || 30;
 
       // Source the facility list from the CURRENT route (result.routes), not
       // from facility.day_assignment in the database. Two reasons:
@@ -1831,12 +2030,19 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       const newRoutes = Array.from(facilitiesByDay.entries()).map(([day, dayFacilities]) => {
         console.log(`[RouteResults] Optimizing day ${day}`, { facilityCount: dayFacilities.length });
 
+        // Each day keeps its own start time and cut-off: Refresh Times
+        // re-orders and re-clocks, it doesn't reset per-day settings
+        // (the all-days start time + Apply & Refresh Times does that).
+        const existingRoute = result.routes.find(r => r.day === day);
+        const startTime = getDayStartTime(day, result.routes);
+        const returnBy = existingRoute?.returnBy ?? null;
+
         if (dayFacilities.length === 0) {
           // A day left empty (added by hand, or emptied by a move) keeps a
           // shell route so it stays visible; the user can delete it from
           // the day header if it's no longer wanted.
-          const startTime = settings.start_time || '08:00';
           return {
+            ...existingRoute,
             day,
             facilities: [],
             sequence: [],
@@ -1848,6 +2054,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
             endTime: startTime,
             lastFacilityDepartureTime: startTime,
             segments: [],
+            returnBy,
           };
         }
 
@@ -1859,7 +2066,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
             name: f.name,
             latitude: Number(f.latitude),
             longitude: Number(f.longitude),
-            visitDuration: f.visit_duration_minutes || defaultVisitDuration,
+            visitDuration: visitMinutesFor(f),
           };
         });
 
@@ -1874,7 +2081,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
           name: f.name,
           latitude: Number(f.latitude),
           longitude: Number(f.longitude),
-          visitDuration: f.visit_duration_minutes || defaultVisitDuration,
+          visitDuration: visitMinutesFor(f),
         }));
 
         // Same builder the generate/reassign/remove paths use, including the
@@ -1885,7 +2092,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
           indices,
           distanceMatrix,
           0,
-          settings.start_time || '08:00',
+          startTime,
           settings.lunch_break_minutes || 0
         );
         console.log(`[RouteResults] Day ${day} optimized sequence:`, dayRoute.sequence);
@@ -1897,6 +2104,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
         return {
           ...dayRoute,
           day,
+          returnBy,
         };
       }).sort((a, b) => a.day - b.day);
 
@@ -1927,9 +2135,11 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       // before a "leave for home base by" cut-off. Re-pack in both directions
       // (pull forward if there's now room, push back if there isn't) so the
       // cut-offs the user set still hold after a refresh.
-      if (Object.values(dayReturnByTimes).some(Boolean)) {
-        await runRefit(dayReturnByTimes, newRoutes);
+      const returnByTimes = returnByTimesOf(newRoutes);
+      if (Object.values(returnByTimes).some(Boolean)) {
+        await runRefitUnlocked(returnByTimes, newRoutes);
       }
+      });
     } catch (err) {
       console.error('[RouteResults] Error re-optimizing days:', err);
       const errorMessage = err instanceof Error ? err.message : 'Unknown error';
@@ -1961,6 +2171,10 @@ export default function RouteResults({ result, settings, facilities, userId, tea
    */
   const applyVisitOrderToDayLists = async () => {
     if (isApplyingVisitDays || isReoptimizing) return;
+    if (routeEditBusy) {
+      alert(ROUTE_BUSY_MESSAGE);
+      return;
+    }
     if (!accountId || !settings || !homeBase || (!onPersistRouteResult && !onUpdateResult)) {
       alert('Rearranging the day lists needs the route settings and home base loaded. Try again once the route has finished loading.');
       return;
@@ -2018,6 +2232,9 @@ export default function RouteResults({ result, settings, facilities, userId, tea
 
     setIsApplyingVisitDays(true);
     try {
+      // Under the route-edit lock: confirm() above blocks, so the plan read
+      // so far is current, and no other edit can land while OSRM runs.
+      const applied = await runEdit(async () => {
       // Rebuild the displayed plan first, and only write the assignments once
       // it exists. Same matrix-then-day-route path handleReoptimizeDays uses;
       // the difference is which builder each day gets (see the doc comment).
@@ -2026,7 +2243,6 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       // holding the new grouping while the day cards still render the old
       // one, with nothing on screen but "failed" — a reshuffle the user
       // wouldn't discover until the next reload.
-      const defaultVisitDuration = settings.default_visit_duration_minutes || 30;
       const dayLists: Array<{
         day: number;
         stops: Array<{ id?: string; name: string }>;
@@ -2079,7 +2295,11 @@ export default function RouteResults({ result, settings, facilities, userId, tea
             name: live?.name ?? copy?.name ?? stop.name,
             latitude,
             longitude,
-            visitDuration: live?.visit_duration_minutes || copy?.visitDuration || defaultVisitDuration,
+            // Live row, else the route copy (deleted facility), through the
+            // same survey-mode-aware resolver the other re-clock paths use.
+            visitDuration: visitMinutesFor(
+              live ?? ({ visit_duration_minutes: copy?.visitDuration } as unknown as Facility),
+            ),
           });
         }
       }
@@ -2095,6 +2315,8 @@ export default function RouteResults({ result, settings, facilities, userId, tea
         { latitude: Number(homeBase.latitude), longitude: Number(homeBase.longitude) },
         ...matrixFacilities.map(f => ({ latitude: f.latitude, longitude: f.longitude })),
       ]);
+      // Stops missing from this view's list (sold, deleted) get an index
+      // above every live one so two stops on a day can't share an index.
       const stableIndexByLocal = new Map(
         matrixFacilities.map(matrixFacility => {
           const recordIndex = facilities.findIndex(facility =>
@@ -2102,22 +2324,18 @@ export default function RouteResults({ result, settings, facilities, userId, tea
               ? facility.id === matrixFacility.id
               : facility.name === matrixFacility.name
           );
-          return [matrixFacility.index, recordIndex >= 0 ? recordIndex + 1 : matrixFacility.index];
+          return [matrixFacility.index, recordIndex >= 0 ? recordIndex + 1 : facilities.length + matrixFacility.index];
         }),
       );
 
       const newRoutes = dayLists.map(({ day, stops, preserveOrder }) => {
-        // Whatever this day slot already runs on: its per-day override if the
-        // user set one, else the clock the day is currently displaying (a
-        // saved route restores route.startTime without ever seeding
-        // dayStartTimes), else the account default. The confirm text promises
-        // start times are left alone; getDayStartTime alone would quietly
-        // reset a loaded route's day to 08:00 and shift every arrival on it.
-        const startTime =
-          dayStartTimes[day]
-          || result.routes.find(r => r.day === day)?.startTime
-          || settings.start_time
-          || '08:00';
+        // Whatever this day slot already runs on (its saved route.startTime),
+        // else the account default. The confirm text promises start times
+        // are left alone.
+        const startTime = getDayStartTime(day, result.routes);
+        // A cut-off stays with a day that is still planned work; a day
+        // rebuilt from history drops it — the record isn't refit to a plan.
+        const returnBy = preserveOrder ? null : (result.routes.find(r => r.day === day)?.returnBy ?? null);
         const indices = stops
           .map(stop => matrixIndexByKey.get(stop.id ? `id:${stop.id}` : `name:${stop.name}`))
           .filter((index): index is number => typeof index === 'number');
@@ -2135,6 +2353,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
             endTime: startTime,
             lastFacilityDepartureTime: startTime,
             segments: [],
+            returnBy,
           };
         }
 
@@ -2150,6 +2369,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
             index: stableIndexByLocal.get(routeFacility.index) ?? routeFacility.index,
           })),
           sequence: dayRoute.sequence.map(index => stableIndexByLocal.get(index) ?? index),
+          returnBy,
         };
       }).sort((a, b) => a.day - b.day);
 
@@ -2172,10 +2392,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       // the stops we just placed in recorded order and put the day cards
       // back at odds with the summary. Deadlines still apply to everything
       // the user does after this; they just don't get to overrule history.
-      lastRefitSignatureRef.current = JSON.stringify([
-        newRoutes.map(r => [r.day, r.startTime, r.facilities.map(f => f.name)]),
-        dayReturnByTimes,
-      ]);
+      lastRefitSignatureRef.current = refitSignature(newRoutes);
 
       const saved = await persistEditedResult({
         routes: newRoutes,
@@ -2187,7 +2404,9 @@ export default function RouteResults({ result, settings, facilities, userId, tea
         totalTime,
       });
       if (!saved) throw new Error('The route could not be saved.');
-      flashMovedFacilities(movedNames);
+      return movedNames;
+      });
+      if (applied) flashMovedFacilities(applied);
     } catch (err) {
       console.error('[RouteResults] Error applying visit order to day lists:', err);
       alert(`Failed to rebuild the day lists: ${err instanceof Error ? err.message : 'Unknown error'}`);
@@ -2202,6 +2421,11 @@ export default function RouteResults({ result, settings, facilities, userId, tea
 
   const handleDrop = async (targetDay: number) => {
     if (!draggedFacility || !accountId) return;
+    if (routeEditBusy) {
+      setDraggedFacility(null);
+      alert(ROUTE_BUSY_MESSAGE);
+      return;
+    }
 
     try {
       const facility = draggedFacility.facilityId
@@ -2715,7 +2939,16 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                       <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Hard deadline for arriving back at home base — return drive is included. Leave empty for no limit.</p>
                       {seasonalReturnBy && (
                         <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                          Defaults to today's sunset at your home base ({seasonalReturnByLabel} — {getSeasonLabel()}). Change it and your value sticks.
+                          Today's sunset at your home base: {seasonalReturnByLabel} ({getSeasonLabel()}).{' '}
+                          {/* A suggestion, not a pre-fill: a saved sunset time would freeze
+                              today's date into every future route. */}
+                          <button
+                            type="button"
+                            onClick={() => setTempSettings({ ...tempSettings, return_by_time: seasonalReturnBy })}
+                            className="font-medium text-blue-600 hover:text-blue-800 underline dark:text-blue-400 dark:hover:text-blue-300"
+                          >
+                            Use sunset
+                          </button>
                         </p>
                       )}
                       <div className="relative mt-2">
@@ -3063,8 +3296,8 @@ export default function RouteResults({ result, settings, facilities, userId, tea
               {selectedFacilityNames.size} facilit{selectedFacilityNames.size === 1 ? 'y' : 'ies'} selected
             </p>
             <select
-              value={bulkReassignTargetDay}
-              onChange={(e) => setBulkReassignTargetDay(parseInt(e.target.value))}
+              value={effectiveBulkTargetDay}
+              onChange={(e) => setBulkReassignTargetDay(Number(e.target.value))}
               className="w-full rounded-md border border-blue-300 bg-white px-3 py-2 text-sm text-gray-900 dark:border-blue-600 dark:bg-gray-700 dark:text-white sm:w-auto"
             >
               {result.routes.map(r => (
@@ -3075,7 +3308,8 @@ export default function RouteResults({ result, settings, facilities, userId, tea
             <div className="grid grid-cols-2 gap-2 sm:flex">
               <button
                 onClick={handleBulkReassign}
-                className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+                disabled={routeEditBusy}
+                className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Apply
               </button>
@@ -3115,7 +3349,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                   round. */}
               <button
                 onClick={applyVisitOrderToDayLists}
-                disabled={isApplyingVisitDays || isReoptimizing}
+                disabled={routeEditBusy}
                 title="Rewrite the day lists so each stop sits on the day it was actually visited, in the order the photos were taken"
                 className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border border-blue-500/25 bg-blue-500/10 px-3 py-2 text-xs font-medium text-blue-700 transition-all hover:bg-blue-500/20 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 dark:border-blue-500/20 dark:text-blue-300 sm:flex-none"
               >
@@ -3314,7 +3548,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
           </button>
           <button
             onClick={handleReoptimizeDays}
-            disabled={isReoptimizing}
+            disabled={routeEditBusy}
             className="group relative flex min-h-10 min-w-10 items-center justify-center rounded-md bg-teal-600 p-2 text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:bg-gray-400 dark:bg-teal-700 dark:hover:bg-teal-600 sm:gap-2 sm:px-4 sm:py-2"
             title="Refresh times and route order within each day, keeping day assignments and removing completed facilities"
           >
@@ -3328,7 +3562,8 @@ export default function RouteResults({ result, settings, facilities, userId, tea
         </div>
         <button
           onClick={handleAddDay}
-          className="group relative flex min-h-10 min-w-10 items-center justify-center rounded-md bg-green-600 p-2 text-white transition-colors hover:bg-green-700 sm:gap-2 sm:px-4 sm:py-2"
+          disabled={routeEditBusy}
+          className="group relative flex min-h-10 min-w-10 items-center justify-center rounded-md bg-green-600 p-2 text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-400 sm:gap-2 sm:px-4 sm:py-2"
           title="Add Day"
         >
           <Plus className="w-5 h-5 sm:w-4 sm:h-4" />
@@ -3367,10 +3602,9 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                         e.stopPropagation();
                         const times: Record<number, string> = {};
                         result.routes.forEach(r => {
-                          // Seed from the EFFECTIVE start (a "back by" day's
-                          // start is derived), so a day the user doesn't touch
-                          // compares equal on Apply and keeps its deadline.
-                          times[r.day] = getEffectiveStartTime(r) || r.startTime || settings?.start_time || '08:00';
+                          // Seed from the start each day is saved with, so a
+                          // day the user doesn't touch keeps its own time.
+                          times[r.day] = r.startTime || settings?.start_time || '08:00';
                         });
                         setTempDayStartTimes(times);
                         setShowStartTimeModal(true);
@@ -3391,7 +3625,8 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                           e.stopPropagation();
                           handleDeleteDay(route.day);
                         }}
-                        className="flex items-center gap-1 whitespace-nowrap rounded-md bg-red-500/20 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-red-500/40"
+                        disabled={routeEditBusy}
+                        className="flex items-center gap-1 whitespace-nowrap rounded-md bg-red-500/20 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-red-500/40 disabled:cursor-not-allowed disabled:opacity-50"
                         title={`Delete Day ${route.day}`}
                       >
                         <Trash2 className="w-3 h-3" />
@@ -3419,15 +3654,15 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                     </span>
                     <span className="flex items-center gap-1 whitespace-nowrap" title="Driving time">
                       <Navigation className="w-4 h-4" />
-                      {Math.round(route.totalDriveTime / 60)}h {Math.round(route.totalDriveTime % 60)}m drive
+                      {formatHoursMinutes(route.totalDriveTime)} drive
                     </span>
                     <span className="flex items-center gap-1 whitespace-nowrap" title="Visit/inspection time">
                       <CheckCircle className="w-4 h-4" />
-                      {Math.round(route.totalVisitTime / 60)}h {Math.round(route.totalVisitTime % 60)}m visits
+                      {formatHoursMinutes(route.totalVisitTime)} visits
                     </span>
                     <span className="flex items-center gap-1 whitespace-nowrap" title="Total workday time (drive + visits + breaks)">
                       <Clock className="w-4 h-4" />
-                      {Math.round(route.totalTime / 60)}h {Math.round(route.totalTime % 60)}m total
+                      {formatHoursMinutes(route.totalTime)} total
                     </span>
                   </div>
                 </div>
@@ -3583,7 +3818,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                           <div
                             key={index}
                             className={`flex items-start gap-2 sm:gap-3 ${!isHomeBaseSegment && listSelectionMode ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700 p-2 rounded' : ''} ${isSelected ? 'bg-blue-50 dark:bg-blue-900/30' : ''}`}
-                            draggable={!isHomeBaseSegment && Boolean(facility)}
+                            draggable={!isHomeBaseSegment && Boolean(facility) && !routeEditBusy}
                             onDragStart={() => facility && handleDragStart(facility, route.day)}
                             onClick={() => {
                               if (listSelectionMode && facility) {
@@ -3659,13 +3894,10 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                                             // Dropping the deadline releases the
                                             // cap; the day keeps the sites it
                                             // has until something re-packs it.
-                                            setDayReturnByTimes(prev => {
-                                              const next = { ...prev };
-                                              delete next[route.day];
-                                              return next;
-                                            });
+                                            void clearDayReturnBy(route.day);
                                           }}
-                                          className="ml-0.5 hover:text-blue-900 dark:hover:text-blue-100"
+                                          disabled={routeEditBusy}
+                                          className="ml-0.5 hover:text-blue-900 dark:hover:text-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
                                           title="Clear this day's deadline"
                                         >
                                           <XIcon className="w-3 h-3" />
@@ -3835,7 +4067,8 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                 <div className="mb-4">
                   <button
                     onClick={handleRestoreAllRemoved}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-white transition-colors hover:bg-blue-700 sm:w-auto"
+                    disabled={routeEditBusy}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                   >
                     <Undo2 className="w-4 h-4" />
                     Restore All Removed Facilities
@@ -3862,7 +4095,8 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                         </div>
                         <button
                           onClick={() => handleRestoreRemovedFacility(facility.id)}
-                          className="flex w-full items-center justify-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-700 sm:w-auto"
+                          disabled={routeEditBusy}
+                          className="flex w-full items-center justify-center gap-1 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-700 sm:w-auto"
                         >
                           <Undo2 className="w-3 h-3" />
                           Restore
@@ -4026,6 +4260,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
           y={dayActionsPopover.y}
           routes={result.routes}
           nextRouteDayNumber={nextAvailableRouteDay}
+          disabled={routeEditBusy}
           onReassign={(targetDay) => reassignFacilityToDay(dayActionsPopover.facility, targetDay)}
           onViewDetails={() => {
             const f = dayActionsPopover.facility;
@@ -4289,7 +4524,16 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Hard deadline for arriving back at home base — return drive is included. Leave empty for no limit.</p>
                     {seasonalReturnBy && (
                       <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                        Defaults to today's sunset at your home base ({seasonalReturnByLabel} — {getSeasonLabel()}). Change it and your value sticks.
+                        Today's sunset at your home base: {seasonalReturnByLabel} ({getSeasonLabel()}).{' '}
+                        {/* A suggestion, not a pre-fill: a saved sunset time would freeze
+                            today's date into every future route. */}
+                        <button
+                          type="button"
+                          onClick={() => setTempSettings({ ...tempSettings, return_by_time: seasonalReturnBy })}
+                          className="font-medium text-blue-600 hover:text-blue-800 underline dark:text-blue-400 dark:hover:text-blue-300"
+                        >
+                          Use sunset
+                        </button>
                       </p>
                     )}
                     <div className="relative mt-2">
@@ -4583,12 +4827,12 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       {/* Per-Day Start Times Modal */}
       {showStartTimeModal && (
         <ModalPortal>
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setShowStartTimeModal(false)}>
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[2000] flex items-center justify-center p-4" onClick={() => setShowStartTimeModal(false)}>
           <div
-            className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md max-h-[80vh] overflow-hidden"
+            className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md max-h-full flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+            <div className="shrink-0 px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Day Start Times</h3>
                 <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Set when you leave homebase each day</p>
@@ -4601,7 +4845,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto max-h-[50vh] space-y-3">
+            <div className="p-6 overflow-y-auto min-h-0 flex-1 space-y-3">
               {result.routes.map(route => (
                 <div key={route.day} className="flex items-center justify-between gap-4 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl">
                   <div className="flex items-center gap-2">
@@ -4630,7 +4874,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
               ))}
             </div>
 
-            <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3">
+            <div className="shrink-0 px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3">
               <button
                 onClick={() => {
                   const defaultTime = settings?.start_time || '08:00';
@@ -4651,18 +4895,33 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                 </button>
                 <button
                   onClick={async () => {
-                    const saved = await applyDayStartTimes(tempDayStartTimes);
-                    if (!saved) return;
-                    setShowStartTimeModal(false);
-                    // A later start eats into a deadline day's window, so
-                    // re-pack anything that no longer fits.
-                    if (Object.values(dayReturnByTimes).some(Boolean)) {
-                      await runRefit(dayReturnByTimes);
+                    if (routeEditBusy) {
+                      alert(ROUTE_BUSY_MESSAGE);
+                      return;
                     }
+                    const startTimes = tempDayStartTimes;
+                    // The re-clock and its refit are one route edit, and the
+                    // refit works from the routes just saved (and these start
+                    // times) — not the pre-Apply plan, which it used to save
+                    // straight back over the new times.
+                    await runLocalEdit(async () => {
+                      const savedRoutes = await applyDayStartTimes(startTimes);
+                      if (!savedRoutes) return false;
+                      setShowStartTimeModal(false);
+                      // A later start eats into a deadline day's window, so
+                      // re-pack anything that no longer fits. If the refit
+                      // bails, the start times above stay saved.
+                      const returnByTimes = returnByTimesOf(savedRoutes);
+                      if (Object.values(returnByTimes).some(Boolean)) {
+                        await runRefitUnlocked(returnByTimes, savedRoutes, false, startTimes);
+                      }
+                      return true;
+                    });
                   }}
-                  className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-lg shadow-sm transition-all"
+                  disabled={routeEditBusy}
+                  className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-lg shadow-sm transition-all disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  Apply
+                  {localEditBusy || isRefitting ? 'Saving…' : 'Apply'}
                 </button>
               </div>
             </div>
@@ -4690,12 +4949,12 @@ export default function RouteResults({ result, settings, facilities, userId, tea
 
         return (
           <ModalPortal>
-          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => !isRefitting && setReturnByModalDay(null)}>
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-[2000] flex items-center justify-center p-4" onClick={() => !isRefitting && setReturnByModalDay(null)}>
             <div
-              className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden"
+              className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl w-full max-w-md max-h-full flex flex-col overflow-hidden"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
+              <div className="shrink-0 px-6 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
                 <div>
                   <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Leave for Home Base By — Day {route.day}</h3>
                   <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
@@ -4711,7 +4970,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                 </button>
               </div>
 
-              <div className="p-6 space-y-4">
+              <div className="p-6 space-y-4 overflow-y-auto min-h-0 flex-1">
                 <div>
                   <label className="text-sm font-medium text-gray-700 dark:text-gray-200 flex items-center gap-1.5">
                     <Home className="w-4 h-4" />
@@ -4766,17 +5025,13 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                 </p>
               </div>
 
-              <div className="px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3">
+              <div className="shrink-0 px-6 py-4 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3">
                 <button
-                  onClick={() => {
-                    setDayReturnByTimes(prev => {
-                      const next = { ...prev };
-                      delete next[returnByModalDay];
-                      return next;
-                    });
-                    setReturnByModalDay(null);
+                  onClick={async () => {
+                    const cleared = await clearDayReturnBy(returnByModalDay);
+                    if (cleared) setReturnByModalDay(null);
                   }}
-                  disabled={!currentReturnBy || isRefitting}
+                  disabled={!currentReturnBy || routeEditBusy}
                   className="px-3 py-2 text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors disabled:opacity-40 disabled:hover:bg-transparent"
                   title={currentReturnBy ? 'Remove this day\'s cut-off (the plan stays as it is)' : 'No cut-off set for this day'}
                 >
@@ -4792,11 +5047,14 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                   </button>
                   <button
                     onClick={async () => {
-                      const next = { ...dayReturnByTimes, [returnByModalDay]: tempReturnByTime };
-                      const ok = await runRefit(next);
+                      if (routeEditBusy) {
+                        alert(ROUTE_BUSY_MESSAGE);
+                        return;
+                      }
+                      const ok = await runRefit({ ...dayReturnByTimes, [returnByModalDay]: tempReturnByTime });
                       if (ok) setReturnByModalDay(null);
                     }}
-                    disabled={!tempReturnByTime || isRefitting}
+                    disabled={!tempReturnByTime || routeEditBusy}
                     className="px-4 py-2 text-sm font-medium text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-lg shadow-sm transition-all disabled:opacity-50 flex items-center gap-2"
                   >
                     {isRefitting && <RefreshCw className="w-4 h-4 animate-spin" />}
@@ -4832,19 +5090,17 @@ interface DayActionsPopoverProps {
   y: number;
   routes: { day: number; facilities: { name: string }[] }[];
   nextRouteDayNumber: number;
+  /** A route edit is in flight: the move buttons are disabled. */
+  disabled?: boolean;
   onReassign: (targetDay: number) => void;
   onViewDetails: () => void;
   onClose: () => void;
 }
 
-// Mirror the day-color palette used by the route lists / map markers so
-// the popover buttons line up visually with everything else.
-const DAY_COLORS = [
-  '#3B82F6', '#EF4444', '#10B981', '#F59E0B', '#8B5CF6',
-  '#EC4899', '#14B8A6', '#F97316', '#6366F1', '#84CC16',
-];
+// Day colours come from the shared palette (getRouteDayColor) so the popover
+// buttons match the map's day lines and Survey Mode.
 
-function DayActionsPopover({ facility, x, y, routes, nextRouteDayNumber, onReassign, onViewDetails, onClose }: DayActionsPopoverProps) {
+function DayActionsPopover({ facility, x, y, routes, nextRouteDayNumber, disabled = false, onReassign, onViewDetails, onClose }: DayActionsPopoverProps) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
   // Final coords after viewport clamping. Calculated post-render so we
   // can measure the popover's own size and shift it back inside the
@@ -4930,16 +5186,16 @@ function DayActionsPopover({ facility, x, y, routes, nextRouteDayNumber, onReass
       </p>
       <div className="grid grid-cols-3 gap-1.5 mb-3">
         {routes.map((r) => {
-          const color = DAY_COLORS[(r.day - 1) % DAY_COLORS.length];
+          const color = getRouteDayColor(r.day);
           const isCurrent = r.day === currentDay;
           return (
             <button
               key={r.day}
               type="button"
               onClick={() => onReassign(r.day)}
-              disabled={isCurrent}
-              title={isCurrent ? 'Already on this day' : `Move to Day ${r.day} (${r.facilities.length} stops)`}
-              className={`px-2 py-1.5 rounded-md text-xs font-semibold text-white transition-transform ${isCurrent ? 'cursor-default opacity-60' : 'hover:scale-105'}`}
+              disabled={isCurrent || disabled}
+              title={isCurrent ? 'Already on this day' : disabled ? 'The route is still saving' : `Move to Day ${r.day} (${r.facilities.length} stops)`}
+              className={`px-2 py-1.5 rounded-md text-xs font-semibold text-white transition-transform ${isCurrent ? 'cursor-default opacity-60' : disabled ? 'cursor-not-allowed opacity-50' : 'hover:scale-105'}`}
               style={{
                 backgroundColor: color,
                 textShadow: '0 1px 2px rgba(0,0,0,0.5)',
@@ -4951,14 +5207,15 @@ function DayActionsPopover({ facility, x, y, routes, nextRouteDayNumber, onReass
           );
         })}
         {(() => {
-          const color = DAY_COLORS[(newDayNumber - 1) % DAY_COLORS.length];
+          const color = getRouteDayColor(newDayNumber);
           return (
             <button
               key="new-day"
               type="button"
               onClick={() => onReassign(newDayNumber)}
-              title="Create a new day for this facility"
-              className="px-2 py-1.5 rounded-md text-xs font-semibold transition-transform hover:scale-105 bg-white dark:bg-gray-800"
+              disabled={disabled}
+              title={disabled ? 'The route is still saving' : 'Create a new day for this facility'}
+              className={`px-2 py-1.5 rounded-md text-xs font-semibold transition-transform bg-white dark:bg-gray-800 ${disabled ? 'cursor-not-allowed opacity-50' : 'hover:scale-105'}`}
               style={{
                 color,
                 border: `2px dashed ${color}`,
@@ -5007,6 +5264,15 @@ interface SaveRouteDialogProps {
 function SaveRouteDialog({ initialName, loadedRouteName, onSave, onCancel }: SaveRouteDialogProps) {
   const [name, setName] = useState(initialName ?? '');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  // In-flight guard. The ref catches a double tap or Enter + click in the
+  // same frame (before `saving` re-renders); the state drives the buttons.
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     // Auto-focus + select the input on open so the user can either
@@ -5029,8 +5295,20 @@ function SaveRouteDialog({ initialName, loadedRouteName, onSave, onCancel }: Sav
   const resolvedName = () =>
     name.trim() || `Route ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`;
 
-  const handleUpdate = () => onSave(resolvedName(), 'update');
-  const handleSaveAsNew = () => onSave(resolvedName(), 'new');
+  const runSave = async (mode: 'update' | 'new') => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await Promise.resolve(onSave(resolvedName(), mode));
+    } finally {
+      // Always re-enable, so a failed save (dialog left open) can be retried.
+      savingRef.current = false;
+      if (mountedRef.current) setSaving(false);
+    }
+  };
+  const handleUpdate = () => { void runSave('update'); };
+  const handleSaveAsNew = () => { void runSave('new'); };
 
   const isLoaded = Boolean(loadedRouteName && loadedRouteName.trim());
   // Truncate the loaded name to keep the button label compact.
@@ -5089,17 +5367,19 @@ function SaveRouteDialog({ initialName, loadedRouteName, onSave, onCancel }: Sav
             </button>
             <button
               onClick={handleSaveAsNew}
-              className="flex-1 px-3 py-2 text-sm font-medium bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/40 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 rounded-lg transition-colors"
+              disabled={saving}
+              className="flex-1 px-3 py-2 text-sm font-medium bg-blue-100 hover:bg-blue-200 dark:bg-blue-900/40 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-50"
               title="Save the current route as a brand-new entry, leaving the loaded one untouched"
             >
               Save as New
             </button>
             <button
               onClick={handleUpdate}
-              className="flex-1 px-3 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+              disabled={saving}
+              className="flex-1 px-3 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-50"
               title={`Overwrite "${loadedRouteName}" with the current route`}
             >
-              Update {displayLoadedName ? `"${displayLoadedName}"` : ''}
+              {saving ? 'Saving…' : `Update ${displayLoadedName ? `"${displayLoadedName}"` : ''}`}
             </button>
           </div>
         ) : (
@@ -5112,9 +5392,10 @@ function SaveRouteDialog({ initialName, loadedRouteName, onSave, onCancel }: Sav
             </button>
             <button
               onClick={handleSaveAsNew}
-              className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+              disabled={saving}
+              className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
             >
-              Save
+              {saving ? 'Saving…' : 'Save'}
             </button>
           </div>
         )}

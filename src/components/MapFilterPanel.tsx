@@ -31,6 +31,10 @@ export interface MapFilterPanelProps {
   filteredFacilitiesCount: number;
   totalMappedFacilitiesCount: number;
   onRouteFilteredFacilities?: () => void;
+  /** How many filtered facilities are not on the route yet; defaults to filteredFacilitiesCount. */
+  routeableFilteredCount?: number;
+  /** Disables "Add Filtered to Route" (e.g. while a route change is saving). */
+  routeActionsDisabled?: boolean;
   isFullScreen?: boolean;
   /** Leaflet control container to render the toggle into, so it stacks with the map controls. */
   toggleContainer?: HTMLElement | null;
@@ -70,9 +74,12 @@ export function MapFilterPanel({
   filteredFacilitiesCount,
   totalMappedFacilitiesCount,
   onRouteFilteredFacilities,
+  routeableFilteredCount,
+  routeActionsDisabled = false,
   isFullScreen = false,
   toggleContainer = null,
 }: MapFilterPanelProps) {
+  const addableCount = routeableFilteredCount ?? filteredFacilitiesCount;
   const [isEditingDueSoon, setIsEditingDueSoon] = useState(false);
   const [dueSoonDraft, setDueSoonDraft] = useState(String(filter.dueSoonDays));
   const [regionSearch, setRegionSearch] = useState('');
@@ -279,8 +286,14 @@ export function MapFilterPanel({
           onClick={stopMapEvent}
           role="region"
           aria-label="Map filters"
-          className={`absolute left-16 top-3 z-[525] w-[284px] max-h-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-gray-200/90 bg-white/95 p-3.5 shadow-2xl backdrop-blur-md dark:border-gray-700 dark:bg-gray-900/95 max-sm:left-2.5 max-sm:right-2.5 max-sm:top-auto max-sm:bottom-3 max-sm:w-auto ${
-            isFullScreen ? 'max-sm:max-h-[70%]' : 'max-sm:max-h-[62%]'
+          // Fullscreen: the route stats bar and the floating exit / drive /
+          // follow row sit over the bottom of the map, so the sheet stops above
+          // them (5.5rem + a 44px button row + a gap) instead of hiding its
+          // footer under them.
+          className={`absolute left-16 top-3 z-[525] w-[284px] overflow-y-auto rounded-xl border border-gray-200/90 bg-white/95 p-3.5 shadow-2xl backdrop-blur-md dark:border-gray-700 dark:bg-gray-900/95 max-sm:left-2.5 max-sm:right-2.5 max-sm:top-auto max-sm:w-auto ${
+            isFullScreen
+              ? 'max-h-[calc(100%-5.5rem-env(safe-area-inset-bottom))] max-sm:bottom-[calc(8.75rem+env(safe-area-inset-bottom))] max-sm:max-h-[calc(100%-9.5rem-env(safe-area-inset-bottom))]'
+              : 'max-h-[calc(100%-1.5rem)] max-sm:bottom-3 max-sm:max-h-[62%]'
           }`}
         >
           {/* 1. Header */}
@@ -573,13 +586,14 @@ export function MapFilterPanel({
               </div>
               {onRouteFilteredFacilities &&
                 filterActive &&
-                filteredFacilitiesCount > 0 && (
+                addableCount > 0 && (
                   <button
                     type="button"
                     onClick={onRouteFilteredFacilities}
-                    className="w-full min-h-[34px] max-sm:min-h-11 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-teal-500"
+                    disabled={routeActionsDisabled}
+                    className="w-full min-h-[34px] max-sm:min-h-11 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-teal-500 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-teal-600"
                   >
-                    Add Filtered to Route ({filteredFacilitiesCount})
+                    Add Filtered to Route ({addableCount})
                   </button>
                 )}
             </div>
