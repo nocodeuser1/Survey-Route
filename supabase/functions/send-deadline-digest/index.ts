@@ -12,11 +12,11 @@
  * (tracked in notification_history.metadata.dedupe_key), so extra calls are
  * harmless.
  *
- * Who gets it: everyone in the account (account_users) plus anyone who saved
- * notification settings for it, unless they turned email or the digest off
- * or unsubscribed. Set the DEADLINE_DIGEST_AUDIENCE secret to "opted_in"
- * (only people with saved notification settings) or "admins" (account admins
- * only) to narrow that.
+ * Who gets it: account admins only (Israel's choice, 2026-12-03), which
+ * includes the agency owner, unless they turned email or the digest off or
+ * unsubscribed. Set the DEADLINE_DIGEST_AUDIENCE secret to "members"
+ * (everyone in the account) or "opted_in" (only people with saved
+ * notification settings) to change that.
  *
  * A digest missed on its day is made up on the next run (up to 2 days late).
  *
@@ -153,7 +153,7 @@ interface Recipient {
  * history rows have been written with either the profile id or the auth id,
  * so both are matched.
  */
-async function loadRecipients(supabase: Supa, accountId: string): Promise<Recipient[]> {
+async function loadRecipients(supabase: Supa, accountId: string, agencyId: string | null): Promise<Recipient[]> {
   const { data: members, error: memErr } = await supabase
     .from("account_users")
     .select("user_id, role, team_assignment")
@@ -165,7 +165,19 @@ async function loadRecipients(supabase: Supa, accountId: string): Promise<Recipi
     .eq("account_id", accountId);
   if (prefErr) throw new Error(prefErr.message);
 
+  // The agency owner administers every account in the agency, often without
+  // an account_users row, so count them as an admin here.
+  let ownerProfileId: string | null = null;
+  if (agencyId) {
+    const { data: agency } = await supabase.from("agencies").select("owner_email").eq("id", agencyId).maybeSingle();
+    if (agency?.owner_email) {
+      const { data: owner } = await supabase.from("users").select("id").ilike("email", agency.owner_email).maybeSingle();
+      ownerProfileId = owner?.id ?? null;
+    }
+  }
+
   const ids = new Set<string>();
+  if (ownerProfileId) ids.add(ownerProfileId);
   for (const m of members ?? []) ids.add(m.user_id);
   for (const p of prefs ?? []) ids.add(p.user_id);
   const idList = [...ids];
@@ -206,6 +218,7 @@ async function loadRecipients(supabase: Supa, accountId: string): Promise<Recipi
     r.team = m.team_assignment == null ? null : String(m.team_assignment);
   }
   for (const p of prefs ?? []) ensure(p.user_id).pref = p;
+  if (ownerProfileId) ensure(ownerProfileId).role = "account_admin";
 
   for (const r of out.values()) {
     if (!r.email && r.authId) {
@@ -248,7 +261,7 @@ Deno.serve(async (req: Request) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const resendKey = Deno.env.get("RESEND_API_KEY");
-    const audience = (Deno.env.get("DEADLINE_DIGEST_AUDIENCE") ?? "members").toLowerCase();
+    const audience = (Deno.env.get("DEADLINE_DIGEST_AUDIENCE") ?? "admins").toLowerCase();
     const supabase = createClient(supabaseUrl, serviceKey);
 
     const url = new URL(req.url);
@@ -283,7 +296,7 @@ Deno.serve(async (req: Request) => {
     if (!plan) return json({ today, sent: 0, message: "Not a digest day" });
     if (!dryRun && !resendKey) throw new Error("RESEND_API_KEY is not configured");
 
-    let accountsQuery = supabase.from("accounts").select("id, account_name").eq("status", "active");
+    let accountsQuery = supabase.from("accounts").select("id, account_name, agency_id").eq("status", "active");
     if (onlyAccount) accountsQuery = accountsQuery.eq("id", onlyAccount);
     const { data: accounts, error: accountsError } = await accountsQuery;
     if (accountsError) throw accountsError;
@@ -295,7 +308,7 @@ Deno.serve(async (req: Request) => {
     for (const account of accounts ?? []) {
       // One account's bad data must not stop the others.
       try {
-        const everyone = await loadRecipients(supabase, account.id);
+        const everyone = await loadRecipients(supabase, account.id, account.agency_id ?? null);
         const recipients = everyone.filter((r) => {
           if (onlyUser && !recipientIds(r).includes(onlyUser)) return false;
           if (onlyEmail && (r.email ?? "").toLowerCase() !== onlyEmail) return false;
