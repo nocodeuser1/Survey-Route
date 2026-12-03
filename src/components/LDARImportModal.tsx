@@ -1310,15 +1310,41 @@ export default function LDARImportModal({
             // without putting them on anyone's route.
             status: anyActive ? 'active' : 'sold',
             // Without this the pad would inherit the account's default state.
-            ...(entryByName.get(name)?.state ? { state_code: entryByName.get(name)!.state } : {}),
+            // Always present: a bulk insert needs the same keys on every row.
+            state_code: entryByName.get(name)?.state || null,
             ...mergePatch(group, null, anyActive),
           });
         }
-        for (let i = 0; i < newRows.length; i += 100) {
-          const chunk = newRows.slice(i, i + 100);
+        // Rows are inserted in groups that share the same set of columns. A
+        // mixed batch would send NULL for every column a row leaves out,
+        // which overrides column defaults and fails NOT NULL columns.
+        const batches: Array<{ rows: Record<string, unknown>[]; names: string[] }> = [];
+        const bySignature = new Map<string, { rows: Record<string, unknown>[]; names: string[] }>();
+        newRows.forEach((row, idx) => {
+          const sig = Object.keys(row).sort().join(',');
+          let b = bySignature.get(sig);
+          if (!b || b.rows.length >= 100) {
+            b = { rows: [], names: [] };
+            bySignature.set(sig, b);
+            batches.push(b);
+          }
+          b.rows.push(row);
+          b.names.push(newNames[idx]);
+        });
+        for (const batch of batches) {
+          const chunk = batch.rows;
           const { data: inserted, error: insErr } = await supabase.from('facilities').insert(chunk).select('id, name');
           if (insErr) throw insErr;
           for (const f of inserted || []) createdIds.set(f.name as string, f.id as string);
+          // A pad whose sheet row has no state was just given the account's
+          // default state by the database; clear it rather than guess.
+          const noStateIds = (inserted || [])
+            .filter(f => !entryByName.get(f.name as string)?.state)
+            .map(f => f.id as string);
+          if (noStateIds.length) {
+            const { error: stErr } = await supabase.from('facilities').update({ state_code: null }).in('id', noStateIds);
+            if (stErr) throw stErr;
+          }
           // Save the new pads' matches straight away, so a retry after a
           // later failure finds them instead of creating them again.
           const createdLinks = (inserted || []).map(f => ({
@@ -1337,7 +1363,7 @@ export default function LDARImportModal({
             if (clErr) throw clErr;
           }
           facilitiesCreated += chunk.length;
-          for (const n of newNames.slice(i, i + 100)) imported += toCreate.get(n)?.length ?? 0;
+          for (const n of batch.names) imported += toCreate.get(n)?.length ?? 0;
         }
 
         // Save every record as a link — matched, created, skipped or not.
@@ -1824,7 +1850,16 @@ export default function LDARImportModal({
         onImported();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Import failed.');
+      // Supabase errors are plain objects, not Error instances.
+      const detail =
+        err instanceof Error
+          ? err.message
+          : err && typeof err === 'object' && 'message' in err && typeof (err as { message: unknown }).message === 'string'
+            ? [(err as { message: string }).message, (err as { details?: string }).details, (err as { hint?: string }).hint]
+                .filter(Boolean)
+                .join(' ')
+            : '';
+      setError(detail ? `Import failed: ${detail}` : 'Import failed.');
       // Part of the import may have been written (e.g. new pads and their
       // saved matches): reload both so a retry builds on it.
       if (effectiveKind !== 'equipment') {
