@@ -1898,6 +1898,86 @@ export default function LDARImportModal({
           }`}
           onClick={e => e.stopPropagation()}
         >
+          {/* Splash over the whole dialog while an import runs */}
+          {importing && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`ltp-splash absolute inset-0 z-20 flex flex-col items-center justify-center gap-6 px-6 text-center backdrop-blur-md ${
+                darkMode ? 'bg-[#0B0F17]/90' : 'bg-slate-50/90'
+              }`}
+            >
+              <style>{`
+                @keyframes ltp-fade { from { opacity: 0 } to { opacity: 1 } }
+                @keyframes ltp-ring { 0% { transform: scale(.35); opacity: .75 } 100% { transform: scale(1); opacity: 0 } }
+                @keyframes ltp-sweep { to { transform: rotate(360deg) } }
+                @keyframes ltp-float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-4px) } }
+                @keyframes ltp-bar { 0% { transform: translateX(-100%) } 100% { transform: translateX(250%) } }
+                .ltp-splash { animation: ltp-fade .25s ease-out both }
+                .ltp-ring { animation: ltp-ring 2.4s cubic-bezier(.2,.6,.3,1) infinite }
+                .ltp-sweep { animation: ltp-sweep 2.8s linear infinite }
+                .ltp-float { animation: ltp-float 2.4s ease-in-out infinite }
+                .ltp-bar { animation: ltp-bar 1.6s ease-in-out infinite }
+                @media (prefers-reduced-motion: reduce) {
+                  .ltp-ring, .ltp-sweep, .ltp-float, .ltp-bar { animation: none }
+                  .ltp-ring { opacity: .25; transform: none }
+                }
+              `}</style>
+              <div className="relative h-40 w-40">
+                {[0, 0.8, 1.6].map(delay => (
+                  <span
+                    key={delay}
+                    className="ltp-ring absolute inset-0 rounded-full border-2 border-teal-400/70"
+                    style={{ animationDelay: `${delay}s` }}
+                  />
+                ))}
+                <span
+                  className="ltp-sweep absolute inset-3 rounded-full"
+                  style={{
+                    background:
+                      'conic-gradient(from 0deg, rgba(45,212,191,0) 0deg, rgba(45,212,191,0) 250deg, rgba(45,212,191,.55) 360deg)',
+                    WebkitMask: 'radial-gradient(circle, transparent 54%, #000 55%)',
+                    mask: 'radial-gradient(circle, transparent 54%, #000 55%)',
+                  }}
+                />
+                <span className="absolute inset-0 flex items-center justify-center">
+                  <span className="ltp-float flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-600 text-white shadow-lg shadow-teal-500/40">
+                    {effectiveKind === 'leaks' ? (
+                      <Flame className="h-7 w-7" />
+                    ) : effectiveKind === 'facilities' ? (
+                      <Building2 className="h-7 w-7" />
+                    ) : effectiveKind === 'equipment' ? (
+                      <ShieldCheck className="h-7 w-7" />
+                    ) : (
+                      <Wind className="h-7 w-7" />
+                    )}
+                  </span>
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-base font-bold tracking-tight">
+                  Importing{' '}
+                  {effectiveKind === 'leaks'
+                    ? 'leaks'
+                    : effectiveKind === 'facilities'
+                      ? 'facilities'
+                      : effectiveKind === 'equipment'
+                        ? 'cameras & certifications'
+                        : 'surveys'}
+                  …
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {activeSheet ? `${activeSheet.rows.length.toLocaleString()} rows from ${fileName || 'your file'}` : fileName}
+                </div>
+              </div>
+              <div className={`h-1 w-56 overflow-hidden rounded-full ${darkMode ? 'bg-white/[0.08]' : 'bg-slate-200'}`}>
+                <div className="ltp-bar h-full w-2/5 rounded-full bg-gradient-to-r from-teal-400 to-emerald-500" />
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Keep this window open. Large sheets can take a minute.
+              </div>
+            </div>
+          )}
           {/* Header */}
           <div
             className={`px-5 py-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] sm:pt-3.5 border-b flex items-center justify-between gap-3 shrink-0 ${
