@@ -370,6 +370,14 @@ export interface Facility {
   ldar_open_leaks_count?: number;
   ldar_dor_leaks_count?: number;
   ldar_equipment_inventory?: LDARFacilityInventory | null;
+  // History imported from another LDAR system (e.g. LeakTracker Pro). See
+  // migration 20261203120000_ldar_leaktracker_history.sql.
+  ldar_external_source?: string | null;
+  ldar_external_id?: string | null;
+  ldar_external_status?: string | null;
+  ldar_startup_date?: string | null;
+  ldar_regulation_schedule?: Array<{ regulation: string; survey_method?: string | null; effective_date?: string | null }> | null;
+  ldar_source_metadata?: Record<string, unknown> | null;
   // Detail fields
   /** AND-aggregate across berms: TRUE only when every berm has photos. */
   photos_taken?: boolean;
@@ -1017,6 +1025,12 @@ export interface LDARSurvey {
   attachments?: Array<{ name: string; url: string; type: string }> | null;
   created_by?: string | null;
   created_at: string;
+  external_source?: string | null;
+  external_ref?: string | null;
+  regulations?: string[] | null;
+  open_leaks_at_survey?: number | null;
+  resurveyed_leaks_count?: number | null;
+  source_metadata?: Record<string, unknown> | null;
   updated_at: string;
 }
 
@@ -1086,6 +1100,11 @@ export interface LDARLeak {
   notes?: string | null;
   created_by?: string | null;
   created_at: string;
+  external_source?: string | null;
+  external_ref?: string | null;
+  external_survey_ref?: string | null;
+  original_tag?: string | null;
+  source_metadata?: Record<string, unknown> | null;
   updated_at: string;
 }
 

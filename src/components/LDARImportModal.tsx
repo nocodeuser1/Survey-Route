@@ -12,6 +12,7 @@ import {
   Flame,
   ShieldCheck,
   RefreshCw,
+  Building2,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import {
@@ -38,7 +39,13 @@ interface LDARImportModalProps {
   onImported: () => void;
 }
 
-type ImportDatasetKind = 'surveys' | 'leaks' | 'equipment';
+type ImportDatasetKind = 'facilities' | 'surveys' | 'leaks' | 'equipment';
+
+/** Source-system tag stored in external_source on imported rows. */
+const EXTERNAL_SOURCE = 'LeakTracker Pro';
+
+// Same placeholder owner FacilitiesManager uses when it creates facilities.
+const DEMO_USER_ID = '00000000-0000-0000-0000-000000000001';
 
 interface ParsedSheet {
   sheetName: string;
@@ -121,10 +128,69 @@ function parseOptionalNumber(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** "12/8/2017 9:30:00 AM" (or ISO) -> ISO timestamp in the browser's zone. */
+function parseDateTime(raw: unknown): string | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw.toISOString();
+  const str = String(raw).trim();
+  const m = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
+  if (m) {
+    let hr = Number(m[4]);
+    const ampm = (m[7] || '').toUpperCase();
+    if (ampm === 'PM' && hr < 12) hr += 12;
+    if (ampm === 'AM' && hr === 12) hr = 0;
+    const d = new Date(Number(m[3]), Number(m[1]) - 1, Number(m[2]), hr, Number(m[5]), Number(m[6] || 0));
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const d = new Date(str);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+/** Map LeakTracker regulation text ("OOOOa, OOOOb Well Site ... (Quarterly OGI)")
+ *  onto Survey Route's regulation codes. Unknown programs are dropped here
+ *  but kept verbatim in source metadata / the regulation schedule. */
+function mapRegulationCodes(raw: string): string[] {
+  const out = new Set<string>();
+  const v = raw.toLowerCase();
+  if (/ooooa/.test(v)) out.add('EPA NSPS OOOOa');
+  if (/oooob/.test(v)) out.add('EPA NSPS OOOOb');
+  if (/ooooc/.test(v)) out.add('EPA EG OOOOc');
+  if (/wdeq|wyoming/.test(v)) out.add('WY Chapter 6');
+  return Array.from(out);
+}
+
+/** Supabase caps a select at 1,000 rows; page through to get them all. */
+async function fetchAllRows<T>(
+  table: string,
+  columns: string,
+  accountId: string,
+): Promise<T[]> {
+  const out: T[] = [];
+  const page = 1000;
+  for (let from = 0; ; from += page) {
+    const { data, error } = await supabase
+      .from(table)
+      .select(columns)
+      .eq('account_id', accountId)
+      .range(from, from + page - 1);
+    if (error) throw error;
+    out.push(...((data || []) as T[]));
+    if (!data || data.length < page) break;
+  }
+  return out;
+}
+
 function detectSheetKind(sheetName: string, headers: string[]): ImportDatasetKind | 'unknown' {
   const normName = normalizeHeader(sheetName);
   const normHeaders = headers.map(normalizeHeader);
   const joined = normHeaders.join(' | ');
+
+  if (
+    normHeaders.some(h => h.includes('leaktracker facility id') || h === 'startup date' || h === 'regulation 1') ||
+    (normName.includes('facilit') && !normHeaders.some(h => h.includes('survey date') || h.includes('leak tag')))
+  ) {
+    return 'facilities';
+  }
 
   if (
     normHeaders.some(h => h.includes('leak tag') || h === 'tag id' || h === 'leak id' || h.includes('component type')) ||
@@ -213,12 +279,16 @@ export default function LDARImportModal({
   const [kindOverride, setKindOverride] = useState<ImportDatasetKind | null>(null);
   const [manualFacilityMap, setManualFacilityMap] = useState<Record<string, string>>({});
   const [importing, setImporting] = useState(false);
+  // Facility master only: create LeakTracker facilities with history that
+  // don't exist in Survey Route yet (retired ones are created as sold).
+  const [createMissingFacilities, setCreateMissingFacilities] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultSummary, setResultSummary] = useState<{
     imported: number;
     skippedDuplicates: number;
     skippedUnmatched: number;
     facilitiesUpdated: number;
+    facilitiesCreated: number;
     kind: ImportDatasetKind;
   } | null>(null);
 
@@ -243,19 +313,28 @@ export default function LDARImportModal({
   const facilityLookups = useMemo(() => {
     const byNormName = new Map<string, Facility>();
     const byIdCode = new Map<string, Facility>();
-    for (const f of facilities) {
-      if (f.status === 'sold') continue;
+    // Sold facilities are included: historical surveys and leaks belong to
+    // them too. Active facilities win when two share a name.
+    const ordered = [...facilities].sort((a, b) => (a.status === 'sold' ? 0 : 1) - (b.status === 'sold' ? 0 : 1));
+    for (const f of ordered) {
       byNormName.set(normalizeFacilityKey(f.name), f);
       if (f.camino_facility_id) {
         byIdCode.set(normalizeFacilityKey(f.camino_facility_id), f);
+      }
+      if (f.ldar_external_id) {
+        byIdCode.set(normalizeFacilityKey(`ltp${f.ldar_external_id}`), f);
       }
     }
     return { byNormName, byIdCode };
   }, [facilities]);
 
-  const resolveFacility = (rawName: string, rawCode?: string): Facility | null => {
+  const resolveFacility = (rawName: string, rawCode?: string, ltpFacilityId?: string): Facility | null => {
     if (rawName && manualFacilityMap[rawName]) {
       return facilities.find(f => f.id === manualFacilityMap[rawName]) || null;
+    }
+    if (ltpFacilityId) {
+      const byLtp = facilityLookups.byIdCode.get(`ltp${normalizeFacilityKey(ltpFacilityId)}`);
+      if (byLtp) return byLtp;
     }
     const normCode = rawCode ? normalizeFacilityKey(rawCode) : '';
     if (normCode && facilityLookups.byIdCode.has(normCode)) {
@@ -269,10 +348,18 @@ export default function LDARImportModal({
     // Partial contains match when unique
     const partials = facilities.filter(
       f =>
-        f.status !== 'sold' &&
         (normalizeFacilityKey(f.name).includes(normName) || normName.includes(normalizeFacilityKey(f.name))),
     );
     return partials.length === 1 ? partials[0] : null;
+  };
+
+  /** Resolve a sheet row to a facility. LeakTracker's numeric facility id
+   *  is only ever compared against ldar_external_id, never Camino IDs. */
+  const resolveRowFacility = (row: Record<string, unknown>): Facility | null => {
+    const rawFac = getField(row, ['Facility Name', 'Facility', 'Site Name', 'Site', 'Location Name']);
+    const ltpId = getField(row, ['LeakTracker Facility ID']);
+    const rawCode = ltpId ? getField(row, ['Camino ID']) : getField(row, ['Facility ID', 'Site ID', 'External ID', 'Camino ID']);
+    return resolveFacility(rawFac, rawCode, ltpId);
   };
 
   // Analyze match coverage for preview
@@ -287,8 +374,7 @@ export default function LDARImportModal({
     const unmatchedSet = new Set<string>();
     for (const row of activeSheet.rows) {
       const rawFac = getField(row, ['Facility Name', 'Facility', 'Site Name', 'Site', 'Location Name']);
-      const rawCode = getField(row, ['Facility ID', 'Site ID', 'API', 'External ID', 'Camino ID']);
-      const fac = resolveFacility(rawFac, rawCode);
+      const fac = resolveRowFacility(row);
       if (fac) {
         matchedRows++;
       } else if (rawFac) {
@@ -352,26 +438,129 @@ export default function LDARImportModal({
       let skippedDuplicates = 0;
       let skippedUnmatched = 0;
       let facilitiesUpdated = 0;
+      let facilitiesCreated = 0;
 
-      if (effectiveKind === 'surveys') {
-        const { data: existingSurveys } = await supabase
-          .from('ldar_surveys')
-          .select('facility_id, survey_date, survey_method')
-          .eq('account_id', accountId);
+      if (effectiveKind === 'facilities') {
+        // Facility master: fill the LDAR fields on facilities that already
+        // exist (coordinates, names and SPCC data are never touched), and
+        // optionally create the ones with LDAR history that don't exist yet.
+        const newFacilities: Record<string, unknown>[] = [];
+        for (const row of activeSheet.rows) {
+          const name = getField(row, ['Facility Name', 'Facility', 'Site Name']);
+          if (!name) continue;
+          const ltpId = getField(row, ['LeakTracker Facility ID']);
+          const regText = getField(row, ['Regulation(s)', 'Regulations']);
+          const schedule: Array<{ regulation: string; survey_method: string | null; effective_date: string | null }> = [];
+          for (const n of [1, 2, 3]) {
+            const reg = getField(row, [`Regulation ${n}`]);
+            if (!reg) continue;
+            schedule.push({
+              regulation: reg,
+              survey_method: getField(row, [`Survey Method ${n}`]) || null,
+              effective_date: parseIsoDate(getField(row, [`Effective Date ${n}`])),
+            });
+          }
+          const regs = mapRegulationCodes([regText, ...schedule.map(x => x.regulation)].join(', '));
+          const methods = schedule.map(x => (x.survey_method || '').toUpperCase());
+          const metadata: Record<string, unknown> = {};
+          for (const [key, header] of [
+            ['state', 'State'],
+            ['county', 'County'],
+            ['time_zone', 'Time Zone'],
+            ['api_number', 'API Number'],
+            ['state_facility_id', 'State Facility ID'],
+            ['well_number', 'Well Number'],
+            ['sub_facility_name', 'Sub-Facility Name'],
+            ['sub_facility_type', 'Sub-Facility Type'],
+            ['regulations_text', 'Regulation(s)'],
+            ['component_count', 'Component Count'],
+            ['service_type', 'Service Type'],
+            ['source_notes', 'Notes'],
+            ['source_description', 'Description'],
+            ['survey_count', 'Survey Count'],
+            ['leak_count', 'Leak Count'],
+            ['first_survey_date', 'First Survey Date'],
+            ['last_survey_date', 'Last Survey Date'],
+          ] as const) {
+            const v = getField(row, [header]);
+            if (v) metadata[key] = v;
+          }
+          const ltpStatus = getField(row, ['LeakTracker Status', 'Status']);
+          const patch: Record<string, unknown> = {
+            ldar_external_source: EXTERNAL_SOURCE,
+            ldar_external_id: ltpId || null,
+            ldar_external_status: ltpStatus || null,
+            ldar_startup_date: parseIsoDate(getField(row, ['Startup Date'])),
+            ldar_regulation_schedule: schedule,
+            ldar_source_metadata: metadata,
+            ldar_facility_type: getField(row, ['Facility Type']) || 'Well Site',
+            ldar_region_basin: getField(row, ['Region']) || null,
+            ...(regs.length ? { ldar_applicable_regulations: regs } : {}),
+            ...(methods.length && methods.every(m => m === 'AVO') ? { ldar_primary_method: 'AVO' } : methods.length ? { ldar_primary_method: 'OGI' } : {}),
+          };
 
+          const fac = resolveRowFacility(row);
+          if (fac) {
+            const { error: upErr } = await supabase.from('facilities').update(patch).eq('id', fac.id);
+            if (upErr) throw upErr;
+            facilitiesUpdated++;
+            imported++;
+            continue;
+          }
+          const surveyCount = parseOptionalNumber(getField(row, ['Survey Count'])) ?? 0;
+          const leakCount = parseOptionalNumber(getField(row, ['Leak Count'])) ?? 0;
+          const lat = parseOptionalNumber(getField(row, ['Latitude', 'Lat']));
+          const lng = parseOptionalNumber(getField(row, ['Longitude', 'Long', 'Lng']));
+          if (!createMissingFacilities || surveyCount + leakCount === 0 || lat === null || lng === null) {
+            skippedUnmatched++;
+            continue;
+          }
+          // Not in Survey Route yet but has LDAR history: create it as a sold
+          // (inactive) facility so the history has a home without putting a
+          // retired site on anyone's route. Active ones are created active.
+          newFacilities.push({
+            user_id: DEMO_USER_ID,
+            account_id: accountId,
+            name,
+            latitude: lat,
+            longitude: lng,
+            status: /active/i.test(ltpStatus) && !/deactiv/i.test(ltpStatus) ? 'active' : 'sold',
+            ...patch,
+          });
+        }
+        for (let i = 0; i < newFacilities.length; i += 100) {
+          const chunk = newFacilities.slice(i, i + 100);
+          const { error: insErr } = await supabase.from('facilities').insert(chunk);
+          if (insErr) throw insErr;
+          imported += chunk.length;
+          facilitiesCreated += chunk.length;
+        }
+      } else if (effectiveKind === 'surveys') {
+        const existingSurveys = await fetchAllRows<{
+          facility_id: string;
+          survey_date: string;
+          survey_method: string;
+          external_source: string | null;
+          external_ref: string | null;
+        }>('ldar_surveys', 'facility_id, survey_date, survey_method, external_source, external_ref', accountId);
+
+        // Rows that carry a source survey number are deduped on that number
+        // (so several same-day surveys at one site all import). Rows without
+        // one fall back to facility + date + method.
         const existingKeys = new Set(
-          (existingSurveys || []).map(
+          existingSurveys.map(
             s => `${s.facility_id}|${(s.survey_date || '').slice(0, 10)}|${(s.survey_method || '').toLowerCase()}`,
           ),
+        );
+        const existingRefs = new Set(
+          existingSurveys.filter(s => s.external_ref).map(s => `${s.external_source}|${s.external_ref}`),
         );
 
         const toInsert: Record<string, unknown>[] = [];
         const newestByFacility = new Map<string, { facility: Facility; date: string }>();
 
         for (const row of activeSheet.rows) {
-          const rawFac = getField(row, ['Facility Name', 'Facility', 'Site Name', 'Site']);
-          const rawCode = getField(row, ['Facility ID', 'Site ID', 'Camino ID']);
-          const fac = resolveFacility(rawFac, rawCode);
+          const fac = resolveRowFacility(row);
           if (!fac) {
             skippedUnmatched++;
             continue;
@@ -388,17 +577,47 @@ export default function LDARImportModal({
 
           const surveyDate = parseIsoDate(rawDate) || todayIso;
           const method = mapSurveyMethod(getField(row, ['Survey Method', 'Method', 'Monitoring Method', 'Type']));
-          const dedupeKey = `${fac.id}|${surveyDate}|${method.toLowerCase()}`;
-          if (existingKeys.has(dedupeKey)) {
-            skippedDuplicates++;
-            continue;
+          const externalRef = getField(row, ['LeakTracker Survey Ref', 'Survey Ref', 'External Ref']);
+          if (externalRef) {
+            const refKey = `${EXTERNAL_SOURCE}|${externalRef}`;
+            if (existingRefs.has(refKey)) {
+              skippedDuplicates++;
+              continue;
+            }
+            existingRefs.add(refKey);
+          } else {
+            const dedupeKey = `${fac.id}|${surveyDate}|${method.toLowerCase()}`;
+            if (existingKeys.has(dedupeKey)) {
+              skippedDuplicates++;
+              continue;
+            }
+            existingKeys.add(dedupeKey);
           }
-          existingKeys.add(dedupeKey);
 
           const reason = mapSurveyReason(getField(row, ['Survey Reason', 'Reason', 'Purpose']));
-          const inspector = getField(row, ['Inspector', 'Technician', 'Lead Inspector', 'Operator']) || 'Imported Inspector';
+          // Prefer a full name column; "A, B" means a lead plus helpers.
+          const inspectorRaw =
+            getField(row, ['Inspector Name', 'Inspectors']) ||
+            getField(row, ['Inspector', 'Technician', 'Lead Inspector', 'Operator']) ||
+            'Imported Inspector';
+          const inspectorParts = inspectorRaw.split(/\s*[,;&]\s*/).filter(Boolean);
           const qaRaw = getField(row, ['Daily QA', 'QA Passed', 'Verification', 'Calibration Check']).toLowerCase();
           const dailyQa = qaRaw ? !qaRaw.includes('fail') && !qaRaw.includes('no') : true;
+          const startedAt = parseDateTime(getField(row, ['Start Time', 'Started At'])) || new Date(`${surveyDate}T08:00:00`).toISOString();
+          const endedAt = parseDateTime(getField(row, ['End Time', 'Ended At'])) || new Date(`${surveyDate}T09:00:00`).toISOString();
+          const regText = getField(row, ['LeakTracker Regulations', 'Regulations', 'Regulation']);
+          const metadata: Record<string, unknown> = {};
+          for (const [key, header] of [
+            ['regulations_text', 'LeakTracker Regulations'],
+            ['inspector_login', 'Inspector'],
+            ['site_photo_file', 'Site Photo File'],
+            ['previous_survey_same_method', 'Previous Survey (same method)'],
+            ['facility_type', 'Facility Type'],
+            ['region', 'Region'],
+          ] as const) {
+            const v = getField(row, [header]);
+            if (v && v !== 'NA') metadata[key] = v;
+          }
 
           toInsert.push({
             account_id: accountId,
@@ -407,11 +626,11 @@ export default function LDARImportModal({
             survey_method: method,
             survey_reason: reason,
             status: 'completed',
-            inspector_name: inspector,
-            additional_inspectors: [],
+            inspector_name: inspectorParts[0] || 'Imported Inspector',
+            additional_inspectors: inspectorParts.slice(1),
             survey_date: surveyDate,
-            started_at: new Date(`${surveyDate}T08:00:00`).toISOString(),
-            ended_at: new Date(`${surveyDate}T09:00:00`).toISOString(),
+            started_at: startedAt,
+            ended_at: endedAt,
             camera_model: getField(row, ['Camera Model', 'Camera', 'Instrument', 'Equipment']) || null,
             camera_serial: getField(row, ['Camera Serial', 'Serial Number', 'Serial']) || null,
             daily_qa_completed: dailyQa,
@@ -422,12 +641,18 @@ export default function LDARImportModal({
             wind_speed_avg_mph: parseOptionalNumber(getField(row, ['Wind Avg', 'Wind Speed', 'Avg Wind'])),
             wind_speed_max_mph: parseOptionalNumber(getField(row, ['Wind Max', 'Max Wind', 'Wind Gust'])),
             wind_direction: getField(row, ['Wind Direction', 'Wind Dir']) || null,
-            sky_conditions: getField(row, ['Sky', 'Sky Conditions', 'Weather']) || 'Clear',
+            sky_conditions: getField(row, ['Sky', 'Sky Conditions', 'Weather']) || null,
             deviated_from_plan: getField(row, ['Deviated', 'Deviation']).toLowerCase().startsWith('y'),
             deviation_justification: getField(row, ['Deviation Justification', 'Deviation Notes']) || null,
             leaks_found_count: parseOptionalNumber(getField(row, ['Leaks Found', 'Leak Count', 'Leaks'])) ?? 0,
             leaks_repaired_during_survey: parseOptionalNumber(getField(row, ['Leaks Repaired', 'Repaired'])) ?? 0,
             notes: getField(row, ['Notes', 'Comments', 'Observations']) || null,
+            external_source: externalRef ? EXTERNAL_SOURCE : null,
+            external_ref: externalRef || null,
+            regulations: mapRegulationCodes(regText),
+            open_leaks_at_survey: parseOptionalNumber(getField(row, ['Still Open Count'])),
+            resurveyed_leaks_count: parseOptionalNumber(getField(row, ['Resurveyed Count'])),
+            source_metadata: metadata,
             updated_at: nowIso,
             ...(authUid ? { created_by: authUid } : {}),
           });
@@ -470,35 +695,55 @@ export default function LDARImportModal({
           if (!upErr) facilitiesUpdated++;
         }
       } else if (effectiveKind === 'leaks') {
-        const { data: existingLeaks } = await supabase
-          .from('ldar_leaks')
-          .select('facility_id, leak_tag_id')
-          .eq('account_id', accountId);
+        const existingLeaks = await fetchAllRows<{
+          facility_id: string;
+          leak_tag_id: string | null;
+          external_source: string | null;
+          external_ref: string | null;
+        }>('ldar_leaks', 'facility_id, leak_tag_id, external_source, external_ref', accountId);
 
         const existingKeys = new Set(
-          (existingLeaks || []).map(l => `${l.facility_id}|${(l.leak_tag_id || '').toLowerCase()}`),
+          existingLeaks.map(l => `${l.facility_id}|${(l.leak_tag_id || '').toLowerCase()}`),
+        );
+        const existingRefs = new Set(
+          existingLeaks.filter(l => l.external_ref).map(l => `${l.external_source}|${l.external_ref}`),
+        );
+
+        // Source survey number -> imported survey, so each leak links to the
+        // survey that found it. Import the Surveys sheet first.
+        const importedSurveys = await fetchAllRows<{
+          id: string;
+          external_ref: string | null;
+          regulations: string[] | null;
+        }>('ldar_surveys', 'id, external_ref, regulations', accountId);
+        const surveyByRef = new Map(
+          importedSurveys.filter(sv => sv.external_ref).map(sv => [sv.external_ref as string, sv]),
         );
 
         const toInsert: Record<string, unknown>[] = [];
         let autoTagSeq = 1;
 
         for (const row of activeSheet.rows) {
-          const rawFac = getField(row, ['Facility Name', 'Facility', 'Site Name', 'Site']);
-          const rawCode = getField(row, ['Facility ID', 'Site ID', 'Camino ID']);
-          const fac = resolveFacility(rawFac, rawCode);
+          const fac = resolveRowFacility(row);
           if (!fac) {
             skippedUnmatched++;
             continue;
           }
 
+          const externalRef = getField(row, ['LeakTracker Leak Ref', 'Leak Ref', 'External Ref']);
+          const externalSurveyRef = getField(row, ['LeakTracker Survey Ref', 'Survey Ref']);
+          const linkedSurvey = externalSurveyRef ? surveyByRef.get(externalSurveyRef) : undefined;
+
           const rawTag =
             getField(row, ['Leak Tag ID', 'Leak Tag', 'Tag ID', 'Leak ID', 'Tag #', 'Tag Number', 'ID']) ||
             `LTP-${Date.now().toString().slice(-4)}-${autoTagSeq++}`;
           const dedupeKey = `${fac.id}|${rawTag.toLowerCase()}`;
-          if (existingKeys.has(dedupeKey)) {
+          const refKey = externalRef ? `${EXTERNAL_SOURCE}|${externalRef}` : '';
+          if (refKey ? existingRefs.has(refKey) : existingKeys.has(dedupeKey)) {
             skippedDuplicates++;
             continue;
           }
+          if (refKey) existingRefs.add(refKey);
           existingKeys.add(dedupeKey);
 
           const detectedAt =
@@ -521,9 +766,29 @@ export default function LDARImportModal({
             dorReason,
           );
           const regs =
-            fac.ldar_applicable_regulations && fac.ldar_applicable_regulations.length > 0
-              ? fac.ldar_applicable_regulations
-              : ['EPA NSPS OOOOb'];
+            linkedSurvey?.regulations && linkedSurvey.regulations.length > 0
+              ? linkedSurvey.regulations
+              : fac.ldar_applicable_regulations && fac.ldar_applicable_regulations.length > 0
+                ? fac.ldar_applicable_regulations
+                : ['EPA NSPS OOOOb'];
+          const delayFlag = getField(row, ['Delay Of Repair']).toLowerCase().startsWith('y');
+          const onDelay = !!dorReason || delayFlag;
+          // Due dates the source system recorded win over recomputed ones.
+          const srcFaarDue = parseIsoDate(getField(row, ['First Attempt Due']));
+          const srcRepairDue = parseIsoDate(getField(row, ['Final Repair Due']));
+          const srcConfirmDue = parseIsoDate(getField(row, ['Confirmation Due']));
+          const dorOnDelayAt = parseDateTime(getField(row, ['DOR Date On Delay', 'Date On Delay']));
+          const dorRepairDue = parseIsoDate(getField(row, ['DOR Repair Due']));
+          const leakMetadata: Record<string, unknown> = {};
+          for (const [key, header] of [
+            ['facility_type', 'Facility Type'],
+            ['region', 'Region'],
+            ['dor_authorization_note', 'DOR Authorization Note'],
+            ['source_status', 'Status'],
+          ] as const) {
+            const v = getField(row, [header]);
+            if (v) leakMetadata[key] = v;
+          }
 
           const deadlines = calculateStrictestLeakDeadlines({
             detectedAt,
@@ -563,7 +828,7 @@ export default function LDARImportModal({
             component_type: componentType,
             component_subtype: getField(row, ['Component Subtype', 'Subtype']) || null,
             component_size: getField(row, ['Component Size', 'Size']) || null,
-            gas_stream_type: getField(row, ['Gas Stream', 'Service', 'Stream']) || 'Sales Gas',
+            gas_stream_type: getField(row, ['Gas Stream', 'Service', 'Stream']) || (externalRef ? null : 'Sales Gas'),
             detection_method: mapSurveyMethod(getField(row, ['Detection Method', 'Method'])),
             detected_at: detectedAt,
             detected_by: getField(row, ['Detected By', 'Inspector', 'Technician']) || null,
@@ -575,20 +840,36 @@ export default function LDARImportModal({
             longitude: parseOptionalNumber(getField(row, ['Longitude', 'Lon', 'Lng'])),
             status,
             applicable_regulations: regs,
-            faar_due_date: deadlines.faarDueDate,
-            final_repair_due_date: deadlines.finalRepairDueDate,
-            confirmation_due_date: deadlines.confirmationDueDate,
+            faar_due_date: srcFaarDue || deadlines.faarDueDate,
+            final_repair_due_date: srcRepairDue || deadlines.finalRepairDueDate,
+            confirmation_due_date: srcConfirmDue || deadlines.confirmationDueDate,
+            survey_id: linkedSurvey?.id ?? null,
+            external_source: externalRef ? EXTERNAL_SOURCE : null,
+            external_ref: externalRef || null,
+            external_survey_ref: externalSurveyRef || null,
+            original_tag: getField(row, ['LDAR Tag (original)', 'LDAR Tag']) || null,
+            repaired_by: getField(row, ['Repaired By']) || null,
+            confirmed_by: getField(row, ['Confirmed By']) || null,
+            confirmation_method: getField(row, ['Confirmation Method']) || null,
+            source_metadata: leakMetadata,
             first_attempt_date: firstAttemptDate,
             repaired_date: repairedDate,
             repair_method: getField(row, ['Repair Method', 'Repair Action']) || null,
             repair_attempts: [],
             confirmed_date: confirmedDate,
             confirmation_passed: status === 'repaired' ? true : null,
-            dor_status: status === 'dor_approved' ? 'approved' : status === 'dor_pending' ? 'pending' : 'none',
+            dor_status:
+              status === 'dor_approved' || (onDelay && status === 'repaired')
+                ? 'approved'
+                : status === 'dor_pending'
+                  ? 'pending'
+                  : 'none',
+            dor_requested_at: onDelay ? dorOnDelayAt : null,
+            dor_reviewed_by: onDelay ? getField(row, ['DOR Authorized By']) || null : null,
             dor_reason_code: dorReason || null,
             dor_justification: getField(row, ['DOR Justification', 'Justification']) || null,
             dor_planned_shutdown_date: plannedShutdown,
-            dor_extended_due_date: status === 'dor_approved' ? deadlines.dorExtendedDueDate : null,
+            dor_extended_due_date: dorRepairDue || (status === 'dor_approved' ? deadlines.dorExtendedDueDate : null),
             notes: getField(row, ['Notes', 'Comments']) || null,
             updated_at: nowIso,
             ...(authUid ? { created_by: authUid } : {}),
@@ -659,6 +940,7 @@ export default function LDARImportModal({
         skippedDuplicates,
         skippedUnmatched,
         facilitiesUpdated,
+        facilitiesCreated,
         kind: effectiveKind,
       });
       if (imported > 0) {
@@ -756,7 +1038,11 @@ export default function LDARImportModal({
                 <div className="opacity-90">
                   {resultSummary.skippedDuplicates > 0 && `${resultSummary.skippedDuplicates} already existed (skipped) · `}
                   {resultSummary.skippedUnmatched > 0 && `${resultSummary.skippedUnmatched} unmatched facility rows skipped · `}
-                  {resultSummary.facilitiesUpdated > 0 && `${resultSummary.facilitiesUpdated} facility schedules rolled forward`}
+                  {resultSummary.facilitiesUpdated > 0 &&
+                    (resultSummary.kind === 'facilities'
+                      ? `${resultSummary.facilitiesUpdated} existing facilities updated · `
+                      : `${resultSummary.facilitiesUpdated} facility schedules rolled forward`)}
+                  {resultSummary.facilitiesCreated > 0 && `${resultSummary.facilitiesCreated} facilities created`}
                 </div>
               </div>
             )}
@@ -831,6 +1117,7 @@ export default function LDARImportModal({
                   >
                     {(
                       [
+                        { id: 'facilities', label: 'Facilities', icon: Building2 },
                         { id: 'surveys', label: 'LDAR Surveys', icon: Wind },
                         { id: 'leaks', label: 'LDAR Leaks', icon: Flame },
                         { id: 'equipment', label: 'Cameras & Certs', icon: ShieldCheck },
@@ -894,6 +1181,22 @@ export default function LDARImportModal({
                   )}
                 </div>
 
+                {effectiveKind === 'facilities' && (
+                  <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={createMissingFacilities}
+                      onChange={e => setCreateMissingFacilities(e.target.checked)}
+                    />
+                    <span>
+                      Create unmatched facilities that have LDAR surveys or leaks. Deactivated ones are created as
+                      sold so they stay off routes. Facilities with no history are always skipped. Import this sheet
+                      first, then Surveys, then Leaks.
+                    </span>
+                  </label>
+                )}
+
                 {/* Manual mapping for unmatched facility names */}
                 {effectiveKind !== 'equipment' && matchPreview.unmatchedNames.length > 0 && (
                   <div className="space-y-2 pt-1">
@@ -920,12 +1223,12 @@ export default function LDARImportModal({
                             }`}
                           >
                             <option value="">— Skip this site —</option>
-                            {facilities
-                              .filter(f => f.status !== 'sold')
+                            {[...facilities]
                               .sort((a, b) => a.name.localeCompare(b.name))
                               .map(f => (
                                 <option key={f.id} value={f.id}>
                                   {f.name}
+                                  {f.status === 'sold' ? ' (sold)' : ''}
                                 </option>
                               ))}
                           </select>
@@ -954,7 +1257,11 @@ export default function LDARImportModal({
             </button>
             <button
               type="button"
-              disabled={importing || !activeSheet || matchPreview.matchedRows === 0}
+              disabled={
+                importing ||
+                !activeSheet ||
+                (matchPreview.matchedRows === 0 && !(effectiveKind === 'facilities' && createMissingFacilities))
+              }
               onClick={() => void handleRunImport()}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
             >
@@ -966,7 +1273,9 @@ export default function LDARImportModal({
               {importing
                 ? 'Importing...'
                 : `Import ${matchPreview.matchedRows} ${
-                    effectiveKind === 'surveys'
+                    effectiveKind === 'facilities'
+                      ? 'Facility'
+                      : effectiveKind === 'surveys'
                       ? 'Survey'
                       : effectiveKind === 'leaks'
                         ? 'Leak'
