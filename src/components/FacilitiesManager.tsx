@@ -1137,6 +1137,11 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   // Bumped to force a comments reload — e.g. after the detail modal closes, so
   // resolving/adding/deleting a comment there updates the row bubble count.
   const [commentsRefreshKey, setCommentsRefreshKey] = useState(0);
+  const facilityIdsKey = useMemo(
+    () => facilities.map(f => f.id).sort().join(','),
+    [facilities],
+  );
+
   // Popover state — anchored at click coords like DayActionsPopover.
   const [commentsPopover, setCommentsPopover] = useState<
     { facility: Facility; x: number; y: number } | null
@@ -1171,9 +1176,11 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         if (!cancelled) setCommentsByFacility(new Map());
       }
     };
-    load();
-    return () => { cancelled = true; };
-  }, [accountId, facilities, commentsRefreshKey]);
+    const t = window.setTimeout(load, 400);
+    return () => { cancelled = true; window.clearTimeout(t); };
+    // Keyed on the facility id set (see loadInspections effect below).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountId, facilityIdsKey, commentsRefreshKey]);
 
   const [showColumnSelector, setShowColumnSelector] = useState(false);
   const [columnSearch, setColumnSearch] = useState('');
@@ -1716,9 +1723,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
   }, [spccMode, selectedReportType]);
 
+  // Reload only when the SET of facilities changes, not on every field edit.
+  // Realtime pushes a facility UPDATE for every LDAR roll-up, and keying on
+  // the array itself made each open tab re-query inspections for the whole
+  // account per update — during a bulk import that flooded the database.
   useEffect(() => {
-    loadInspections();
-  }, [facilities]);
+    const t = window.setTimeout(() => { loadInspections(); }, 400);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [facilityIdsKey]);
 
   useEffect(() => {
     // Get user's current location when sort is set to nearest

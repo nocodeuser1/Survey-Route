@@ -24,8 +24,6 @@ import {
 } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import {
-  LDAR_FREQUENCY_DAYS,
-  addDaysToIso,
   calculateStrictestLeakDeadlines,
   estimateLeakEmissions,
   getTodayInAccountTimeZone,
@@ -580,7 +578,6 @@ export default function LDARImportModal({
         );
 
         const toInsert: Record<string, unknown>[] = [];
-        const newestByFacility = new Map<string, { facility: Facility; date: string }>();
 
         for (const row of activeSheet.rows) {
           const fac = resolveRowFacility(row);
@@ -679,13 +676,6 @@ export default function LDARImportModal({
             updated_at: nowIso,
             ...(authUid ? { created_by: authUid } : {}),
           });
-
-          if (reason === 'Routine' || reason === 'Initial') {
-            const prev = newestByFacility.get(fac.id);
-            if (!prev || surveyDate > prev.date) {
-              newestByFacility.set(fac.id, { facility: fac, date: surveyDate });
-            }
-          }
         }
 
         // Insert in chunks of 100
@@ -696,27 +686,9 @@ export default function LDARImportModal({
           imported += chunk.length;
         }
 
-        // Roll forward facility LDAR schedule dates for newer surveys
-        for (const { facility: fac, date } of newestByFacility.values()) {
-          if (fac.ldar_last_survey_date && date <= fac.ldar_last_survey_date) continue;
-          const freq = fac.ldar_survey_frequency || 'quarterly';
-          const patch =
-            freq === 'exempt'
-              ? { ldar_last_survey_date: date }
-              : {
-                  ldar_last_survey_date: date,
-                  ldar_next_survey_due: addDaysToIso(
-                    date,
-                    (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).dueDays,
-                  ),
-                  ldar_earliest_window_date: addDaysToIso(
-                    date,
-                    (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).windowOpenDays,
-                  ),
-                };
-          const { error: upErr } = await supabase.from('facilities').update(patch).eq('id', fac.id);
-          if (!upErr) facilitiesUpdated++;
-        }
+        // Facility last-survey / next-due dates are rolled up by the
+        // database trigger on ldar_surveys (once per insert batch), so the
+        // importer no longer writes each facility itself.
       } else if (effectiveKind === 'leaks') {
         const existingLeaks = await fetchAllRows<{
           facility_id: string;

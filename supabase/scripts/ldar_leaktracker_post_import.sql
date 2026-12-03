@@ -3,16 +3,24 @@
   Surveys, Leaks sheets). Safe to run more than once. Only touches
   facilities the importer tagged with ldar_external_source = 'LeakTracker Pro'.
 
+  Needs migration 20261203150000_ldar_batch_facility_rollups.sql first
+  (it adds the set-based roll-up functions used in steps 2 and 3).
+
+  Every step is a single set-based statement and only writes rows whose
+  values actually change, so the whole script runs in seconds. If the SQL
+  editor still times out, run the steps one at a time.
+
   1. Survey frequency from the LeakTracker regulation text (the OGI program
      wins; plain OOOOa = semi-annual). Sites LeakTracker lists as
      Deactivated become 'exempt' so they never show as overdue.
      Same rules as deriveLdarFrequency() in LDARImportModal.tsx.
   2. Recompute last survey / next due / window dates from the imported
-     surveys with the same function the survey trigger uses.
+     surveys (same rules as the ldar_surveys trigger).
   3. Recompute the open / DOR leak counters.
-  4. Returns a per-facility summary to eyeball.
+  4. A per-facility summary to eyeball.
 */
 
+-- Step 1 ---------------------------------------------------------------------
 WITH src AS (
   SELECT
     f.id,
@@ -39,25 +47,35 @@ freq AS (
       )
     END AS word
   FROM src
+),
+mapped AS (
+  SELECT
+    id,
+    CASE
+      WHEN word IN ('bimonthly', 'bi-monthly') THEN 'bi_monthly'
+      WHEN word IN ('semi-annual', 'semiannual') THEN 'semi_annual'
+      ELSE word
+    END AS frequency
+  FROM freq
+  WHERE word IS NOT NULL
 )
 UPDATE public.facilities f
-SET ldar_survey_frequency = CASE
-    WHEN freq.word IN ('bimonthly', 'bi-monthly') THEN 'bi_monthly'
-    WHEN freq.word IN ('semi-annual', 'semiannual') THEN 'semi_annual'
-    ELSE freq.word
-  END
-FROM freq
-WHERE f.id = freq.id
-  AND freq.word IS NOT NULL;
+SET ldar_survey_frequency = m.frequency
+FROM mapped m
+WHERE f.id = m.id
+  AND f.ldar_survey_frequency IS DISTINCT FROM m.frequency;
 
-SELECT public._recompute_facility_ldar_survey_dates(id)
-FROM public.facilities
-WHERE ldar_external_source = 'LeakTracker Pro';
+-- Step 2 ---------------------------------------------------------------------
+SELECT public._recompute_ldar_survey_dates_for(ARRAY(
+  SELECT id FROM public.facilities WHERE ldar_external_source = 'LeakTracker Pro'
+));
 
-SELECT public._recompute_facility_ldar_leak_counts(id)
-FROM public.facilities
-WHERE ldar_external_source = 'LeakTracker Pro';
+-- Step 3 ---------------------------------------------------------------------
+SELECT public._recompute_ldar_leak_counts_for(ARRAY(
+  SELECT id FROM public.facilities WHERE ldar_external_source = 'LeakTracker Pro'
+));
 
+-- Step 4: summary ------------------------------------------------------------
 SELECT
   f.name,
   f.status,
@@ -65,9 +83,22 @@ SELECT
   f.ldar_survey_frequency,
   f.ldar_last_survey_date,
   f.ldar_next_survey_due,
-  (SELECT count(*) FROM public.ldar_surveys s WHERE s.facility_id = f.id) AS surveys,
-  (SELECT count(*) FROM public.ldar_leaks l WHERE l.facility_id = f.id) AS leaks,
-  (SELECT count(*) FROM public.ldar_leaks l WHERE l.facility_id = f.id AND l.survey_id IS NULL) AS leaks_without_survey
+  f.ldar_open_leaks_count,
+  COALESCE(s.surveys, 0) AS surveys,
+  COALESCE(l.leaks, 0) AS leaks,
+  COALESCE(l.leaks_without_survey, 0) AS leaks_without_survey
 FROM public.facilities f
+LEFT JOIN (
+  SELECT facility_id, count(*) AS surveys
+  FROM public.ldar_surveys
+  GROUP BY facility_id
+) s ON s.facility_id = f.id
+LEFT JOIN (
+  SELECT facility_id,
+         count(*) AS leaks,
+         count(*) FILTER (WHERE survey_id IS NULL) AS leaks_without_survey
+  FROM public.ldar_leaks
+  GROUP BY facility_id
+) l ON l.facility_id = f.id
 WHERE f.ldar_external_source = 'LeakTracker Pro'
 ORDER BY f.status, f.name;

@@ -563,6 +563,9 @@ function App() {
   const lastLoadTimeRef = useRef<number>(0);
   const isLoadingDataRef = useRef<boolean>(false);
   const [facilities, setFacilities] = useState<Facility[]>([]);
+  // Latest facilities for callbacks that must not re-subscribe on every change.
+  const facilitiesStateRef = useRef<Facility[]>(facilities);
+  facilitiesStateRef.current = facilities;
   const [homeBase, setHomeBase] = useState<HomeBaseType | null>(null);
   const [homeBases, setHomeBases] = useState<HomeBaseType[]>([]);
   const [teamCount, setTeamCount] = useState(1);
@@ -1210,6 +1213,42 @@ function App() {
     const subscriptionAccountId = currentAccount.id;
     const subscriptionScopeKey = getOfflineScopeKey(user.id, subscriptionAccountId);
 
+    const pendingFacilityUpdates = new Map<string, Facility>();
+    let flushTimer: number | null = null;
+    const isRouteRelevantChange = (before: Facility | undefined, after: Facility) => {
+      if (!before) return true;
+      return Object.keys(after).some(key => {
+        if (key === 'updated_at' || key.startsWith('ldar_')) return false;
+        const a = (before as unknown as Record<string, unknown>)[key];
+        const b = (after as unknown as Record<string, unknown>)[key];
+        if (a === b) return false;
+        if (a && b && typeof a === 'object' && typeof b === 'object') {
+          return JSON.stringify(a) !== JSON.stringify(b);
+        }
+        return true;
+      });
+    };
+    const flushFacilityUpdates = () => {
+      flushTimer = null;
+      if (pendingFacilityUpdates.size === 0) return;
+      const updates = new Map(pendingFacilityUpdates);
+      pendingFacilityUpdates.clear();
+      if (selectedScopeRef.current !== subscriptionScopeKey) return;
+      console.log(`[App] Real-time facility UPDATE x${updates.size}`);
+      const current = facilitiesStateRef.current;
+      const byId = new Map(current.map(f => [f.id, f]));
+      const routeRelevant = Array.from(updates.values()).some(next =>
+        isRouteRelevantChange(byId.get(next.id), next),
+      );
+      setFacilities(prev =>
+        prev.map(f => {
+          const next = updates.get(f.id);
+          return next ? { ...f, ...next } : f;
+        })
+      );
+      if (routeRelevant) setRouteVersion(prev => prev + 1);
+    };
+
     const facilitiesChannel = supabase
       .channel('facilities-changes')
       .on(
@@ -1233,11 +1272,11 @@ function App() {
             });
             setRouteVersion(prev => prev + 1);
           } else if (payload.eventType === 'UPDATE') {
-            console.log('[App] Real-time facility UPDATE:', payload.new.id);
-            setFacilities(prev =>
-              prev.map(f => f.id === payload.new.id ? { ...f, ...payload.new as Facility } : f)
-            );
-            setRouteVersion(prev => prev + 1);
+            // Coalesce bursts (bulk imports, LDAR roll-ups) into one state
+            // update, and only remount the route map when something other
+            // than LDAR bookkeeping changed.
+            pendingFacilityUpdates.set(payload.new.id, payload.new as Facility);
+            if (flushTimer === null) flushTimer = window.setTimeout(flushFacilityUpdates, 750);
           } else if (payload.eventType === 'DELETE') {
             console.log('[App] Real-time facility DELETE:', payload.old.id);
             setFacilities(prev => prev.filter(f => f.id !== payload.old.id));
@@ -1248,6 +1287,7 @@ function App() {
       .subscribe();
 
     return () => {
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
       supabase.removeChannel(facilitiesChannel);
     };
   }, [currentAccount?.id, user?.id, isOnline]);
