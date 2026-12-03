@@ -2014,7 +2014,7 @@ export default function LDAROverviewModal({
           isOpen={showImportModal}
           onClose={() => setShowImportModal(false)}
           accountId={accountId}
-          facilities={activeFacilities}
+          facilities={facilities}
           onImported={() => {
             void loadAll();
             onFacilitiesChanged?.();

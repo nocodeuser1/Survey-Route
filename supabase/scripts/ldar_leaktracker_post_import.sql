@@ -10,20 +10,28 @@
   values actually change, so the whole script runs in seconds. If the SQL
   editor still times out, run the steps one at a time.
 
-  1. Survey frequency from the LeakTracker regulation text (the OGI program
-     wins; plain OOOOa = semi-annual). Sites LeakTracker lists as
-     Deactivated become 'exempt' so they never show as overdue.
+  1. Survey frequency for pads that still have none, from the LeakTracker
+     regulation text (the OGI program wins; plain OOOOa = semi-annual).
+     The importer already sets it (tightest cadence when several
+     LeakTracker records share a pad), so this only fills gaps and
+     repairs active pads an earlier import made exempt (quarterly when
+     the regulation text names no cadence). A record
+     LeakTracker lists as Deactivated makes the pad 'exempt' only when the
+     pad is sold in Survey Route; active pads keep a real cadence.
      Same rules as deriveLdarFrequency() in LDARImportModal.tsx.
   2. Recompute last survey / next due / window dates from the imported
      surveys (same rules as the ldar_surveys trigger).
   3. Recompute the open / DOR leak counters.
   4. A per-facility summary to eyeball.
+  5. LeakTracker sites still without a pad (needs migration
+     20261203170000_ldar_external_facility_links.sql).
 */
 
 -- Step 1 ---------------------------------------------------------------------
 WITH src AS (
   SELECT
     f.id,
+    f.status AS pad_status,
     f.ldar_external_status AS st,
     lower(
       coalesce(f.ldar_source_metadata->>'regulations_text', '') || ' ' ||
@@ -34,16 +42,21 @@ WITH src AS (
     ) AS t
   FROM public.facilities f
   WHERE f.ldar_external_source = 'LeakTracker Pro'
+    AND (f.ldar_survey_frequency IS NULL
+         -- active pads an earlier import wrongly made exempt
+         OR (f.ldar_survey_frequency = 'exempt' AND f.status <> 'sold'))
 ),
 freq AS (
   SELECT
     id,
     CASE
-      WHEN st ILIKE '%deactiv%' THEN 'exempt'
+      WHEN st ILIKE '%deactiv%' AND pad_status = 'sold' THEN 'exempt'
       ELSE coalesce(
         (regexp_match(t, '(weekly|bimonthly|bi-monthly|monthly|quarterly|semi-annual|semiannual|annual)\s+ogi'))[1],
         (regexp_match(t, '(weekly|bimonthly|bi-monthly|monthly|quarterly|semi-annual|semiannual|annual)\s+(avo|method 21)'))[1],
-        CASE WHEN t LIKE '%ooooa%' THEN 'semi-annual' END
+        CASE WHEN t LIKE '%ooooa%' THEN 'semi-annual' END,
+        -- active pad with no cadence in its regulation text: default
+        CASE WHEN pad_status <> 'sold' THEN 'quarterly' END
       )
     END AS word
   FROM src
@@ -102,3 +115,12 @@ LEFT JOIN (
 ) l ON l.facility_id = f.id
 WHERE f.ldar_external_source = 'LeakTracker Pro'
 ORDER BY f.status, f.name;
+
+-- Step 5: LeakTracker sites with no pad yet (their surveys and leaks were
+-- not imported). Match them in the importer, then re-run Surveys and Leaks.
+SELECT external_name, external_sub_facility, external_status, match_method,
+       source_record->>'Survey Count' AS surveys, source_record->>'Leak Count' AS leaks
+FROM public.ldar_external_facility_links
+WHERE external_source = 'LeakTracker Pro'
+  AND facility_id IS NULL
+ORDER BY match_method, external_name;

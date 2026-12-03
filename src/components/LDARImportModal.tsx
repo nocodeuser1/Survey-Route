@@ -13,6 +13,9 @@ import {
   ShieldCheck,
   RefreshCw,
   Building2,
+  MapPin,
+  Save,
+  Search,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import {
@@ -45,6 +48,96 @@ const EXTERNAL_SOURCE = 'LeakTracker Pro';
 // Same placeholder owner FacilitiesManager uses when it creates facilities.
 const DEMO_USER_ID = '00000000-0000-0000-0000-000000000001';
 
+/** A saved "LeakTracker site -> Survey Route pad" match. */
+interface ExternalFacilityLink {
+  external_name: string;
+  external_sub_facility: string;
+  external_id: string | null;
+  facility_id: string | null;
+  match_method: 'auto' | 'guess' | 'manual' | 'created' | 'skipped' | 'unmatched';
+  latitude: number | null;
+  longitude: number | null;
+  updated_at: string | null;
+}
+
+/** How a site name was matched: chosen here, remembered from before,
+ *  LeakTracker / Camino id, exact name, partial-name guess, or not at all. */
+type MatchHow = 'manual' | 'saved' | 'unloaded' | 'id' | 'exact' | 'guess' | 'none' | 'skip' | 'create';
+
+interface Resolution {
+  facility: Facility | null;
+  how: MatchHow;
+  savedMethod?: ExternalFacilityLink['match_method'];
+  /** 'unloaded': the saved match points at a pad this dialog was not given.
+   *  Its rows are held back (never guessed elsewhere or re-created). */
+  savedFacilityId?: string;
+}
+
+interface MatchEntry {
+  name: string;
+  rows: number;
+  history: number;
+  lat: number | null;
+  lng: number | null;
+  resolution: Resolution;
+  nearest: { facility: Facility; meters: number } | null;
+  /** The sheet rows carry coordinates (needed to create a pad). */
+  rowCoords: boolean;
+}
+
+// Values the per-site dropdown uses besides a facility id.
+const SKIP_SITE = '__skip__';
+const CREATE_SITE = '__create__';
+// Forget the saved match for a site and go back to automatic matching.
+const CLEAR_SITE = '__clear__';
+// Nearest-pad suggestions farther than this are not offered.
+const SUGGEST_RADIUS_M = 2000;
+// "Use nearest pad" bulk action only takes suggestions this close.
+const AUTO_NEAREST_M = 500;
+
+/** Pads a site moved off, with the LeakTracker ids of the records that left. */
+type LeftPads = Map<string, Set<string>>;
+
+function addLeft(map: LeftPads, padId: string, externalId: string | null) {
+  const ids = map.get(padId) ?? new Set<string>();
+  if (externalId) ids.add(String(externalId));
+  map.set(padId, ids);
+}
+
+function mergeLeft(into: LeftPads, from: LeftPads) {
+  for (const [pad, ids] of from) for (const id of ids.size ? ids : [null]) addLeft(into, pad, id);
+}
+
+const FREQ_RANK: Record<string, number> = {
+  weekly: 1,
+  monthly: 2,
+  bi_monthly: 3,
+  quarterly: 4,
+  semi_annual: 5,
+  annual: 6,
+};
+
+function linkMethodFor(res: Resolution): ExternalFacilityLink['match_method'] {
+  switch (res.how) {
+    case 'manual':
+      return 'manual';
+    case 'create':
+      return 'created';
+    case 'saved':
+    case 'unloaded':
+      return res.savedMethod || 'auto';
+    case 'id':
+    case 'exact':
+      return 'auto';
+    case 'guess':
+      return 'guess';
+    case 'skip':
+      return 'skipped';
+    default:
+      return 'unmatched';
+  }
+}
+
 interface ParsedSheet {
   sheetName: string;
   kind: ImportDatasetKind | 'unknown';
@@ -59,11 +152,57 @@ function normalizeHeader(raw: string): string {
     .trim();
 }
 
+/** Identity of a LeakTracker site name in saved matches: case and extra
+ *  spaces ignored, punctuation kept ("Federal 1-12H" and "Federal 11-2H"
+ *  stay two sites). Same as ldar_site_key() in the database. */
+function siteKey(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[ \t\n\r\f\v]+/g, ' ')
+    .replace(/^ | $/g, '');
+}
+
 function normalizeFacilityKey(raw: string): string {
   return String(raw || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '')
     .trim();
+}
+
+/** Exact-header lookup only (no partial match), for columns whose names
+ *  overlap others, like "Sub-Facility Name" vs "Sub-Facility Type". */
+function getExactField(row: Record<string, unknown>, candidates: string[]): string {
+  const keys = Object.keys(row);
+  for (const cand of candidates) {
+    const normCand = normalizeHeader(cand);
+    const key = keys.find(k => normalizeHeader(k) === normCand);
+    if (key === undefined) continue;
+    const val = row[key];
+    if (val !== null && val !== undefined && String(val).trim() !== '') return String(val).trim();
+  }
+  return '';
+}
+
+function rowFacilityName(row: Record<string, unknown>): string {
+  return getField(row, ['Facility Name', 'Facility', 'Site Name', 'Site', 'Location Name']);
+}
+
+function rowSubFacility(row: Record<string, unknown>): string {
+  return getExactField(row, ['Sub-Facility Name', 'Sub-Facility', 'Sub Facility']);
+}
+
+/** Metres between two lat/lng points. */
+function distanceMeters(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(bLat - aLat);
+  const dLng = toRad(bLng - aLng);
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+
+function formatDistance(m: number): string {
+  return m < 1000 ? `${Math.round(m)} m` : `${(m / 1609.34).toFixed(1)} mi`;
 }
 
 function getField(row: Record<string, unknown>, candidates: string[]): string {
@@ -305,6 +444,7 @@ export default function LDARImportModal({
     skippedUnmatched: number;
     facilitiesUpdated: number;
     facilitiesCreated: number;
+    rowsMoved: number;
     kind: ImportDatasetKind;
   } | null>(null);
 
@@ -327,81 +467,318 @@ export default function LDARImportModal({
 
   // Build lookup maps for matching LeakTracker Pro facility names -> Survey-Route Facility
   const facilityLookups = useMemo(() => {
-    const byNormName = new Map<string, Facility>();
-    const byIdCode = new Map<string, Facility>();
+    const bySiteKey = new Map<string, Facility>();
+    const nameCandidates = new Map<string, Facility[]>();
+    const idCandidates = new Map<string, Facility[]>();
     // Sold facilities are included: historical surveys and leaks belong to
     // them too. Active facilities win when two share a name.
     const ordered = [...facilities].sort((a, b) => (a.status === 'sold' ? 0 : 1) - (b.status === 'sold' ? 0 : 1));
+    const addId = (key: string, f: Facility) => {
+      const arr = idCandidates.get(key) ?? [];
+      if (!arr.some(x => x.id === f.id)) arr.push(f);
+      idCandidates.set(key, arr);
+    };
     for (const f of ordered) {
-      byNormName.set(normalizeFacilityKey(f.name), f);
-      if (f.camino_facility_id) {
-        byIdCode.set(normalizeFacilityKey(f.camino_facility_id), f);
-      }
-      if (f.ldar_external_id) {
-        byIdCode.set(normalizeFacilityKey(`ltp${f.ldar_external_id}`), f);
-      }
+      bySiteKey.set(siteKey(f.name), f);
+      const nk = normalizeFacilityKey(f.name);
+      nameCandidates.set(nk, [...(nameCandidates.get(nk) ?? []), f]);
+      if (f.camino_facility_id) addId(normalizeFacilityKey(f.camino_facility_id), f);
+      if (f.ldar_external_id) addId(normalizeFacilityKey(`ltp${f.ldar_external_id}`), f);
     }
-    return { byNormName, byIdCode };
+    // An id carried by more than one pad (e.g. left behind on a pad after a
+    // site was re-matched) is ambiguous: one active pad wins over sold ones,
+    // otherwise the id is not used for matching.
+    const pickOne = (arr: Facility[]): Facility | null => {
+      const active = arr.filter(f => f.status !== 'sold');
+      if (arr.length === 1) return arr[0];
+      return active.length === 1 ? active[0] : null;
+    };
+    const byIdCode = new Map<string, Facility>();
+    for (const [key, arr] of idCandidates) {
+      const f = pickOne(arr);
+      if (f) byIdCode.set(key, f);
+    }
+    // Names that only differ in punctuation from another pad's name are
+    // not matched loosely (they are often different wells).
+    const byNormName = new Map<string, Facility>();
+    for (const [key, arr] of nameCandidates) {
+      const f = pickOne(arr);
+      if (f) byNormName.set(key, f);
+    }
+    return { bySiteKey, byNormName, byIdCode };
   }, [facilities]);
 
-  const resolveFacility = (rawName: string, rawCode?: string, ltpFacilityId?: string): Facility | null => {
-    if (rawName && manualFacilityMap[rawName]) {
-      return facilities.find(f => f.id === manualFacilityMap[rawName]) || null;
+  const facilityById = useMemo(() => new Map(facilities.map(f => [f.id, f])), [facilities]);
+  const sortedFacilities = useMemo(
+    () => [...facilities].sort((a, b) => a.name.localeCompare(b.name)),
+    [facilities],
+  );
+  const [editingSite, setEditingSite] = useState<string | null>(null);
+
+  // Saved site -> pad matches for this account (survive closing the dialog
+  // and apply to every sheet: facilities, surveys and leaks).
+  const [savedLinks, setSavedLinks] = useState<ExternalFacilityLink[]>([]);
+  const [linksVersion, setLinksVersion] = useState(0);
+  const [linksError, setLinksError] = useState<string | null>(null);
+  const [matchFilter, setMatchFilter] = useState('');
+  const [showAllMatches, setShowAllMatches] = useState(false);
+  const [savingMatches, setSavingMatches] = useState(false);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  // True until the saved matches for this account are loaded (and while
+  // they reload after a save), so nothing is imported against stale ones.
+  const [linksLoading, setLinksLoading] = useState(true);
+
+  useEffect(() => {
+    setSavedLinks([]);
+  }, [accountId]);
+
+  useEffect(() => {
+    if (!isOpen || !accountId) return;
+    let cancelled = false;
+    setLinksLoading(true);
+    void (async () => {
+      const out: ExternalFacilityLink[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error: linkErr } = await supabase
+          .from('ldar_external_facility_links')
+          .select('external_name, external_sub_facility, external_id, facility_id, match_method, latitude, longitude, updated_at')
+          .eq('account_id', accountId)
+          .eq('external_source', EXTERNAL_SOURCE)
+          .order('external_name')
+          .order('external_sub_facility')
+          .range(from, from + 999);
+        if (linkErr) {
+          if (!cancelled) {
+            setLinksError(linkErr.message);
+            setLinksLoading(false);
+          }
+          return;
+        }
+        out.push(...((data || []) as ExternalFacilityLink[]));
+        if (!data || data.length < 1000) break;
+      }
+      if (!cancelled) {
+        setSavedLinks(out);
+        setLinksError(null);
+        setLinksLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, accountId, linksVersion]);
+
+  // A LeakTracker site name is the unit of matching: its sub-facility
+  // records (CVS, flare...) always follow the site. One best saved link per
+  // name, ranked like ldar_relink_external_history() ranks them:
+  // "don't import" > manual > created > automatic > guess, site record first.
+  const linkIndex = useMemo(() => {
+    const byName = new Map<string, ExternalFacilityLink>();
+    const rank: Record<string, number> = { manual: 4, created: 3, auto: 2, guess: 1 };
+    const score = (l: ExternalFacilityLink) =>
+      (l.match_method === 'skipped' && !l.external_sub_facility ? 100 : 0) +
+      (l.facility_id ? 10 * (rank[l.match_method] ?? 1) : 0) +
+      (l.external_sub_facility ? 0 : 1);
+    for (const l of savedLinks) {
+      const n = siteKey(l.external_name);
+      const prev = byName.get(n);
+      if (
+        !prev ||
+        score(l) > score(prev) ||
+        (score(l) === score(prev) && (l.updated_at || '') > (prev.updated_at || ''))
+      ) {
+        byName.set(n, l);
+      }
+    }
+    return { byName };
+  }, [savedLinks]);
+
+  /** Order: choice made in this dialog → saved "don't import" → saved
+   *  manual / created / automatic match → LeakTracker id → Camino id →
+   *  exact name → saved guess → unique partial-name guess. */
+  const resolveDetailed = (rawName: string, rawCode?: string, ltpFacilityId?: string): Resolution => {
+    const manual = rawName ? manualFacilityMap[rawName] || '' : '';
+    if (manual === SKIP_SITE) return { facility: null, how: 'skip' };
+    if (
+      manual === CREATE_SITE &&
+      effectiveKind === 'facilities' &&
+      linkIndex.byName.get(siteKey(rawName))?.match_method !== 'created'
+    ) {
+      return { facility: null, how: 'create' };
+    }
+    if (manual && manual !== CREATE_SITE && manual !== CLEAR_SITE) {
+      const f = facilityById.get(manual);
+      if (f) return { facility: f, how: 'manual' };
+    }
+    const n = normalizeFacilityKey(rawName);
+    const k = siteKey(rawName);
+    const forget = manual === CLEAR_SITE;
+    let savedGuess: Resolution | null = null;
+    if (!forget) {
+      if (linkIndex.byName.get(k)?.match_method === 'skipped') return { facility: null, how: 'skip' };
+      const l = linkIndex.byName.get(k);
+      if (l?.facility_id) {
+        const f = facilityById.get(l.facility_id);
+        if (!f) {
+          return { facility: null, how: 'unloaded', savedMethod: l.match_method, savedFacilityId: l.facility_id };
+        }
+        if (l.match_method === 'guess' || l.match_method === 'unmatched') {
+          savedGuess = { facility: f, how: 'saved', savedMethod: 'guess' };
+        } else {
+          return { facility: f, how: 'saved', savedMethod: l.match_method };
+        }
+      }
     }
     if (ltpFacilityId) {
       const byLtp = facilityLookups.byIdCode.get(`ltp${normalizeFacilityKey(ltpFacilityId)}`);
-      if (byLtp) return byLtp;
+      if (byLtp) return { facility: byLtp, how: 'id' };
     }
     const normCode = rawCode ? normalizeFacilityKey(rawCode) : '';
     if (normCode && facilityLookups.byIdCode.has(normCode)) {
-      return facilityLookups.byIdCode.get(normCode) || null;
+      return { facility: facilityLookups.byIdCode.get(normCode) || null, how: 'id' };
     }
-    const normName = normalizeFacilityKey(rawName);
-    if (!normName) return null;
-    if (facilityLookups.byNormName.has(normName)) {
-      return facilityLookups.byNormName.get(normName) || null;
-    }
-    // Partial contains match when unique
+    if (!n) return savedGuess ?? { facility: null, how: 'none' };
+    const sameName = facilityLookups.bySiteKey.get(k) || facilityLookups.byNormName.get(n);
+    if (sameName) return { facility: sameName, how: 'exact' };
+    if (savedGuess) return savedGuess;
+    // Partial contains match when unique — shown as a guess to confirm.
     const partials = facilities.filter(
-      f =>
-        (normalizeFacilityKey(f.name).includes(normName) || normName.includes(normalizeFacilityKey(f.name))),
+      f => normalizeFacilityKey(f.name).includes(n) || n.includes(normalizeFacilityKey(f.name)),
     );
-    return partials.length === 1 ? partials[0] : null;
+    return partials.length === 1 ? { facility: partials[0], how: 'guess' } : { facility: null, how: 'none' };
   };
 
-  /** Resolve a sheet row to a facility. LeakTracker's numeric facility id
-   *  is only ever compared against ldar_external_id, never Camino IDs. */
-  const resolveRowFacility = (row: Record<string, unknown>): Facility | null => {
-    const rawFac = getField(row, ['Facility Name', 'Facility', 'Site Name', 'Site', 'Location Name']);
+  /** Resolve one sheet row on its own ids. LeakTracker's numeric facility
+   *  id is only ever compared against ldar_external_id, never Camino IDs. */
+  const resolveRowOwn = (row: Record<string, unknown>): Resolution => {
     const ltpId = getField(row, ['LeakTracker Facility ID']);
     const rawCode = ltpId ? getField(row, ['Camino ID']) : getField(row, ['Facility ID', 'Site ID', 'External ID', 'Camino ID']);
-    return resolveFacility(rawFac, rawCode, ltpId);
+    return resolveDetailed(rowFacilityName(row), rawCode, ltpId);
   };
 
-  // Analyze match coverage for preview
+  // One entry per site name on the sheet, with how it matched and the
+  // nearest Survey Route pad as a suggestion. Every row of a site name (the
+  // site record and its sub-facilities) goes to the same pad: the site's
+  // own record decides, and an id match on any of its records counts.
   const matchPreview = useMemo(() => {
+    const siteRes = new Map<string, Resolution>();
     if (!activeSheet || effectiveKind === 'equipment') {
-      return {
-        matchedRows: activeSheet?.rows.length || 0,
-        unmatchedNames: [] as string[],
-      };
+      return { matchedRows: activeSheet?.rows.length || 0, entries: [] as MatchEntry[], createRows: 0, siteRes };
+    }
+    const rowsByName = new Map<string, Record<string, unknown>[]>();
+    for (const row of activeSheet.rows) {
+      const name = rowFacilityName(row);
+      if (!name) continue;
+      const arr = rowsByName.get(name) ?? [];
+      arr.push(row);
+      rowsByName.set(name, arr);
     }
     let matchedRows = 0;
-    const unmatchedSet = new Set<string>();
-    for (const row of activeSheet.rows) {
-      const rawFac = getField(row, ['Facility Name', 'Facility', 'Site Name', 'Site', 'Location Name']);
-      const fac = resolveRowFacility(row);
-      if (fac) {
-        matchedRows++;
-      } else if (rawFac) {
-        unmatchedSet.add(rawFac);
+    const entries: MatchEntry[] = [];
+    for (const [name, rows] of rowsByName) {
+      const ordered = [...rows.filter(r => !rowSubFacility(r)), ...rows.filter(r => rowSubFacility(r))];
+      // Choices and saved matches are per name, so the site's own record
+      // says it; an id match on any record upgrades a name-only match.
+      let resolution = resolveRowOwn(ordered[0]);
+      if (
+        resolution.how === 'exact' ||
+        resolution.how === 'guess' ||
+        resolution.how === 'none' ||
+        (resolution.how === 'saved' && resolution.savedMethod === 'guess')
+      ) {
+        for (const row of ordered.slice(1)) {
+          const r = resolveRowOwn(row);
+          if (r.how === 'id') {
+            resolution = r;
+            break;
+          }
+        }
+      }
+      siteRes.set(name, resolution);
+      if (resolution.facility) matchedRows += rows.length;
+      const e: MatchEntry = {
+        name,
+        rows: rows.length,
+        history: 0,
+        lat: null,
+        lng: null,
+        resolution,
+        nearest: null,
+        rowCoords: false,
+      };
+      for (const row of ordered) {
+        if (e.lat === null) {
+          const lat = parseOptionalNumber(getField(row, ['Latitude', 'Lat']));
+          const lng = parseOptionalNumber(getField(row, ['Longitude', 'Long', 'Lng']));
+          if (lat !== null && lng !== null) {
+            e.lat = lat;
+            e.lng = lng;
+            e.rowCoords = true;
+          }
+        }
+        e.history +=
+          effectiveKind === 'facilities'
+            ? (parseOptionalNumber(getField(row, ['Survey Count'])) ?? 0) +
+              (parseOptionalNumber(getField(row, ['Leak Count'])) ?? 0)
+            : 1;
+      }
+      entries.push(e);
+    }
+    const withCoords = facilities.filter(
+      f => Number.isFinite(Number(f.latitude)) && Number.isFinite(Number(f.longitude)) && Number(f.latitude) !== 0,
+    );
+    let createRows = 0;
+    for (const e of entries) {
+      if (e.lat === null) {
+        const l = linkIndex.byName.get(siteKey(e.name));
+        if (l && l.latitude !== null && l.longitude !== null) {
+          e.lat = Number(l.latitude);
+          e.lng = Number(l.longitude);
+        }
+      }
+      if (e.lat !== null && e.lng !== null) {
+        let best: { facility: Facility; meters: number } | null = null;
+        for (const f of withCoords) {
+          const m = distanceMeters(e.lat, e.lng, Number(f.latitude), Number(f.longitude));
+          if (!best || m < best.meters) best = { facility: f, meters: m };
+        }
+        if (best && best.meters <= SUGGEST_RADIUS_M) e.nearest = best;
+      }
+      if (
+        effectiveKind === 'facilities' &&
+        !e.resolution.facility &&
+        e.rowCoords &&
+        (e.resolution.how === 'create' || (e.resolution.how === 'none' && createMissingFacilities && e.history > 0))
+      ) {
+        createRows += e.rows;
       }
     }
-    return {
-      matchedRows,
-      unmatchedNames: Array.from(unmatchedSet).sort(),
+    const order: Record<MatchHow, number> = {
+      unloaded: 0,
+      none: 1,
+      guess: 2,
+      create: 3,
+      skip: 4,
+      manual: 5,
+      saved: 6,
+      id: 7,
+      exact: 8,
     };
-  }, [activeSheet, effectiveKind, manualFacilityMap, facilityLookups]);
+    entries.sort((a, b) => order[a.resolution.how] - order[b.resolution.how] || a.name.localeCompare(b.name));
+    return { matchedRows, entries, createRows, siteRes };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSheet, effectiveKind, manualFacilityMap, facilityLookups, linkIndex, facilities, createMissingFacilities]);
+
+  const siteResolution = (row: Record<string, unknown>): Resolution =>
+    matchPreview.siteRes.get(rowFacilityName(row)) ?? { facility: null, how: 'none' };
+
+  const needsAttention = matchPreview.entries.filter(
+    e =>
+      e.resolution.how === 'none' ||
+      e.resolution.how === 'guess' ||
+      e.resolution.how === 'unloaded' ||
+      (e.resolution.how === 'saved' && e.resolution.savedMethod === 'guess'),
+  );
 
   if (!isOpen) return null;
 
@@ -410,6 +787,8 @@ export default function LDARImportModal({
     setResultSummary(null);
     setManualFacilityMap({});
     setKindOverride(null);
+    setSaveNotice(null);
+    setEditingSite(null);
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array' });
@@ -438,6 +817,220 @@ export default function LDARImportModal({
     }
   };
 
+  const LINK_CONFLICT = 'account_id,external_source,external_name,external_sub_facility';
+
+  /** Every saved spelling of a site name (names are compared ignoring case,
+   *  spaces and punctuation, the same as the database does). */
+  const savedSpellings = (name: string): string[] => {
+    const n = siteKey(name);
+    return Array.from(new Set([name, ...savedLinks.filter(l => siteKey(l.external_name) === n).map(l => l.external_name)]));
+  };
+
+  /** Choices made in this dialog apply to every record with that site name,
+   *  including its sub-facilities (CVS, flare...). */
+  const persistDecisions = async (entries: MatchEntry[]): Promise<LeftPads> => {
+    const nowIso = new Date().toISOString();
+    const leftPads: LeftPads = new Map();
+    for (const e of entries) {
+      const choice = manualFacilityMap[e.name];
+      if (!choice || choice === CREATE_SITE) continue;
+      const spellings = savedSpellings(e.name);
+      for (const l of savedLinks) {
+        if (l.facility_id && l.facility_id !== choice && spellings.includes(l.external_name)) {
+          addLeft(leftPads, l.facility_id, l.external_id);
+        }
+      }
+      if (choice === CLEAR_SITE) {
+        const { error: clrErr } = await supabase
+          .from('ldar_external_facility_links')
+          .update({ facility_id: null, match_method: 'unmatched', updated_at: nowIso })
+          .eq('account_id', accountId)
+          .eq('external_source', EXTERNAL_SOURCE)
+          .in('external_name', spellings);
+        if (clrErr) throw clrErr;
+        continue;
+      }
+      const facilityId = choice === SKIP_SITE ? null : choice;
+      const matchMethod = facilityId ? 'manual' : 'skipped';
+      const { error: upErr } = await supabase.from('ldar_external_facility_links').upsert(
+        {
+          account_id: accountId,
+          external_source: EXTERNAL_SOURCE,
+          external_name: e.name,
+          external_sub_facility: '',
+          facility_id: facilityId,
+          match_method: matchMethod,
+          updated_at: nowIso,
+        },
+        { onConflict: LINK_CONFLICT },
+      );
+      if (upErr) throw upErr;
+      // Sub-facility records and other spellings of the site follow it.
+      const { error: subErr } = await supabase
+        .from('ldar_external_facility_links')
+        .update({ facility_id: facilityId, match_method: matchMethod, updated_at: nowIso })
+        .eq('account_id', accountId)
+        .eq('external_source', EXTERNAL_SOURCE)
+        .in('external_name', spellings);
+      if (subErr) throw subErr;
+    }
+    return leftPads;
+  };
+
+  /** Remember automatic matches for site names not seen before (surveys /
+   *  leaks sheets; the facilities sheet saves its full records itself). */
+  const persistAutoMatches = async (entries: MatchEntry[]): Promise<LeftPads> => {
+    const nowIso = new Date().toISOString();
+    const leftPads: LeftPads = new Map();
+    const changed = entries.filter(e => {
+      const choice = manualFacilityMap[e.name];
+      if (choice && choice !== CREATE_SITE && choice !== CLEAR_SITE) return false;
+      if (e.resolution.how === 'unloaded' || e.resolution.how === 'skip' || e.resolution.how === 'create') return false;
+      const l = linkIndex.byName.get(siteKey(e.name));
+      if (!l || choice === CLEAR_SITE) return true;
+      if (l.match_method === 'manual' || l.match_method === 'created' || l.match_method === 'skipped') return false;
+      // New, or a better automatic match (id / exact name) than a saved guess.
+      const f = e.resolution.facility;
+      return !!f && f.id !== l.facility_id;
+    });
+    const rows = changed.map(e => ({
+      account_id: accountId,
+      external_source: EXTERNAL_SOURCE,
+      external_name: e.name,
+      external_sub_facility: '',
+      facility_id: e.resolution.facility?.id ?? null,
+      match_method: linkMethodFor(e.resolution),
+      latitude: e.lat,
+      longitude: e.lng,
+      updated_at: nowIso,
+    }));
+    for (let i = 0; i < rows.length; i += 500) {
+      const { error: upErr } = await supabase
+        .from('ldar_external_facility_links')
+        .upsert(rows.slice(i, i + 500), { onConflict: LINK_CONFLICT });
+      if (upErr) throw upErr;
+    }
+    // The site's sub-facility records and other spellings follow it.
+    for (const e of changed) {
+      const spellings = savedSpellings(e.name);
+      const newId = e.resolution.facility?.id ?? null;
+      // After "forget", every record of the site was just reset in the
+      // database, so all of them take the new match (even the same pad).
+      const cleared = manualFacilityMap[e.name] === CLEAR_SITE;
+      const others = savedLinks.filter(
+        l =>
+          spellings.includes(l.external_name) &&
+          !(l.external_name === e.name && !l.external_sub_facility) &&
+          (cleared || l.facility_id !== newId),
+      );
+      if (others.length === 0) continue;
+      for (const l of others) if (l.facility_id && l.facility_id !== newId) addLeft(leftPads, l.facility_id, l.external_id);
+      const { error: subErr } = await supabase
+        .from('ldar_external_facility_links')
+        .update({ facility_id: newId, match_method: linkMethodFor(e.resolution), updated_at: nowIso })
+        .eq('account_id', accountId)
+        .eq('external_source', EXTERNAL_SOURCE)
+        .in('external_name', spellings)
+        .not('match_method', 'in', '(manual,created,skipped)');
+      if (subErr) throw subErr;
+    }
+    for (const e of changed) {
+      const l = linkIndex.byName.get(siteKey(e.name));
+      if (l?.facility_id && l.facility_id !== e.resolution.facility?.id) addLeft(leftPads, l.facility_id, l.external_id);
+    }
+    return leftPads;
+  };
+
+  /** A pad that no saved match points at any more stops carrying the
+   *  LeakTracker id of the site that left it, so a later id match can't send
+   *  the site back. Only that site's own ids are cleared; ids of other sites
+   *  and the pad's LDAR schedule are left alone. */
+  const releasePads = async (left: LeftPads): Promise<number> => {
+    let released = 0;
+    for (const [id, extIds] of left) {
+      if (extIds.size === 0) continue;
+      const { count, error: cntErr } = await supabase
+        .from('ldar_external_facility_links')
+        .select('id', { count: 'exact', head: true })
+        .eq('account_id', accountId)
+        .eq('facility_id', id);
+      if (cntErr) throw cntErr;
+      if ((count ?? 0) > 0) continue;
+      const { data, error: relErr } = await supabase
+        .from('facilities')
+        .update({ ldar_external_id: null, ldar_external_status: null, ldar_external_source: null })
+        .eq('id', id)
+        .eq('ldar_external_source', EXTERNAL_SOURCE)
+        .in('ldar_external_id', Array.from(extIds))
+        .select('id');
+      if (relErr) throw relErr;
+      released += data?.length ?? 0;
+    }
+    return released;
+  };
+
+  /** Move imported surveys and leaks to the pad their saved match names. */
+  const relinkHistory = async (): Promise<number> => {
+    const { data, error: rpcErr } = await supabase.rpc('ldar_relink_external_history', {
+      p_account_id: accountId,
+      p_source: EXTERNAL_SOURCE,
+    });
+    if (rpcErr) throw rpcErr;
+    const r = (Array.isArray(data) ? data[0] : data) as { surveys_moved?: number; leaks_moved?: number } | null;
+    return (r?.surveys_moved ?? 0) + (r?.leaks_moved ?? 0);
+  };
+
+  /** Stamp the LeakTracker site name on rows imported before that column
+   *  existed, so later match changes can move them. */
+  const stampSourceNames = async (
+    table: 'ldar_surveys' | 'ldar_leaks',
+    items: Array<{ ref: string; name: string; sub: string }>,
+  ) => {
+    for (let i = 0; i < items.length; i += 1000) {
+      const chunk = items.slice(i, i + 1000);
+      const { error: rpcErr } = await supabase.rpc('ldar_set_external_facility_names', {
+        p_account_id: accountId,
+        p_source: EXTERNAL_SOURCE,
+        p_table: table,
+        p_refs: chunk.map(c => c.ref),
+        p_names: chunk.map(c => c.name),
+        p_subs: chunk.map(c => c.sub),
+      });
+      if (rpcErr) throw rpcErr;
+    }
+  };
+
+  /** Drop the dialog choices that were just saved. Choices for sites on
+   *  other sheet tabs stay until that sheet is saved or imported. */
+  const clearSavedChoices = (entries: MatchEntry[], keepCreate: boolean) => {
+    const names = new Set(entries.map(e => e.name));
+    setManualFacilityMap(prev =>
+      Object.fromEntries(Object.entries(prev).filter(([n, v]) => !names.has(n) || (keepCreate && v === CREATE_SITE))),
+    );
+  };
+
+  const handleSaveMatches = async () => {
+    setSavingMatches(true);
+    setError(null);
+    setSaveNotice(null);
+    try {
+      const left = await persistDecisions(matchPreview.entries);
+      mergeLeft(left, await persistAutoMatches(matchPreview.entries));
+      const moved = await relinkHistory();
+      const released = await releasePads(left);
+      clearSavedChoices(matchPreview.entries, true);
+      setLinksVersion(v => v + 1);
+      setSaveNotice(
+        `Matches saved.${moved > 0 ? ` ${moved} already-imported survey/leak record${moved === 1 ? '' : 's'} moved to the matched pad.` : ''}`,
+      );
+      if (moved > 0 || released > 0) onImported();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save matches.');
+    } finally {
+      setSavingMatches(false);
+    }
+  };
+
   const handleRunImport = async () => {
     if (!activeSheet) return;
     setImporting(true);
@@ -455,18 +1048,41 @@ export default function LDARImportModal({
       let skippedUnmatched = 0;
       let facilitiesUpdated = 0;
       let facilitiesCreated = 0;
+      let rowsMoved = 0;
+      const leftPads: LeftPads = new Map();
 
       if (effectiveKind === 'facilities') {
-        // Facility master: fill the LDAR fields on facilities that already
-        // exist (coordinates, names and SPCC data are never touched), and
-        // optionally create the ones with LDAR history that don't exist yet.
-        const newFacilities: Record<string, unknown>[] = [];
+        // Facility master. Every LeakTracker record is saved as a link
+        // (matched or not, with its full source row). Records that belong
+        // to a pad fill that pad's LDAR fields — several records on one pad
+        // (the pad and its CVS / flare) are merged, not overwritten.
+        // Coordinates, names and SPCC data of existing pads are never
+        // touched. Optionally, sites with no pad are created.
+        interface FacRow {
+          row: Record<string, unknown>;
+          name: string;
+          sub: string;
+          ltpId: string;
+          status: string;
+          lat: number | null;
+          lng: number | null;
+          history: number;
+          schedule: Array<{ regulation: string; survey_method: string | null; effective_date: string | null }>;
+          regs: string[];
+          frequency: string | null;
+          frequencyIfActive: string | null;
+          metadata: Record<string, unknown>;
+          base: Record<string, unknown>;
+          res: Resolution;
+        }
+        mergeLeft(leftPads, await persistDecisions(matchPreview.entries));
+        const parsedRows: FacRow[] = [];
         for (const row of activeSheet.rows) {
-          const name = getField(row, ['Facility Name', 'Facility', 'Site Name']);
+          const name = rowFacilityName(row);
           if (!name) continue;
           const ltpId = getField(row, ['LeakTracker Facility ID']);
           const regText = getField(row, ['Regulation(s)', 'Regulations']);
-          const schedule: Array<{ regulation: string; survey_method: string | null; effective_date: string | null }> = [];
+          const schedule: FacRow['schedule'] = [];
           for (const n of [1, 2, 3]) {
             const reg = getField(row, [`Regulation ${n}`]);
             if (!reg) continue;
@@ -477,7 +1093,6 @@ export default function LDARImportModal({
             });
           }
           const regs = mapRegulationCodes([regText, ...schedule.map(x => x.regulation)].join(', '));
-          const methods = schedule.map(x => (x.survey_method || '').toUpperCase());
           const metadata: Record<string, unknown> = {};
           for (const [key, header] of [
             ['state', 'State'],
@@ -497,66 +1112,226 @@ export default function LDARImportModal({
             ['leak_count', 'Leak Count'],
             ['first_survey_date', 'First Survey Date'],
             ['last_survey_date', 'Last Survey Date'],
+            ['camino_id', 'Camino ID'],
+            ['internal_identifier', 'Internal Identifier'],
+            ['operator', 'Operator'],
+            ['address', 'Address'],
+            ['designated_facility_types', 'Designated Facility Types'],
           ] as const) {
-            const v = getField(row, [header]);
+            const v = getExactField(row, [header]);
             if (v) metadata[key] = v;
           }
           const ltpStatus = getField(row, ['LeakTracker Status', 'Status']);
-          const frequency = deriveLdarFrequency(
-            [regText, ...schedule.map(x => `${x.regulation} ${x.survey_method || ''}`)].join(', '),
-            /deactiv/i.test(ltpStatus),
-          );
-          const patch: Record<string, unknown> = {
-            ldar_external_source: EXTERNAL_SOURCE,
-            ldar_external_id: ltpId || null,
-            ldar_external_status: ltpStatus || null,
-            ldar_startup_date: parseIsoDate(getField(row, ['Startup Date'])),
-            ldar_regulation_schedule: schedule,
-            ldar_source_metadata: metadata,
-            ldar_facility_type: getField(row, ['Facility Type']) || 'Well Site',
-            ldar_region_basin: getField(row, ['Region']) || null,
-            ...(regs.length ? { ldar_applicable_regulations: regs } : {}),
-            ...(frequency ? { ldar_survey_frequency: frequency } : {}),
-            ...(methods.length && methods.every(m => m === 'AVO') ? { ldar_primary_method: 'AVO' } : methods.length ? { ldar_primary_method: 'OGI' } : {}),
-          };
-
-          const fac = resolveRowFacility(row);
-          if (fac) {
-            const { error: upErr } = await supabase.from('facilities').update(patch).eq('id', fac.id);
-            if (upErr) throw upErr;
-            facilitiesUpdated++;
-            imported++;
-            continue;
-          }
-          const surveyCount = parseOptionalNumber(getField(row, ['Survey Count'])) ?? 0;
-          const leakCount = parseOptionalNumber(getField(row, ['Leak Count'])) ?? 0;
+          const scheduleText = [regText, ...schedule.map(x => `${x.regulation} ${x.survey_method || ''}`)].join(', ');
           const lat = parseOptionalNumber(getField(row, ['Latitude', 'Lat']));
           const lng = parseOptionalNumber(getField(row, ['Longitude', 'Long', 'Lng']));
-          if (!createMissingFacilities || surveyCount + leakCount === 0 || lat === null || lng === null) {
+          parsedRows.push({
+            row,
+            name,
+            sub: rowSubFacility(row),
+            ltpId,
+            status: ltpStatus,
+            lat,
+            lng,
+            history:
+              (parseOptionalNumber(getField(row, ['Survey Count'])) ?? 0) +
+              (parseOptionalNumber(getField(row, ['Leak Count'])) ?? 0),
+            schedule,
+            regs,
+            frequency: deriveLdarFrequency(scheduleText, /deactiv/i.test(ltpStatus)),
+            frequencyIfActive: deriveLdarFrequency(scheduleText, false),
+            metadata,
+            base: {
+              ldar_external_source: EXTERNAL_SOURCE,
+              ldar_external_status: ltpStatus || null,
+              ldar_startup_date: parseIsoDate(getField(row, ['Startup Date'])),
+              ldar_facility_type: getField(row, ['Facility Type']) || 'Well Site',
+              ldar_region_basin: getField(row, ['Region']) || null,
+            },
+            res: siteResolution(row),
+          });
+        }
+
+        /** One patch from every record that lands on a pad. The main record
+         *  (no sub-facility, has a LeakTracker id) supplies the ids and
+         *  status; schedules and regulations are combined; the tightest
+         *  survey cadence wins. A pad that is active in Survey Route is
+         *  never made exempt because LeakTracker retired its record. */
+        const mergePatch = (group: FacRow[], target: Facility | null, padActive: boolean): Record<string, unknown> => {
+          const primary =
+            group.find(r => !r.sub && r.ltpId) ||
+            group.find(r => !r.sub) ||
+            [...group].sort((a, b) => b.history - a.history)[0];
+          const seen = new Set<string>();
+          const schedule = group
+            .flatMap(r => r.schedule)
+            .filter(x => {
+              const k = `${x.regulation}|${x.survey_method || ''}|${x.effective_date || ''}`;
+              if (seen.has(k)) return false;
+              seen.add(k);
+              return true;
+            });
+          const regs = Array.from(new Set(group.flatMap(r => r.regs)));
+          const freqs = group
+            .map(r => (padActive ? r.frequencyIfActive : r.frequency))
+            .filter((f): f is string => !!f);
+          const cadence = freqs.filter(f => f !== 'exempt').sort((a, b) => (FREQ_RANK[a] ?? 9) - (FREQ_RANK[b] ?? 9))[0];
+          let frequency = cadence || (freqs.includes('exempt') ? 'exempt' : null);
+          // An active pad an earlier import made exempt goes back on a
+          // schedule (quarterly, the default) when LeakTracker gives none.
+          if (!frequency && padActive && target?.ldar_survey_frequency === 'exempt') frequency = 'quarterly';
+          const methods = schedule.map(x => (x.survey_method || '').toUpperCase());
+          const metadata: Record<string, unknown> = { ...primary.metadata };
+          if (group.length > 1) {
+            metadata.linked_source_records = group.map(r => ({
+              name: r.name,
+              sub_facility: r.sub || null,
+              leaktracker_id: r.ltpId || null,
+              status: r.status || null,
+            }));
+          }
+          return {
+            ...primary.base,
+            ldar_external_id: primary.ltpId || target?.ldar_external_id || null,
+            ldar_regulation_schedule: schedule,
+            ldar_source_metadata: metadata,
+            ...(regs.length ? { ldar_applicable_regulations: regs } : {}),
+            ...(frequency ? { ldar_survey_frequency: frequency } : {}),
+            ...(methods.length && methods.every(m => m === 'AVO')
+              ? { ldar_primary_method: 'AVO' }
+              : methods.length
+                ? { ldar_primary_method: 'OGI' }
+                : {}),
+          };
+        };
+
+        // Existing pads
+        const byFacility = new Map<string, FacRow[]>();
+        for (const r of parsedRows) {
+          if (!r.res.facility) continue;
+          const arr = byFacility.get(r.res.facility.id) ?? [];
+          arr.push(r);
+          byFacility.set(r.res.facility.id, arr);
+        }
+        for (const [facilityId, group] of byFacility) {
+          const target = facilityById.get(facilityId) || null;
+          const { error: upErr } = await supabase
+            .from('facilities')
+            .update(mergePatch(group, target, (target?.status ?? 'active') !== 'sold'))
+            .eq('id', facilityId);
+          if (upErr) throw upErr;
+          facilitiesUpdated++;
+          imported += group.length;
+        }
+
+        // New pads: per site name, when chosen ("Create") or when the
+        // create-unmatched box is ticked and the site has history.
+        const entryByName = new Map(matchPreview.entries.map(e => [e.name, e]));
+        const toCreate = new Map<string, FacRow[]>();
+        for (const r of parsedRows) {
+          if (r.res.facility) continue;
+          const e = entryByName.get(r.name);
+          const wanted =
+            r.res.how === 'create' || (r.res.how === 'none' && createMissingFacilities && (e?.history ?? 0) > 0);
+          if (!wanted) {
             skippedUnmatched++;
             continue;
           }
-          // Not in Survey Route yet but has LDAR history: create it as a sold
-          // (inactive) facility so the history has a home without putting a
-          // retired site on anyone's route. Active ones are created active.
-          newFacilities.push({
+          const arr = toCreate.get(r.name) ?? [];
+          arr.push(r);
+          toCreate.set(r.name, arr);
+        }
+        const createdIds = new Map<string, string>();
+        const newRows: Record<string, unknown>[] = [];
+        const newNames: string[] = [];
+        for (const [name, group] of toCreate) {
+          const located = group.find(r => !r.sub && r.lat !== null) || group.find(r => r.lat !== null);
+          if (!located || located.lat === null || located.lng === null) {
+            skippedUnmatched += group.length;
+            continue;
+          }
+          const anyActive = group.some(r => r.status.trim().toLowerCase() === 'active');
+          newNames.push(name);
+          newRows.push({
             user_id: DEMO_USER_ID,
             account_id: accountId,
             name,
-            latitude: lat,
-            longitude: lng,
-            status: /active/i.test(ltpStatus) && !/deactiv/i.test(ltpStatus) ? 'active' : 'sold',
-            ...patch,
+            latitude: located.lat,
+            longitude: located.lng,
+            // Retired sites are created as sold so the history has a home
+            // without putting them on anyone's route.
+            status: anyActive ? 'active' : 'sold',
+            ...mergePatch(group, null, anyActive),
           });
         }
-        for (let i = 0; i < newFacilities.length; i += 100) {
-          const chunk = newFacilities.slice(i, i + 100);
-          const { error: insErr } = await supabase.from('facilities').insert(chunk);
+        for (let i = 0; i < newRows.length; i += 100) {
+          const chunk = newRows.slice(i, i + 100);
+          const { data: inserted, error: insErr } = await supabase.from('facilities').insert(chunk).select('id, name');
           if (insErr) throw insErr;
-          imported += chunk.length;
+          for (const f of inserted || []) createdIds.set(f.name as string, f.id as string);
+          // Save the new pads' matches straight away, so a retry after a
+          // later failure finds them instead of creating them again.
+          const createdLinks = (inserted || []).map(f => ({
+            account_id: accountId,
+            external_source: EXTERNAL_SOURCE,
+            external_name: f.name as string,
+            external_sub_facility: '',
+            facility_id: f.id as string,
+            match_method: 'created',
+            updated_at: nowIso,
+          }));
+          if (createdLinks.length) {
+            const { error: clErr } = await supabase
+              .from('ldar_external_facility_links')
+              .upsert(createdLinks, { onConflict: LINK_CONFLICT });
+            if (clErr) throw clErr;
+          }
           facilitiesCreated += chunk.length;
+          for (const n of newNames.slice(i, i + 100)) imported += toCreate.get(n)?.length ?? 0;
         }
+
+        // Save every record as a link — matched, created, skipped or not.
+        const linkRows = new Map<string, Record<string, unknown>>();
+        const savedByKey = new Map(savedLinks.map(l => [`${l.external_name}\u0000${l.external_sub_facility}`, l]));
+        for (const r of parsedRows) {
+          const createdId = createdIds.get(r.name) ?? null;
+          // A chosen "create" that could not happen (no coordinates) keeps
+          // whatever was saved before.
+          if (r.res.how === 'create' && !createdId && linkIndex.byName.has(siteKey(r.name))) continue;
+          const facilityId = r.res.facility?.id ?? createdId ?? r.res.savedFacilityId ?? null;
+          const prev = savedByKey.get(`${r.name}\u0000${r.sub}`);
+          if (prev?.facility_id && prev.facility_id !== facilityId) addLeft(leftPads, prev.facility_id, prev.external_id);
+          const method: ExternalFacilityLink['match_method'] = createdId
+            ? 'created'
+            : r.res.how === 'create'
+              ? 'unmatched'
+              : linkMethodFor(r.res);
+          linkRows.set(`${r.name}\u0000${r.sub}`, {
+            account_id: accountId,
+            external_source: EXTERNAL_SOURCE,
+            external_name: r.name,
+            external_sub_facility: r.sub,
+            external_id: r.ltpId || null,
+            external_status: r.status || null,
+            latitude: r.lat,
+            longitude: r.lng,
+            facility_id: facilityId,
+            match_method: method,
+            source_record: r.row,
+            updated_at: nowIso,
+          });
+        }
+        const allLinks = Array.from(linkRows.values());
+        for (let i = 0; i < allLinks.length; i += 200) {
+          const { error: linkErr } = await supabase
+            .from('ldar_external_facility_links')
+            .upsert(allLinks.slice(i, i + 200), { onConflict: LINK_CONFLICT });
+          if (linkErr) throw linkErr;
+        }
+        rowsMoved += await relinkHistory();
       } else if (effectiveKind === 'surveys') {
+        mergeLeft(leftPads, await persistDecisions(matchPreview.entries));
+        mergeLeft(leftPads, await persistAutoMatches(matchPreview.entries));
         const existingSurveys = await fetchAllRows<{
           facility_id: string;
           survey_date: string;
@@ -578,9 +1353,20 @@ export default function LDARImportModal({
         );
 
         const toInsert: Record<string, unknown>[] = [];
+        const toStamp: Array<{ ref: string; name: string; sub: string }> = [];
 
         for (const row of activeSheet.rows) {
-          const fac = resolveRowFacility(row);
+          const siteName = rowFacilityName(row);
+          const siteSub = rowSubFacility(row);
+          const externalRef = getField(row, ['LeakTracker Survey Ref', 'Survey Ref', 'External Ref']);
+          // Already imported: just record which LeakTracker site it came
+          // from, so a changed match can move it.
+          if (externalRef && existingRefs.has(`${EXTERNAL_SOURCE}|${externalRef}`)) {
+            if (siteName) toStamp.push({ ref: externalRef, name: siteName, sub: siteSub });
+            skippedDuplicates++;
+            continue;
+          }
+          const fac = siteResolution(row).facility;
           if (!fac) {
             skippedUnmatched++;
             continue;
@@ -597,14 +1383,8 @@ export default function LDARImportModal({
 
           const surveyDate = parseIsoDate(rawDate) || todayIso;
           const method = mapSurveyMethod(getField(row, ['Survey Method', 'Method', 'Monitoring Method', 'Type']));
-          const externalRef = getField(row, ['LeakTracker Survey Ref', 'Survey Ref', 'External Ref']);
           if (externalRef) {
-            const refKey = `${EXTERNAL_SOURCE}|${externalRef}`;
-            if (existingRefs.has(refKey)) {
-              skippedDuplicates++;
-              continue;
-            }
-            existingRefs.add(refKey);
+            existingRefs.add(`${EXTERNAL_SOURCE}|${externalRef}`);
           } else {
             const dedupeKey = `${fac.id}|${surveyDate}|${method.toLowerCase()}`;
             if (existingKeys.has(dedupeKey)) {
@@ -638,6 +1418,14 @@ export default function LDARImportModal({
             const v = getField(row, [header]);
             if (v && v !== 'NA') metadata[key] = v;
           }
+          for (const [key, header] of [
+            ['inspector_years_experience', 'Inspector Years Experience'],
+            ['inspector_training', 'Inspector Training Completed'],
+            ['facility_identifier', 'Facility Identifier'],
+          ] as const) {
+            const v = getExactField(row, [header]);
+            if (v) metadata[key] = v;
+          }
 
           toInsert.push({
             account_id: accountId,
@@ -669,6 +1457,8 @@ export default function LDARImportModal({
             notes: getField(row, ['Notes', 'Comments', 'Observations']) || null,
             external_source: externalRef ? EXTERNAL_SOURCE : null,
             external_ref: externalRef || null,
+            external_facility_name: externalRef ? siteName || null : null,
+            external_sub_facility: externalRef ? siteSub || null : null,
             regulations: mapRegulationCodes(regText),
             open_leaks_at_survey: parseOptionalNumber(getField(row, ['Still Open Count'])),
             resurveyed_leaks_count: parseOptionalNumber(getField(row, ['Resurveyed Count'])),
@@ -685,11 +1475,15 @@ export default function LDARImportModal({
           if (insErr) throw insErr;
           imported += chunk.length;
         }
+        await stampSourceNames('ldar_surveys', toStamp);
+        rowsMoved += await relinkHistory();
 
         // Facility last-survey / next-due dates are rolled up by the
         // database trigger on ldar_surveys (once per insert batch), so the
         // importer no longer writes each facility itself.
       } else if (effectiveKind === 'leaks') {
+        mergeLeft(leftPads, await persistDecisions(matchPreview.entries));
+        mergeLeft(leftPads, await persistAutoMatches(matchPreview.entries));
         const existingLeaks = await fetchAllRows<{
           facility_id: string;
           leak_tag_id: string | null;
@@ -716,16 +1510,24 @@ export default function LDARImportModal({
         );
 
         const toInsert: Record<string, unknown>[] = [];
+        const toStamp: Array<{ ref: string; name: string; sub: string }> = [];
         let autoTagSeq = 1;
 
         for (const row of activeSheet.rows) {
-          const fac = resolveRowFacility(row);
+          const siteName = rowFacilityName(row);
+          const siteSub = rowSubFacility(row);
+          const externalRef = getField(row, ['LeakTracker Leak Ref', 'Leak Ref', 'External Ref']);
+          if (externalRef && existingRefs.has(`${EXTERNAL_SOURCE}|${externalRef}`)) {
+            if (siteName) toStamp.push({ ref: externalRef, name: siteName, sub: siteSub });
+            skippedDuplicates++;
+            continue;
+          }
+          const fac = siteResolution(row).facility;
           if (!fac) {
             skippedUnmatched++;
             continue;
           }
 
-          const externalRef = getField(row, ['LeakTracker Leak Ref', 'Leak Ref', 'External Ref']);
           const externalSurveyRef = getField(row, ['LeakTracker Survey Ref', 'Survey Ref']);
           const linkedSurvey = externalSurveyRef ? surveyByRef.get(externalSurveyRef) : undefined;
 
@@ -782,6 +1584,20 @@ export default function LDARImportModal({
             ['source_status', 'Status'],
           ] as const) {
             const v = getField(row, [header]);
+            if (v) leakMetadata[key] = v;
+          }
+          // Full LeakTracker timestamps (the date columns keep the day only).
+          for (const [key, header] of [
+            ['detected_at_source', 'Detected At'],
+            ['first_attempt_at_source', 'First Attempt At'],
+            ['repaired_at_source', 'Repaired At'],
+            ['confirmed_at_source', 'Confirmed At'],
+            ['leak_repair_id', 'Leak Repair Id'],
+            ['leaktracker_updated_at', 'LeakTracker Updated At'],
+            ['designated_facility_type', 'Designated Facility Type'],
+            ['leaktracker_facility_id', 'LeakTracker Facility ID'],
+          ] as const) {
+            const v = getExactField(row, [header]);
             if (v) leakMetadata[key] = v;
           }
 
@@ -842,6 +1658,8 @@ export default function LDARImportModal({
             external_source: externalRef ? EXTERNAL_SOURCE : null,
             external_ref: externalRef || null,
             external_survey_ref: externalSurveyRef || null,
+            external_facility_name: externalRef ? siteName || null : null,
+            external_sub_facility: externalRef ? siteSub || null : null,
             original_tag: getField(row, ['LDAR Tag (original)', 'LDAR Tag']) || null,
             repaired_by: getField(row, ['Repaired By']) || null,
             confirmed_by: getField(row, ['Confirmed By']) || null,
@@ -877,6 +1695,8 @@ export default function LDARImportModal({
           if (insErr) throw insErr;
           imported += chunk.length;
         }
+        await stampSourceNames('ldar_leaks', toStamp);
+        rowsMoved += await relinkHistory();
       } else {
         // Equipment & Certifications
         const { data: existingEq } = await supabase
@@ -930,19 +1750,37 @@ export default function LDARImportModal({
         }
       }
 
+      if (effectiveKind !== 'equipment' && leftPads.size > 0) {
+        facilitiesUpdated += await releasePads(leftPads);
+      }
+
       setResultSummary({
         imported,
         skippedDuplicates,
         skippedUnmatched,
         facilitiesUpdated,
         facilitiesCreated,
+        rowsMoved,
         kind: effectiveKind,
       });
-      if (imported > 0) {
+      if (effectiveKind !== 'equipment') {
+        // Every choice is now saved (created pads included), so start the
+        // review from what the database holds.
+        clearSavedChoices(matchPreview.entries, false);
+        setCreateMissingFacilities(false);
+        setLinksVersion(v => v + 1);
+      }
+      if (imported > 0 || rowsMoved > 0 || facilitiesUpdated > 0) {
         onImported();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Import failed.');
+      // Part of the import may have been written (e.g. new pads and their
+      // saved matches): reload both so a retry builds on it.
+      if (effectiveKind !== 'equipment') {
+        setLinksVersion(v => v + 1);
+        onImported();
+      }
     } finally {
       setImporting(false);
     }
@@ -1037,7 +1875,8 @@ export default function LDARImportModal({
                     (resultSummary.kind === 'facilities'
                       ? `${resultSummary.facilitiesUpdated} existing facilities updated · `
                       : `${resultSummary.facilitiesUpdated} facility schedules rolled forward`)}
-                  {resultSummary.facilitiesCreated > 0 && `${resultSummary.facilitiesCreated} facilities created`}
+                  {resultSummary.facilitiesCreated > 0 && `${resultSummary.facilitiesCreated} facilities created · `}
+                  {resultSummary.rowsMoved > 0 && `${resultSummary.rowsMoved} earlier surveys/leaks moved to their matched pad`}
                 </div>
               </div>
             )}
@@ -1164,13 +2003,12 @@ export default function LDARImportModal({
                         darkMode ? 'bg-[#182234]/60 border-white/[0.08]' : 'bg-slate-50 border-slate-200'
                       }`}
                     >
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Unmatched Sites</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">Sites to Review</div>
                       <div
-                        className={`text-lg font-bold ${
-                          matchPreview.unmatchedNames.length > 0 ? 'text-amber-500' : 'text-emerald-500'
-                        }`}
+                        className={`text-lg font-bold ${needsAttention.length > 0 ? 'text-amber-500' : 'text-emerald-500'}`}
                       >
-                        {matchPreview.unmatchedNames.length}
+                        {needsAttention.length}
+                        <span className="text-xs font-medium text-slate-400"> / {matchPreview.entries.length}</span>
                       </div>
                     </div>
                   )}
@@ -1192,43 +2030,297 @@ export default function LDARImportModal({
                   </label>
                 )}
 
-                {/* Manual mapping for unmatched facility names */}
-                {effectiveKind !== 'equipment' && matchPreview.unmatchedNames.length > 0 && (
+                {effectiveKind !== 'equipment' && linksError && (
+                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-300 text-xs">
+                    Saved site matches can't be loaded ({linksError}). Run the
+                    20261203170000_ldar_external_facility_links migration before importing.
+                  </div>
+                )}
+
+                {/* Site -> pad review */}
+                {effectiveKind !== 'equipment' && matchPreview.entries.length > 0 && (
                   <div className="space-y-2 pt-1">
-                    <div className="text-xs font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      Map unmatched LeakTracker Pro site names (or leave blank to skip):
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        LeakTracker site → Survey Route pad
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowAllMatches(false)}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                            !showAllMatches
+                              ? 'bg-amber-500 text-white border-amber-500'
+                              : 'border-slate-300 dark:border-white/[0.12] text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          To review ({needsAttention.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowAllMatches(true)}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                            showAllMatches
+                              ? 'bg-teal-600 text-white border-teal-600'
+                              : 'border-slate-300 dark:border-white/[0.12] text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          All sites ({matchPreview.entries.length})
+                        </button>
+                      </div>
                     </div>
-                    <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
-                      {matchPreview.unmatchedNames.map(rawName => (
-                        <div key={rawName} className="flex items-center gap-2 text-xs">
-                          <span className="flex-1 truncate font-medium text-slate-700 dark:text-slate-200">
-                            {rawName}
-                          </span>
-                          <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <select
-                            value={manualFacilityMap[rawName] || ''}
-                            onChange={e =>
-                              setManualFacilityMap(prev => ({ ...prev, [rawName]: e.target.value }))
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Matches are saved to the account and used for every sheet (Facilities, Surveys, Leaks) and
+                      every later import. Changing a match later moves that site's already-imported surveys and
+                      leaks to the new pad. Several LeakTracker sites (a pad and its CVS or flare) can point at one
+                      pad.
+                    </p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="relative flex-1 min-w-[10rem]">
+                        <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          value={matchFilter}
+                          onChange={e => setMatchFilter(e.target.value)}
+                          placeholder="Filter sites or pads"
+                          className={`w-full pl-7 pr-2 py-1.5 rounded-lg border text-xs ${
+                            darkMode
+                              ? 'bg-[#182234] border-white/[0.12] text-slate-100'
+                              : 'bg-white border-slate-300 text-slate-900'
+                          }`}
+                        />
+                      </div>
+                      {(() => {
+                        const nearby = needsAttention.filter(
+                          e =>
+                            e.resolution.how === 'none' &&
+                            !manualFacilityMap[e.name] &&
+                            e.nearest &&
+                            e.nearest.meters <= AUTO_NEAREST_M,
+                        );
+                        return nearby.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setManualFacilityMap(prev => {
+                                const next = { ...prev };
+                                for (const e of nearby) if (e.nearest) next[e.name] = e.nearest.facility.id;
+                                return next;
+                              })
                             }
-                            className={`w-56 px-2.5 py-1.5 rounded-lg border text-xs ${
-                              darkMode
-                                ? 'bg-[#182234] border-white/[0.12] text-slate-100'
-                                : 'bg-white border-slate-300 text-slate-900'
-                            }`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-teal-500/50 text-teal-700 dark:text-teal-300 text-[11px] font-semibold hover:bg-teal-500/10"
                           >
-                            <option value="">— Skip this site —</option>
-                            {[...facilities]
-                              .sort((a, b) => a.name.localeCompare(b.name))
-                              .map(f => (
-                                <option key={f.id} value={f.id}>
-                                  {f.name}
-                                  {f.status === 'sold' ? ' (sold)' : ''}
-                                </option>
-                              ))}
-                          </select>
-                        </div>
-                      ))}
+                            <MapPin className="w-3.5 h-3.5" />
+                            Use nearest pad within {AUTO_NEAREST_M} m ({nearby.length})
+                          </button>
+                        ) : null;
+                      })()}
+                    </div>
+
+                    <div
+                      className={`max-h-[22rem] overflow-y-auto rounded-lg border divide-y ${
+                        darkMode ? 'border-white/[0.08] divide-white/[0.06]' : 'border-slate-200 divide-slate-100'
+                      }`}
+                    >
+                      {(() => {
+                        const q = normalizeFacilityKey(matchFilter);
+                        const list = (showAllMatches ? matchPreview.entries : needsAttention).filter(
+                          e =>
+                            !q ||
+                            normalizeFacilityKey(e.name).includes(q) ||
+                            normalizeFacilityKey(e.resolution.facility?.name || '').includes(q),
+                        );
+                        if (list.length === 0) {
+                          return (
+                            <div className="p-3 text-xs text-slate-500 dark:text-slate-400">
+                              {showAllMatches || q ? 'No sites match the filter.' : 'Every site is matched or decided.'}
+                            </div>
+                          );
+                        }
+                        const badge = (e: MatchEntry): { text: string; cls: string } => {
+                          const r = e.resolution;
+                          switch (r.how) {
+                            case 'manual':
+                              return { text: 'Your choice', cls: 'bg-teal-500/15 text-teal-700 dark:text-teal-300' };
+                            case 'saved':
+                              return r.savedMethod === 'guess'
+                                ? { text: 'Saved guess', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' }
+                                : { text: r.savedMethod === 'manual' ? 'Saved (yours)' : 'Saved', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' };
+                            case 'id':
+                              return { text: 'ID match', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' };
+                            case 'exact':
+                              return { text: 'Same name', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' };
+                            case 'guess':
+                              return { text: 'Guess: confirm', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' };
+                            case 'skip':
+                              return { text: "Won't import", cls: 'bg-slate-500/15 text-slate-600 dark:text-slate-300' };
+                            case 'unloaded':
+                              return { text: 'Saved pad not loaded', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300' };
+                            case 'create':
+                              return { text: 'Will create pad', cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300' };
+                            default:
+                              return { text: 'No match', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300' };
+                          }
+                        };
+                        return list.map(e => {
+                          const b = badge(e);
+                          const rawChoice = manualFacilityMap[e.name] || '';
+                          const choice = rawChoice === CREATE_SITE && effectiveKind !== 'facilities' ? '' : rawChoice;
+                          const savedLink = linkIndex.byName.get(siteKey(e.name));
+                          const hasSaved = !!savedLink && (!!savedLink.facility_id || savedLink.match_method === 'skipped');
+                          const editing = editingSite === e.name;
+                          const target = e.resolution.facility;
+                          return (
+                            <div key={e.name} className="px-3 py-2 text-xs space-y-1">
+                              <div className="flex items-start gap-2">
+                                <div className="flex-1 min-w-0">
+                                  <div className="font-semibold text-slate-800 dark:text-slate-100 break-words">
+                                    {e.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {e.rows} row{e.rows === 1 ? '' : 's'}
+                                    {effectiveKind === 'facilities' && e.history > 0 && ` · ${e.history} surveys + leaks`}
+                                  </div>
+                                </div>
+                                <span className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold ${b.cls}`}>
+                                  {b.text}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                {editing ? (
+                                  <select
+                                    autoFocus
+                                    value={choice}
+                                    onChange={ev => {
+                                      const v = ev.target.value;
+                                      setManualFacilityMap(prev => {
+                                        const next = { ...prev };
+                                        if (v) next[e.name] = v;
+                                        else delete next[e.name];
+                                        return next;
+                                      });
+                                      setEditingSite(null);
+                                    }}
+                                    onBlur={() => setEditingSite(null)}
+                                    className={`flex-1 min-w-[12rem] px-2 py-1 rounded-lg border text-xs ${
+                                      darkMode
+                                        ? 'bg-[#182234] border-white/[0.12] text-slate-100'
+                                        : 'bg-white border-slate-300 text-slate-900'
+                                    }`}
+                                  >
+                                    <option value="">{hasSaved ? 'Keep saved match' : 'Automatic'}</option>
+                                    {hasSaved && <option value={CLEAR_SITE}>Forget saved match (match automatically)</option>}
+                                    <option value={SKIP_SITE}>Don't import this site (already-imported rows stay put)</option>
+                                    {effectiveKind === 'facilities' && e.rowCoords && (
+                                      <option value={CREATE_SITE}>+ Create a new pad for it</option>
+                                    )}
+                                    {sortedFacilities.map(f => (
+                                      <option key={f.id} value={f.id}>
+                                        {f.name}
+                                        {f.status === 'sold' ? ' (sold)' : ''}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <>
+                                    <span
+                                      className={`font-medium ${
+                                        target ? 'text-slate-800 dark:text-slate-100' : 'text-slate-400 italic'
+                                      }`}
+                                    >
+                                      {target
+                                        ? `${target.name}${target.status === 'sold' ? ' (sold)' : ''}`
+                                        : e.resolution.how === 'skip'
+                                          ? 'Not imported'
+                                          : e.resolution.how === 'unloaded'
+                                            ? 'Saved pad is not in this list (held back, not imported)'
+                                          : e.resolution.how === 'create'
+                                            ? 'New pad at LeakTracker coordinates'
+                                            : 'No pad yet'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingSite(e.name)}
+                                      className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-white/[0.12] text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-white/[0.05]"
+                                    >
+                                      Change
+                                    </button>
+                                    {e.resolution.how === 'guess' && target && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setManualFacilityMap(prev => ({ ...prev, [e.name]: target.id }))}
+                                        className="px-1.5 py-0.5 rounded border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold hover:bg-emerald-500/10"
+                                      >
+                                        Confirm
+                                      </button>
+                                    )}
+                                    {e.resolution.how === 'saved' && e.resolution.savedMethod === 'guess' && target && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setManualFacilityMap(prev => ({ ...prev, [e.name]: target.id }))}
+                                        className="px-1.5 py-0.5 rounded border border-emerald-500/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold hover:bg-emerald-500/10"
+                                      >
+                                        Confirm
+                                      </button>
+                                    )}
+                                    {choice && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setManualFacilityMap(prev => {
+                                            const next = { ...prev };
+                                            delete next[e.name];
+                                            return next;
+                                          })
+                                        }
+                                        className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                      >
+                                        Undo
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                              {e.nearest && e.nearest.facility.id !== target?.id && (
+                                <div className="flex items-center gap-1.5 pl-5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  <MapPin className="w-3 h-3 shrink-0" />
+                                  Nearest pad: <span className="font-medium">{e.nearest.facility.name}</span> (
+                                  {formatDistance(e.nearest.meters)})
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      e.nearest &&
+                                      setManualFacilityMap(prev => ({ ...prev, [e.name]: e.nearest!.facility.id }))
+                                    }
+                                    className="ml-1 px-1.5 py-0.5 rounded border border-teal-500/50 text-teal-700 dark:text-teal-300 font-semibold hover:bg-teal-500/10"
+                                  >
+                                    Use
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={savingMatches || importing || linksLoading || !!linksError}
+                        onClick={() => void handleSaveMatches()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-500/60 text-teal-700 dark:text-teal-300 text-xs font-semibold hover:bg-teal-500/10 disabled:opacity-50"
+                      >
+                        {savingMatches ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        Save matches without importing
+                      </button>
+                      {linksLoading && !linksError && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          <Loader2 className="w-3 h-3 animate-spin" /> Loading saved matches…
+                        </span>
+                      )}
+                      {saveNotice && <span className="text-[11px] text-emerald-600 dark:text-emerald-400">{saveNotice}</span>}
                     </div>
                   </div>
                 )}
@@ -1255,7 +2347,9 @@ export default function LDARImportModal({
               disabled={
                 importing ||
                 !activeSheet ||
-                (matchPreview.matchedRows === 0 && !(effectiveKind === 'facilities' && createMissingFacilities))
+                (effectiveKind !== 'equipment' && (!!linksError || linksLoading)) ||
+                (matchPreview.matchedRows + matchPreview.createRows === 0 &&
+                  !(effectiveKind === 'facilities' && createMissingFacilities))
               }
               onClick={() => void handleRunImport()}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
@@ -1267,7 +2361,7 @@ export default function LDARImportModal({
               )}
               {importing
                 ? 'Importing...'
-                : `Import ${matchPreview.matchedRows} ${
+                : `Import ${matchPreview.matchedRows + matchPreview.createRows} ${
                     effectiveKind === 'facilities'
                       ? 'Facility'
                       : effectiveKind === 'surveys'
@@ -1275,7 +2369,7 @@ export default function LDARImportModal({
                       : effectiveKind === 'leaks'
                         ? 'Leak'
                         : 'Equipment'
-                  } Row${matchPreview.matchedRows === 1 ? '' : 's'}`}
+                  } Row${matchPreview.matchedRows + matchPreview.createRows === 1 ? '' : 's'}`}
             </button>
           </div>
         </div>
