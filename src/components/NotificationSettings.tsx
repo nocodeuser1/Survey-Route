@@ -35,7 +35,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
       }
 
       if (data) {
-        setPreferences(data);
+        setPreferences({ ...data, deadline_digest_enabled: data.deadline_digest_enabled ?? true });
       } else {
         const defaultPrefs: Partial<NotificationPreferences> = {
           user_id: userId,
@@ -48,6 +48,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
           daily_digest_enabled: false,
           daily_digest_time: '08:00:00',
           notify_for_team_only: false,
+          deadline_digest_enabled: true,
         };
         setPreferences(defaultPrefs as NotificationPreferences);
       }
@@ -78,11 +79,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
         daily_digest_time: preferences.daily_digest_time,
         notify_for_team_only: preferences.notify_for_team_only,
       };
-      // Only send the digest switch once the column exists (its migration
-      // may not be applied yet); otherwise the whole save would fail.
-      if (typeof preferences.deadline_digest_enabled === 'boolean') {
-        updateData.deadline_digest_enabled = preferences.deadline_digest_enabled;
-      }
+      updateData.deadline_digest_enabled = preferences.deadline_digest_enabled ?? true;
 
       // If user is re-enabling emails and was previously unsubscribed, clear unsubscribe flags
       if (preferences.email_enabled && (preferences as any).email_unsubscribed) {
@@ -90,11 +87,20 @@ export default function NotificationSettings({ userId, accountId }: Notification
         updateData.unsubscribed_at = null;
       }
 
-      const { error } = await supabase
+      let { error } = await supabase
         .from('notification_preferences')
         .upsert(updateData, {
           onConflict: 'user_id,account_id'
         });
+
+      // The digest switch needs its database column. If that migration
+      // hasn't been applied yet, save everything else rather than failing.
+      if (error && /deadline_digest_enabled/.test(error.message || '')) {
+        delete updateData.deadline_digest_enabled;
+        ({ error } = await supabase
+          .from('notification_preferences')
+          .upsert(updateData, { onConflict: 'user_id,account_id' }));
+      }
 
       if (error) throw error;
 
@@ -253,11 +259,10 @@ export default function NotificationSettings({ userId, accountId }: Notification
             </div>
           </label>
 
-          {typeof preferences.deadline_digest_enabled === 'boolean' && (
-            <label className="flex items-center gap-3 cursor-pointer">
+          <label className="flex items-center gap-3 cursor-pointer">
               <input
                 type="checkbox"
-                checked={preferences.deadline_digest_enabled}
+                checked={preferences.deadline_digest_enabled ?? true}
                 onChange={(e) => setPreferences({ ...preferences, deadline_digest_enabled: e.target.checked })}
                 className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
               />
@@ -268,8 +273,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
                   Each facility links straight to it. Skipped when there is nothing due.
                 </div>
               </div>
-            </label>
-          )}
+          </label>
 
           <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
             <label className="flex items-center gap-3 cursor-pointer">

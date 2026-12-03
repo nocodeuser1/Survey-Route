@@ -12,6 +12,14 @@
  * (tracked in notification_history.metadata.dedupe_key), so extra calls are
  * harmless.
  *
+ * Who gets it: everyone in the account (account_users) plus anyone who saved
+ * notification settings for it, unless they turned email or the digest off
+ * or unsubscribed. Set the DEADLINE_DIGEST_AUDIENCE secret to "opted_in"
+ * (only people with saved notification settings) or "admins" (account admins
+ * only) to narrow that.
+ *
+ * A digest missed on its day is made up on the next run (up to 2 days late).
+ *
  * Manual runs (service-role key required), JSON body or query string:
  *   { "dry_run": true }                 build everything, send nothing, return a preview
  *   { "force": "monthly" | "biweekly" } run that digest today even if it isn't the day
@@ -28,6 +36,7 @@ import {
   dateInZone,
   filterForRecipient,
   planDigest,
+  planDigestWithCatchUp,
   renderDigestHtml,
   renderDigestSubject,
   renderDigestText,
@@ -126,6 +135,112 @@ async function loadAccountDeadlineInputs(supabase: Supa, accountId: string) {
   return { facilities, latestInspectionAt, leaks, certs, ldarEnabled };
 }
 
+
+interface Recipient {
+  /** public.users.id */
+  profileId: string | null;
+  /** auth.users.id */
+  authId: string | null;
+  email: string | null;
+  role: string | null;
+  team: string | null;
+  // deno-lint-ignore no-explicit-any
+  pref: Record<string, any> | null;
+}
+
+/**
+ * Account members joined with their saved preferences. Preference and
+ * history rows have been written with either the profile id or the auth id,
+ * so both are matched.
+ */
+async function loadRecipients(supabase: Supa, accountId: string): Promise<Recipient[]> {
+  const { data: members, error: memErr } = await supabase
+    .from("account_users")
+    .select("user_id, role, team_assignment")
+    .eq("account_id", accountId);
+  if (memErr) throw new Error(memErr.message);
+  const { data: prefs, error: prefErr } = await supabase
+    .from("notification_preferences")
+    .select("*")
+    .eq("account_id", accountId);
+  if (prefErr) throw new Error(prefErr.message);
+
+  const ids = new Set<string>();
+  for (const m of members ?? []) ids.add(m.user_id);
+  for (const p of prefs ?? []) ids.add(p.user_id);
+  const idList = [...ids];
+  // deno-lint-ignore no-explicit-any
+  const profiles: any[] = [];
+  if (idList.length > 0) {
+    for (const col of ["id", "auth_user_id"]) {
+      const { data, error } = await supabase.from("users").select("id, auth_user_id, email").in(col, idList);
+      if (error) throw new Error(error.message);
+      for (const row of data ?? []) if (!profiles.some((p) => p.id === row.id)) profiles.push(row);
+    }
+  }
+
+  const out = new Map<string, Recipient>();
+  const keyFor = (anyId: string) => {
+    const prof = profiles.find((p) => p.id === anyId || p.auth_user_id === anyId);
+    return { key: prof?.id ?? anyId, prof };
+  };
+  const ensure = (anyId: string): Recipient => {
+    const { key, prof } = keyFor(anyId);
+    let r = out.get(key);
+    if (!r) {
+      r = {
+        profileId: prof?.id ?? null,
+        authId: prof?.auth_user_id ?? (prof ? null : anyId),
+        email: prof?.email ?? null,
+        role: null,
+        team: null,
+        pref: null,
+      };
+      out.set(key, r);
+    }
+    return r;
+  };
+  for (const m of members ?? []) {
+    const r = ensure(m.user_id);
+    r.role = m.role ?? null;
+    r.team = m.team_assignment == null ? null : String(m.team_assignment);
+  }
+  for (const p of prefs ?? []) ensure(p.user_id).pref = p;
+
+  for (const r of out.values()) {
+    if (!r.email && r.authId) {
+      const { data } = await supabase.auth.admin.getUserById(r.authId);
+      r.email = data?.user?.email ?? null;
+    }
+  }
+  return [...out.values()];
+}
+
+function recipientIds(r: Recipient): string[] {
+  return [r.pref?.user_id, r.profileId, r.authId].filter((v, i, a): v is string => !!v && a.indexOf(v) === i);
+}
+
+/** Resend allows a couple of requests per second; back off and retry on 429/5xx. */
+async function sendEmail(resendKey: string, payload: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+  let last = "";
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 700 * 2 ** (attempt - 1)));
+    try {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendKey}` },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) return { ok: true };
+      last = `HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`;
+      if (res.status !== 429 && res.status < 500) break;
+    } catch (err) {
+      last = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { ok: false, error: last };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 200, headers: corsHeaders });
 
@@ -133,6 +248,7 @@ Deno.serve(async (req: Request) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const resendKey = Deno.env.get("RESEND_API_KEY");
+    const audience = (Deno.env.get("DEADLINE_DIGEST_AUDIENCE") ?? "members").toLowerCase();
     const supabase = createClient(supabaseUrl, serviceKey);
 
     const url = new URL(req.url);
@@ -152,17 +268,18 @@ Deno.serve(async (req: Request) => {
     const dateOverride = typeof opt("date") === "string" && /^\d{4}-\d{2}-\d{2}$/.test(String(opt("date"))) ? String(opt("date")) : null;
     const onlyAccount = typeof opt("account_id") === "string" ? String(opt("account_id")) : null;
     const onlyUser = typeof opt("user_id") === "string" ? String(opt("user_id")) : null;
+    const onlyEmail = typeof opt("email") === "string" ? String(opt("email")).toLowerCase() : null;
 
     // Overrides can force sends or reveal data, so only the service role may use them.
-    if (dryRun || force || dateOverride || onlyAccount || onlyUser) {
+    if (dryRun || force || dateOverride || onlyAccount || onlyUser || onlyEmail) {
       const bearer = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
       if (!serviceKey || bearer !== serviceKey) {
-        return json({ error: "dry_run, force, date, account_id and user_id need the service-role key" }, 403);
+        return json({ error: "dry_run, force, date, account_id, user_id and email need the service-role key" }, 403);
       }
     }
 
     const today = dateOverride ?? dateInZone(new Date(), DIGEST_TIME_ZONE);
-    const plan = planDigest(today, force);
+    const plan = force || dateOverride ? planDigest(today, force) : planDigestWithCatchUp(today);
     if (!plan) return json({ today, sent: 0, message: "Not a digest day" });
     if (!dryRun && !resendKey) throw new Error("RESEND_API_KEY is not configured");
 
@@ -173,115 +290,129 @@ Deno.serve(async (req: Request) => {
 
     const results: Array<Record<string, unknown>> = [];
     let sent = 0;
+    let failed = 0;
 
     for (const account of accounts ?? []) {
-      let prefsQuery = supabase.from("notification_preferences").select("*").eq("account_id", account.id);
-      if (onlyUser) prefsQuery = prefsQuery.eq("user_id", onlyUser);
-      const { data: prefs, error: prefsError } = await prefsQuery;
-      if (prefsError) {
-        console.error(`[digest] preferences for ${account.id}:`, prefsError.message);
-        continue;
-      }
-      const recipients = (prefs ?? []).filter(
-        // deadline_digest_enabled is added by a migration; until it runs, treat it as on.
-        (p) => p.email_enabled !== false && !p.email_unsubscribed && p.deadline_digest_enabled !== false,
-      );
-      if (recipients.length === 0) continue;
-
-      const inputs = await loadAccountDeadlineInputs(supabase, account.id);
-      const allItems = collectDeadlines(inputs);
-
-      const teamByUser = new Map<string, string | null>();
-      const { data: teamRows } = await supabase
-        .from("account_users")
-        .select("user_id, team_assignment")
-        .eq("account_id", account.id);
-      for (const row of teamRows ?? []) {
-        teamByUser.set(row.user_id, row.team_assignment == null ? null : String(row.team_assignment));
-      }
-
-      for (const pref of recipients) {
-        const items = filterForRecipient(allItems, pref, teamByUser.get(pref.user_id) ?? null);
-        const sections = buildSections(plan, items);
-        const itemCount = sections.reduce((n, s) => n + s.items.length, 0);
-        const summary: Record<string, unknown> = {
-          account: account.account_name,
-          user_id: pref.user_id,
-          items: itemCount,
-          sections: sections.map((s) => ({ title: s.title, count: s.items.length })),
-        };
-
-        if (itemCount === 0) {
-          results.push({ ...summary, status: "skipped_empty" });
-          continue;
-        }
-
-        const { data: already } = await supabase
-          .from("notification_history")
-          .select("id")
-          .eq("user_id", pref.user_id)
-          .eq("account_id", account.id)
-          .contains("metadata", { dedupe_key: plan.dedupeKey })
-          .limit(1);
-        if (already && already.length > 0 && !dryRun) {
-          results.push({ ...summary, status: "already_sent" });
-          continue;
-        }
-
-        const { data: userData } = await supabase.auth.admin.getUserById(pref.user_id);
-        const email = userData?.user?.email ?? null;
-        if (!email) {
-          results.push({ ...summary, status: "no_email" });
-          continue;
-        }
-
-        const renderInput = {
-          plan,
-          sections,
-          accountId: account.id,
-          accountName: account.account_name ?? "your account",
-          unsubscribeUrl: pref.unsubscribe_token ? `${APP_BASE_URL}/unsubscribe?token=${pref.unsubscribe_token}` : null,
-        };
-        const subject = renderDigestSubject(plan, sections);
-        const html = renderDigestHtml(renderInput);
-        const text = renderDigestText(renderInput);
-
-        if (dryRun) {
-          results.push({ ...summary, status: "dry_run", email, subject, text, ...(onlyUser ? { html } : {}) });
-          continue;
-        }
-
-        const res = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendKey}` },
-          body: JSON.stringify({ from: FROM, to: [email], subject, html, text }),
+      // One account's bad data must not stop the others.
+      try {
+        const everyone = await loadRecipients(supabase, account.id);
+        const recipients = everyone.filter((r) => {
+          if (onlyUser && !recipientIds(r).includes(onlyUser)) return false;
+          if (onlyEmail && (r.email ?? "").toLowerCase() !== onlyEmail) return false;
+          if (audience === "opted_in" && !r.pref) return false;
+          if (audience === "admins" && r.role !== "account_admin") return false;
+          const p = r.pref;
+          // deadline_digest_enabled is added by a migration; until it runs, treat it as on.
+          return !p || (p.email_enabled !== false && !p.email_unsubscribed && p.deadline_digest_enabled !== false);
         });
-        if (!res.ok) {
-          const err = await res.text();
-          console.error(`[digest] Resend failed for ${email}:`, err);
-          results.push({ ...summary, status: "send_failed", error: err.slice(0, 300) });
-          continue;
-        }
+        if (recipients.length === 0) continue;
 
-        sent++;
-        // Records the send (dedupe) and puts a matching entry in the in-app feed.
-        const { error: histErr } = await supabase.from("notification_history").insert({
-          account_id: account.id,
-          user_id: pref.user_id,
-          facility_id: null,
-          notification_type: "daily_digest",
-          subject,
-          message: `${itemCount} deadline${itemCount === 1 ? "" : "s"} emailed to ${email}.`,
-          sent_at: new Date().toISOString(),
-          dismissed_at: pref.in_app_enabled === false ? new Date().toISOString() : null,
-          metadata: { category: "deadline_digest", digest_kind: plan.kind, dedupe_key: plan.dedupeKey, item_count: itemCount },
-        });
-        if (histErr) console.error("[digest] notification_history insert failed:", histErr.message);
-        results.push({ ...summary, status: "sent", email });
+        const inputs = await loadAccountDeadlineInputs(supabase, account.id);
+        const allItems = collectDeadlines(inputs);
+
+        for (const r of recipients) {
+          const ids = recipientIds(r);
+          const items = filterForRecipient(allItems, r.pref ?? {}, r.team);
+          const sections = buildSections(plan, items);
+          const itemCount = sections.reduce((n, s) => n + s.items.length, 0);
+          const summary: Record<string, unknown> = {
+            account: account.account_name,
+            email: r.email,
+            items: itemCount,
+            sections: sections.map((s) => ({ title: s.title, count: s.items.length })),
+          };
+
+          if (itemCount === 0) {
+            results.push({ ...summary, status: "skipped_empty" });
+            continue;
+          }
+          if (!r.email) {
+            results.push({ ...summary, status: "no_email" });
+            continue;
+          }
+
+          const { data: already } = await supabase
+            .from("notification_history")
+            .select("id")
+            .in("user_id", ids)
+            .eq("account_id", account.id)
+            .contains("metadata", { dedupe_key: plan.dedupeKey })
+            .limit(1);
+          if (already && already.length > 0 && !dryRun) {
+            results.push({ ...summary, status: "already_sent" });
+            continue;
+          }
+
+          // No preference row means no unsubscribe token. A row is deliberately not
+          // created here: the daily alert job emails everyone who has one. The
+          // email's "Manage these emails" link covers those people instead.
+          const token: string | null = r.pref?.unsubscribe_token ?? null;
+          const unsubscribeUrl = token ? `${APP_BASE_URL}/unsubscribe?token=${token}` : null;
+
+          const renderInput = {
+            plan,
+            sections,
+            accountId: account.id,
+            accountName: account.account_name ?? "your account",
+            unsubscribeUrl,
+          };
+          const subject = renderDigestSubject(plan, sections);
+          const html = renderDigestHtml(renderInput);
+          const text = renderDigestText(renderInput);
+
+          if (dryRun) {
+            results.push({ ...summary, status: "dry_run", subject, text, ...(onlyUser || onlyEmail ? { html } : {}) });
+            continue;
+          }
+
+          const outcome = await sendEmail(resendKey!, {
+            from: FROM,
+            to: [r.email],
+            subject,
+            html,
+            text,
+            ...(unsubscribeUrl ? { headers: { "List-Unsubscribe": `<${unsubscribeUrl}>` } } : {}),
+          });
+          if (!outcome.ok) {
+            failed++;
+            console.error(`[digest] Resend failed for ${r.email}:`, outcome.error);
+            results.push({ ...summary, status: "send_failed", error: outcome.error });
+            continue;
+          }
+
+          sent++;
+          // Records the send (so nobody gets it twice) and adds it to the in-app feed.
+          let recorded = false;
+          for (const id of ids) {
+            const { error: histErr } = await supabase.from("notification_history").insert({
+              account_id: account.id,
+              user_id: id,
+              facility_id: null,
+              notification_type: "daily_digest",
+              subject,
+              message: `${itemCount} deadline${itemCount === 1 ? "" : "s"} emailed to ${r.email}.`,
+              sent_at: new Date().toISOString(),
+              dismissed_at: r.pref?.in_app_enabled === false ? new Date().toISOString() : null,
+              metadata: { category: "deadline_digest", digest_kind: plan.kind, dedupe_key: plan.dedupeKey, item_count: itemCount },
+            });
+            if (!histErr) {
+              recorded = true;
+              break;
+            }
+            console.warn(`[digest] history insert with id ${id} failed:`, histErr.message);
+          }
+          if (!recorded) console.error(`[digest] could not record send for ${r.email}; a re-run may resend`);
+          results.push({ ...summary, status: "sent" });
+        }
+      } catch (err) {
+        failed++;
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[digest] account ${account.id} failed:`, message);
+        results.push({ account: account.account_name, status: "account_failed", error: message });
       }
     }
 
-    return json({ today, kind: plan.kind, dryRun, sent, results });
+    return json({ today, kind: plan.kind, catchUp: plan.catchUp === true, audience, dryRun, sent, failed, results });
   } catch (error) {
     console.error("[digest] failed:", error);
     return json({ error: error instanceof Error ? error.message : String(error) }, 500);

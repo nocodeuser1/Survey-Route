@@ -58,7 +58,19 @@ function escapeHtml(raw: unknown): string {
     .replace(/"/g, "&quot;");
 }
 
-function renderLdarEmailHtml(alert: LdarAlertItem): string {
+/** Deep link the app understands (see the deep-link effect in src/App.tsx). Signed-out users log in first. */
+function appDeepLink(accountId: string, open: string, facilityId?: string | null): string {
+  const url = new URL("https://survey-route.com/app");
+  if (facilityId) url.searchParams.set("facility", facilityId);
+  url.searchParams.set("open", open);
+  url.searchParams.set("account", accountId);
+  return url.toString();
+}
+
+function renderLdarEmailHtml(alert: LdarAlertItem, accountId: string): string {
+  const ctaUrl = alert.facilityId
+    ? appDeepLink(accountId, alert.ldarAlertType.includes("leak") ? "ldar_leaks" : "ldar", alert.facilityId)
+    : appDeepLink(accountId, "ldar_certs");
   const badgeBg = alert.isOverdue ? "#fee2e2" : "#ccfbf1";
   const badgeColor = alert.isOverdue ? "#991b1b" : "#0f766e";
   const ctaColor = alert.isOverdue ? "#dc2626" : "#0d9488";
@@ -108,8 +120,8 @@ function renderLdarEmailHtml(alert: LdarAlertItem): string {
               <div style="background-color: #f9fafb; border-radius: 8px; padding: 24px; margin-bottom: 32px; border: 1px solid #e5e7eb;">
                 <table style="width: 100%;">${rowsHtml}</table>
               </div>
-              <a href="https://survey-route.com" style="display: block; width: 100%; background-color: ${ctaColor}; color: #ffffff; text-align: center; padding: 16px 0; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
-                Open LDAR Workspace
+              <a href="${escapeHtml(ctaUrl)}" style="display: block; width: 100%; background-color: ${ctaColor}; color: #ffffff; text-align: center; padding: 16px 0; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
+                ${alert.facilityId ? "Open This Facility" : "Open LDAR Certifications"}
               </a>
             </td>
           </tr>
@@ -559,7 +571,7 @@ Deno.serve(async (req: Request) => {
                   </tr>
                 </table>
               </div>
-              <a href="https://survey-route.com" style="display: block; width: 100%; background-color: #2563eb; color: #ffffff; text-align: center; padding: 16px 0; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
+              <a href="${escapeHtml(appDeepLink(account.id, facility.notification_type === "spcc" ? "spcc_plan" : "facility", facility.facility_id))}" style="display: block; width: 100%; background-color: #2563eb; color: #ffffff; text-align: center; padding: 16px 0; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
                 View Facility Details
               </a>
             </td>
@@ -694,7 +706,7 @@ Deno.serve(async (req: Request) => {
         const userEmailCache = new Map<string, string | null>();
 
         for (const alert of ldarAlerts) {
-          const emailHtml = renderLdarEmailHtml(alert);
+          const emailHtml = renderLdarEmailHtml(alert, account.id);
 
           for (const pref of preferences) {
             if (!pref.receive_inspection_reminders && !pref.receive_spcc_reminders) {

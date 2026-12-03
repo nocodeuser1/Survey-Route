@@ -779,24 +779,53 @@ function App() {
 
   const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
 
-  // Deep links from deadline emails: /app?facility=<id>&open=ldar|spcc_plan|facility&account=<id>.
-  // Switches to the facility's account if needed, opens the matching facility
-  // view, then removes the params so a refresh doesn't reopen it.
+  // Deep links from deadline emails:
+  //   /app?facility=<id>&open=ldar|ldar_leaks|spcc_plan|facility&account=<id>
+  //   /app?open=ldar_certs|notifications&account=<id>
+  // Switches to the right account if needed, opens the matching screen, then
+  // removes the params so a refresh doesn't reopen it.
   const deepLinkHandledRef = useRef<string | null>(null);
   useEffect(() => {
     const facilityId = searchParams.get('facility');
-    if (!facilityId || authLoading || accountLoading || !user || !currentAccount) return;
-    if (deepLinkHandledRef.current === facilityId) return;
-
     const open = searchParams.get('open');
-    const clearParams = () => {
+    const accountParam = searchParams.get('account');
+    const isHubLink = !facilityId && (open === 'ldar_certs' || open === 'notifications');
+    if (!facilityId && !isHubLink) return;
+    if (authLoading || accountLoading || !user || !currentAccount) return;
+    const linkKey = `${facilityId ?? ''}|${open ?? ''}|${accountParam ?? ''}`;
+    if (deepLinkHandledRef.current === linkKey) return;
+
+    const finish = () => {
+      deepLinkHandledRef.current = linkKey;
       const params = new URLSearchParams(searchParams);
       ['facility', 'open', 'account'].forEach((k) => params.delete(k));
       setSearchParams(params, { replace: true });
     };
+    // Returns true when a switch was started; the effect reruns on the new account.
+    const switchAccountIfNeeded = async (targetAccountId: string | null | undefined) => {
+      if (!targetAccountId || targetAccountId === currentAccount.id) return false;
+      if (!accounts.some((a) => a.id === targetAccountId)) return false;
+      return await selectAccount(targetAccountId);
+    };
 
     let cancelled = false;
     void (async () => {
+      if (isHubLink) {
+        if (await switchAccountIfNeeded(accountParam)) return;
+        if (cancelled) return;
+        if (open === 'notifications') {
+          setCurrentView('settings');
+          finish();
+          // After finish() so the tab param isn't overwritten by the cleanup.
+          _setActiveSettingsTabRaw('notifications');
+        } else {
+          setCurrentView('facilities');
+          if (canAccessLdarMode) setAiOpenedHub({ hub: 'ldar_overview', tab: 'certifications' });
+          finish();
+        }
+        return;
+      }
+
       const { data: fac, error } = await supabase
         .from('facilities')
         .select('*')
@@ -804,29 +833,23 @@ function App() {
         .maybeSingle();
       if (cancelled) return;
       if (error || !fac) {
-        deepLinkHandledRef.current = facilityId;
         console.warn('[deep-link] Facility not found or not accessible:', facilityId, error?.message);
-        clearParams();
+        setCurrentView('facilities');
+        finish();
         return;
       }
       const facility = fac as Facility;
-      if (facility.account_id && facility.account_id !== currentAccount.id) {
-        // Wait for the account switch; this effect reruns with the new account.
-        if (accounts.some((a) => a.id === facility.account_id)) {
-          await selectAccount(facility.account_id);
-          return;
-        }
-      }
-      deepLinkHandledRef.current = facilityId;
+      if (await switchAccountIfNeeded(facility.account_id)) return;
+      if (cancelled) return;
       setCurrentView('facilities');
-      if (open === 'ldar' && canAccessLdarMode) {
-        setAiOpenedLdarFacility({ facility, tab: 'schedule' });
+      if ((open === 'ldar' || open === 'ldar_leaks') && canAccessLdarMode) {
+        setAiOpenedLdarFacility({ facility, tab: open === 'ldar_leaks' ? 'leaks' : 'schedule' });
       } else if (open === 'spcc_plan') {
         setAiOpenedSpccPlanFacility(facility);
       } else {
         setAiOpenedFacility(facility);
       }
-      clearParams();
+      finish();
     })();
     return () => {
       cancelled = true;

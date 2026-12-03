@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   planDigest,
+  planDigestWithCatchUp,
+  MAX_ROWS_PER_SECTION,
   isBiweeklyMonday,
   collectDeadlines,
   filterForRecipient,
@@ -158,4 +160,40 @@ test('every facility row links straight to the facility', () => {
   for (const s of sections) for (const i of s.items) {
     if (i.facilityId) assert.ok(html.includes(`facility=${i.facilityId}&amp;`), i.key);
   }
+});
+
+test('a missed digest is made up for two days, then dropped', () => {
+  assert.equal(planDigestWithCatchUp('2026-12-07').catchUp, false);
+  const late = planDigestWithCatchUp('2026-12-08');
+  assert.equal(late.kind, 'biweekly');
+  assert.equal(late.catchUp, true);
+  assert.equal(late.dedupeKey, 'deadline_digest:biweekly:2026-12-07'); // same key, so no double send
+  assert.equal(late.today, '2026-12-08');
+  assert.equal(planDigestWithCatchUp('2026-12-09').dedupeKey, 'deadline_digest:biweekly:2026-12-07');
+  assert.equal(planDigestWithCatchUp('2026-12-10'), null);
+  // The newest digest day wins: monthly on 1/1 beats the 12/21 Monday.
+  assert.equal(planDigestWithCatchUp('2027-01-02').dedupeKey, 'deadline_digest:monthly:2027-01');
+});
+
+test('leaks and certifications link to the right screen', () => {
+  const items = collectDeadlines({
+    facilities,
+    ldarEnabled: true,
+    leaks: [{ id: 'l1', facility_id: 'q', leak_tag_id: 'T-1', status: 'open', faar_due_date: '2026-12-12' }],
+    certs: [{ id: 'c1', name: 'OGI Camera', expiration_date: '2026-12-20' }],
+  });
+  assert.equal(facilityLink(items.find((i) => i.key === 'ldar_leak:l1'), 'a'), 'https://survey-route.com/app?facility=q&open=ldar_leaks&account=a');
+  assert.equal(facilityLink(items.find((i) => i.key === 'ldar_cert:c1'), 'a'), 'https://survey-route.com/app?open=ldar_certs&account=a');
+});
+
+test('huge lists are capped so the email is not clipped', () => {
+  const many = Array.from({ length: 400 }, (_, n) => ({
+    id: `f${n}`, name: `Pad ${n}`, status: 'active', ldar_last_survey_date: '2026-10-01', ldar_next_survey_due: '2026-12-20',
+  }));
+  const plan = planDigest('2026-12-07');
+  const sections = buildSections(plan, collectDeadlines({ facilities: many, ldarEnabled: true }));
+  const html = renderDigestHtml({ plan, sections, accountId: 'a', accountName: 'Big' });
+  assert.ok(html.includes(`${400 - MAX_ROWS_PER_SECTION} more not shown`));
+  assert.ok(Buffer.byteLength(html) < 100_000, `email is ${Buffer.byteLength(html)} bytes`);
+  assert.ok(html.includes('Manage these emails'));
 });

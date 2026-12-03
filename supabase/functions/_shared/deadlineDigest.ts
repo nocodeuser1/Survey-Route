@@ -149,6 +149,8 @@ export interface DigestPlan {
   dedupeKey: string;
   subjectLabel: string;
   sections: DigestSection[];
+  /** True when this digest is being sent late to make up a missed run. */
+  catchUp?: boolean;
 }
 
 export function isBiweeklyMonday(today: string, anchor = BIWEEKLY_ANCHOR_MONDAY): boolean {
@@ -204,6 +206,24 @@ export function planDigest(
   };
 }
 
+/**
+ * Today's digest, or the most recent one from the last `lookbackDays` days
+ * so a missed run (outage, failed deploy) is made up the next morning. The
+ * per-person dedupe key stops anyone getting the same digest twice. A
+ * made-up digest keeps its original windows but counts days from today.
+ */
+export function planDigestWithCatchUp(
+  today: string,
+  lookbackDays = 2,
+  anchor = BIWEEKLY_ANCHOR_MONDAY,
+): DigestPlan | null {
+  for (let back = 0; back <= lookbackDays; back++) {
+    const plan = planDigest(addDays(today, -back), null, anchor);
+    if (plan) return { ...plan, today, catchUp: back > 0 };
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Deadline collection
 // ---------------------------------------------------------------------------
@@ -211,7 +231,7 @@ export function planDigest(
 export type DeadlineCategory = "ldar" | "spcc_plan" | "spcc_inspection" | "equipment";
 
 /** What the deep link should open inside the app. */
-export type DeadlineOpenTarget = "ldar" | "spcc_plan" | "facility";
+export type DeadlineOpenTarget = "ldar" | "ldar_leaks" | "ldar_certs" | "spcc_plan" | "facility";
 
 export interface DeadlineItem {
   key: string;
@@ -414,7 +434,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
       title: `Leak ${leak.leak_tag_id ?? ""}: ${d.stage}`.replace("Leak : ", "Leak: "),
       detail: leak.component_type ? String(leak.component_type) : "",
       dueDate: due,
-      open: "ldar",
+      open: "ldar_leaks",
     });
   }
 
@@ -433,7 +453,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
       title: "Certification / calibration expires",
       detail: cert.assigned_to ? `Assigned to ${cert.assigned_to}` : "",
       dueDate: due,
-      open: "facility",
+      open: "ldar_certs",
     });
   }
 
@@ -486,10 +506,8 @@ export function buildSections(plan: DigestPlan, items: DeadlineItem[]): BuiltSec
 
 export function facilityLink(item: DeadlineItem, accountId: string, base = APP_BASE_URL): string {
   const url = new URL("/app", base);
-  if (item.facilityId) {
-    url.searchParams.set("facility", item.facilityId);
-    url.searchParams.set("open", item.open);
-  }
+  if (item.facilityId) url.searchParams.set("facility", item.facilityId);
+  url.searchParams.set("open", item.open);
   url.searchParams.set("account", accountId);
   return url.toString();
 }
@@ -521,6 +539,13 @@ function relative(today: string, due: string): string {
   return d === -1 ? "1 day late" : `${-d} days late`;
 }
 
+/**
+ * Gmail clips messages over ~102 KB, which would hide the footer and the
+ * unsubscribe link. Each section shows at most this many rows (soonest
+ * first) and then points to the app for the rest.
+ */
+export const MAX_ROWS_PER_SECTION = 35;
+
 export interface RenderInput {
   plan: DigestPlan;
   sections: BuiltSection[];
@@ -548,23 +573,28 @@ export function renderDigestHtml(input: RenderInput): string {
   const sectionHtml = sections
     .map((section) => {
       const late = section.key === "past_due";
-      const rows = section.items
+      const hidden = Math.max(0, section.items.length - MAX_ROWS_PER_SECTION);
+      // Past due: keep the most recent misses; otherwise the soonest deadlines.
+      const shown = hidden === 0
+        ? section.items
+        : late
+          ? section.items.slice(-MAX_ROWS_PER_SECTION)
+          : section.items.slice(0, MAX_ROWS_PER_SECTION);
+      const more = hidden > 0
+        ? `
+              <tr><td colspan="3" style="padding:10px 8px;font-size:13px;color:#6b7280;">${hidden} more not shown. <a href="${esc(`${base}/app?account=${accountId}`)}" style="color:#0f766e;">Open Survey-Route</a> to see them all.</td></tr>`
+        : "";
+      const rows = shown
         .map((item) => {
           const link = facilityLink(item, accountId, base);
-          const name = item.facilityId
-            ? `<a href="${esc(link)}" style="color:#0f766e;font-weight:600;text-decoration:underline;">${esc(item.facilityName)}</a>`
-            : `<span style="color:#111827;font-weight:600;">${esc(item.facilityName)}</span>`;
-          return `
-              <tr>
-                <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;vertical-align:top;white-space:nowrap;font-size:13px;color:${late ? "#b91c1c" : "#111827"};font-weight:600;">${esc(formatShortDate(item.dueDate))}<div style="font-weight:400;color:${late ? "#b91c1c" : "#6b7280"};font-size:12px;">${esc(relative(plan.today, item.dueDate))}</div></td>
-                <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;vertical-align:top;font-size:14px;">${name}
-                  <div style="color:#374151;font-size:13px;margin-top:2px;">${esc(item.title)}</div>${
-                    item.detail ? `<div style="color:#6b7280;font-size:12px;margin-top:2px;">${esc(item.detail)}</div>` : ""
-                  }</td>
-                <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;vertical-align:top;text-align:right;white-space:nowrap;"><span style="background:#f1f5f9;color:#334155;border-radius:9999px;padding:2px 8px;font-size:11px;font-weight:600;">${esc(CATEGORY_LABEL[item.category])}</span></td>
-              </tr>`;
+          const name = `<a href="${esc(link)}" style="color:#0f766e;font-size:14px"><b>${esc(item.facilityName)}</b></a>`;
+          const c = late ? "#b91c1c" : "#6b7280";
+          const b = "padding:9px 6px;border-bottom:1px solid #e5e7eb;vertical-align:top";
+          return `<tr><td style="${b};white-space:nowrap;font-size:13px"><b${late ? ` style="color:${c}"` : ""}>${esc(formatShortDate(item.dueDate))}</b><br><span style="color:${c};font-size:12px">${esc(relative(plan.today, item.dueDate))}</span></td><td style="${b};font-size:13px;color:#374151">${name}<br>${esc(item.title)}${
+            item.detail ? `<br><span style="color:#6b7280;font-size:12px">${esc(item.detail)}</span>` : ""
+          }</td><td style="${b};text-align:right;white-space:nowrap;font-size:11px;color:#334155"><b>${esc(CATEGORY_LABEL[item.category])}</b></td></tr>`;
         })
-        .join("");
+        .join("") + more;
       return `
           <h3 style="margin:28px 0 8px;font-size:16px;color:${late ? "#b91c1c" : "#0f172a"};">${esc(section.title)} <span style="font-weight:400;color:#6b7280;">(${section.items.length})</span></h3>
           <table role="presentation" style="width:100%;border-collapse:collapse;">${rows}
@@ -572,9 +602,12 @@ export function renderDigestHtml(input: RenderInput): string {
     })
     .join("");
 
-  const unsub = input.unsubscribeUrl
-    ? `<p style="margin:8px 0 0;color:#6b7280;font-size:12px;"><a href="${esc(input.unsubscribeUrl)}" style="color:#6b7280;">Unsubscribe from Survey-Route emails</a></p>`
-    : "";
+  const manageUrl = `${base}/app?open=notifications&account=${accountId}`;
+  const unsub = `<p style="margin:8px 0 0;color:#6b7280;font-size:12px;"><a href="${esc(manageUrl)}" style="color:#6b7280;">Manage these emails</a>${
+    input.unsubscribeUrl
+      ? ` &nbsp;·&nbsp; <a href="${esc(input.unsubscribeUrl)}" style="color:#6b7280;">Unsubscribe from all Survey-Route emails</a>`
+      : ""
+  }</p>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -595,7 +628,7 @@ export function renderDigestHtml(input: RenderInput): string {
           plan.kind === "monthly"
             ? "Sent on the 1st of each month when there are deadlines to show."
             : "Sent every other Monday when there are deadlines to show."
-        } Change this under Settings → Notifications.</p>${unsub}
+        }</p>${unsub}
       </td></tr>
     </table>
   </td></tr></table>
@@ -612,11 +645,12 @@ export function renderDigestText(input: RenderInput): string {
       lines.push(
         `- ${formatShortDate(item.dueDate)} (${relative(input.plan.today, item.dueDate)}): ${item.facilityName}: ${item.title}`,
       );
-      if (item.facilityId) lines.push(`  ${facilityLink(item, input.accountId, base)}`);
+      lines.push(`  ${facilityLink(item, input.accountId, base)}`);
     }
     lines.push("");
   }
   lines.push(`Open Survey-Route: ${base}/app`);
+  lines.push(`Manage these emails: ${base}/app?open=notifications&account=${input.accountId}`);
   if (input.unsubscribeUrl) lines.push(`Unsubscribe: ${input.unsubscribeUrl}`);
   return lines.join("\n");
 }
