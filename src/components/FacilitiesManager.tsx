@@ -6031,12 +6031,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                           type="button"
                           onClick={() => {
                             setShowMobileTools(false);
-                            setShowUpload(true);
+                            // LDAR mode: the only import that belongs here is LeakTracker Pro.
+                            if (spccMode === 'ldar') setShowLdarImportModal(true);
+                            else setShowUpload(true);
                           }}
                           className="flex min-h-12 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-left text-sm font-medium text-gray-700 hover:border-blue-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
                         >
-                          <Upload className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-                          Import CSV
+                          <Upload className={`h-4 w-4 ${spccMode === 'ldar' ? 'text-teal-600 dark:text-teal-400' : 'text-blue-600 dark:text-blue-400'}`} />
+                          {spccMode === 'ldar' ? 'Import LeakTracker' : 'Import CSV'}
                         </button>
                         {spccMode === 'plan' && (
                           <button
@@ -6175,12 +6177,21 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 </TouchTooltipButton>
                 <TouchTooltipButton
                   id="tb-import"
-                  tooltip="Import CSV"
-                  onClick={() => setShowUpload(true)}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-gray-700 dark:hover:text-gray-200 transition-colors"
+                  tooltip={spccMode === 'ldar'
+                    ? 'Import Facilities, Surveys & Leaks from LeakTracker Pro (.xlsx / .csv)'
+                    : 'Import CSV'}
+                  onClick={() => {
+                    // In LDAR mode this opens the LeakTracker importer; the general
+                    // facility import would add LeakTracker sites as new pads.
+                    if (spccMode === 'ldar') setShowLdarImportModal(true);
+                    else setShowUpload(true);
+                  }}
+                  className={spccMode === 'ldar'
+                    ? 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-900/20 transition-colors'
+                    : 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-gray-700 dark:hover:text-gray-200 transition-colors'}
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Import</span>
+                  <span className="hidden sm:inline">{spccMode === 'ldar' ? 'Import LTP' : 'Import'}</span>
                 </TouchTooltipButton>
                 {spccMode === 'plan' && (
                   <>
@@ -6264,15 +6275,6 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                     </TouchTooltipButton>
                     {spccMode === 'ldar' && (
                       <>
-                        <TouchTooltipButton
-                          id="tb-ldar-import"
-                          tooltip="Import Surveys, Leaks & Equipment from LeakTracker Pro (.xlsx / .csv)"
-                          onClick={() => setShowLdarImportModal(true)}
-                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-900/20 transition-colors"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span className="hidden md:inline">Import LTP</span>
-                        </TouchTooltipButton>
                         <TouchTooltipButton
                           id="tb-ldar-leaks"
                           tooltip="Open Fugitive Leaks & Repair Queue"
