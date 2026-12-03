@@ -2613,7 +2613,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
         {showRefreshOptions && tempSettings && (
           <ModalPortal>
           <div
-            className="fixed inset-0 z-[9999] flex items-end justify-center overflow-hidden bg-black/40 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            className="fixed inset-0 z-[9999] flex items-end justify-center overflow-hidden bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
             onClick={() => {
               setShowRefreshOptions(false);
               setShowAdvanced(false);
@@ -2624,49 +2624,107 @@ export default function RouteResults({ result, settings, facilities, userId, tea
               role="dialog"
               aria-modal="true"
               aria-labelledby="update-route-dialog-title"
-              className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-white/50 bg-white shadow-2xl transition-colors duration-200 dark:border-white/[0.08] dark:bg-gray-800 sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl"
+              className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-gray-200/80 bg-white shadow-2xl transition-colors duration-200 dark:border-white/10 dark:bg-gray-900 sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex shrink-0 items-start justify-between gap-4 border-b border-gray-200/60 p-4 dark:border-gray-700/60 sm:p-6">
-                <div>
-                  <h3 id="update-route-dialog-title" className="text-xl font-bold text-gray-900 dark:text-white">Update route</h3>
-                  <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
-                    Choose the stops and timing rules for this route.
-                  </p>
+              {/* Header */}
+              <div className="shrink-0 border-b border-gray-200/80 bg-gray-50/70 px-4 py-4 dark:border-gray-800 dark:bg-gray-800/50 sm:px-6">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3.5">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 ring-1 ring-blue-600/15 dark:bg-blue-500/15 dark:text-blue-400 dark:ring-blue-400/25">
+                      <Route className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h3 id="update-route-dialog-title" className="text-base font-semibold tracking-tight text-gray-900 dark:text-white sm:text-lg">
+                        Update route
+                      </h3>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Choose the stops and timing rules for this route.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRefreshOptions(false)}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-700/70 dark:hover:text-white"
+                    aria-label="Close Update route"
+                  >
+                    <XIcon className="h-5 w-5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowRefreshOptions(false)}
-                  className="grid min-h-11 min-w-11 place-items-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 dark:text-gray-300 dark:hover:bg-gray-700 dark:hover:text-white"
-                  aria-label="Close Update route"
-                >
-                  <XIcon className="h-5 w-5" />
-                </button>
+
+                {/* Live Route Context Strip */}
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-gray-700 ring-1 ring-gray-200/80 dark:bg-gray-800 dark:text-gray-200 dark:ring-gray-700">
+                    <MapPin className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    {routeStopCount ?? result.totalFacilities} stops · {result.totalDays} {result.totalDays === 1 ? 'day' : 'days'}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-gray-700 ring-1 ring-gray-200/80 dark:bg-gray-800 dark:text-gray-200 dark:ring-gray-700">
+                    <Clock className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    {effectiveKind === 'spcc_inspection'
+                      ? 'SPCC Inspection'
+                      : effectiveKind === 'spcc_plan'
+                        ? 'SPCC Plan'
+                        : effectiveKind === 'ldar'
+                          ? 'LDAR Survey'
+                          : effectiveKind === 'custom'
+                            ? 'Custom Survey'
+                            : 'All Surveys'}
+                  </span>
+                  {homeBase?.address && (
+                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs text-gray-600 ring-1 ring-gray-200/80 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-700">
+                      <Home className="h-3.5 w-3.5 shrink-0 text-gray-400 dark:text-gray-500" />
+                      <span className="max-w-[180px] truncate sm:max-w-[240px]">{homeBase.address}</span>
+                      {onConfigureHomeBase && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowRefreshOptions(false);
+                            onConfigureHomeBase();
+                          }}
+                          className="ml-0.5 font-semibold text-blue-600 hover:text-blue-500 dark:text-blue-400 dark:hover:text-blue-300"
+                        >
+                          Edit
+                        </button>
+                      )}
+                    </span>
+                  )}
+                </div>
               </div>
 
-              <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overflow-x-hidden overscroll-contain p-4 sm:p-6">
-                <section aria-labelledby="route-stop-scope-heading" className="space-y-3">
+              {/* Scrollable Body */}
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
+                {/* 1. Included Stops */}
+                <section aria-labelledby="route-stop-scope-heading" className="space-y-2.5">
                   <div>
-                    <h4 id="route-stop-scope-heading" className="text-sm font-semibold text-gray-900 dark:text-white">Included stops</h4>
-                    <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                    <h4 id="route-stop-scope-heading" className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                      Included stops
+                    </h4>
+                    <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
                       Marker visibility never changes route membership. Replacing stops happens only when you apply this dialog.
                     </p>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className={`flex min-h-14 cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${routeScopeChoice === 'current' ? 'border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-900/20' : 'border-gray-200 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-700/50'}`}>
+                  <div className={`grid gap-2.5 ${onUseAllEligible ? 'sm:grid-cols-2' : 'grid-cols-1'}`}>
+                    <label
+                      className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-all ${
+                        routeScopeChoice === 'current'
+                          ? 'border-blue-500 bg-blue-50/70 ring-1 ring-blue-500/20 dark:border-blue-400/80 dark:bg-blue-500/10 dark:ring-blue-400/20'
+                          : 'border-gray-200/90 bg-gray-50/40 hover:border-gray-300 hover:bg-gray-50 dark:border-gray-800 dark:bg-gray-800/40 dark:hover:border-gray-700 dark:hover:bg-gray-800/70'
+                      }`}
+                    >
                       <input
                         type="radio"
                         name="route-stop-scope"
                         value="current"
                         checked={routeScopeChoice === 'current'}
                         onChange={() => setRouteScopeChoice('current')}
-                        className="mt-0.5 h-4 w-4 text-blue-600"
+                        className="mt-0.5 h-4 w-4 shrink-0 border-gray-300 text-blue-600 focus:ring-blue-500"
                       />
-                      <span>
-                        <strong className="block text-sm text-gray-900 dark:text-white">
+                      <span className="min-w-0">
+                        <strong className="block text-sm font-semibold text-gray-900 dark:text-white">
                           {routeScopeIsSubset ? 'Keep current stops' : 'Use all eligible facilities'}
                         </strong>
-                        <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                        <span className="mt-0.5 block text-xs leading-relaxed text-gray-500 dark:text-gray-400">
                           {routeScopeIsSubset
                             ? `${routeStopCount ?? result.totalFacilities} stops from your selected list`
                             : `${routeStopCount ?? result.totalFacilities} current stops. Eligibility is checked again when you rebuild.`}
@@ -2674,18 +2732,26 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                       </span>
                     </label>
                     {onUseAllEligible && (
-                      <label className={`flex min-h-14 cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${routeScopeChoice === 'all' ? 'border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-900/20' : 'border-gray-200 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-700/50'}`}>
+                      <label
+                        className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-all ${
+                          routeScopeChoice === 'all'
+                            ? 'border-blue-500 bg-blue-50/70 ring-1 ring-blue-500/20 dark:border-blue-400/80 dark:bg-blue-500/10 dark:ring-blue-400/20'
+                            : 'border-gray-200/90 bg-gray-50/40 hover:border-gray-300 hover:bg-gray-50 dark:border-gray-800 dark:bg-gray-800/40 dark:hover:border-gray-700 dark:hover:bg-gray-800/70'
+                        }`}
+                      >
                         <input
                           type="radio"
                           name="route-stop-scope"
                           value="all"
                           checked={routeScopeChoice === 'all'}
                           onChange={() => setRouteScopeChoice('all')}
-                          className="mt-0.5 h-4 w-4 text-blue-600"
+                          className="mt-0.5 h-4 w-4 shrink-0 border-gray-300 text-blue-600 focus:ring-blue-500"
                         />
-                        <span>
-                          <strong className="block text-sm text-gray-900 dark:text-white">Use all eligible</strong>
-                          <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">Rebuild from every facility eligible for this survey mode</span>
+                        <span className="min-w-0">
+                          <strong className="block text-sm font-semibold text-gray-900 dark:text-white">Use all eligible</strong>
+                          <span className="mt-0.5 block text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                            Rebuild from every facility eligible for this survey mode
+                          </span>
                         </span>
                       </label>
                     )}
@@ -2697,173 +2763,347 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                         setShowRefreshOptions(false);
                         await handleRestoreExcluded();
                       }}
-                      className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-emerald-300 px-3 text-sm font-medium text-emerald-700 hover:bg-emerald-50 dark:border-emerald-700 dark:text-emerald-300 dark:hover:bg-emerald-900/20"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-emerald-300/80 bg-emerald-50/70 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
                     >
-                      <Undo2 className="h-4 w-4" /> Restore {excludedCount} excluded
+                      <Undo2 className="h-3.5 w-3.5" /> Restore {excludedCount} excluded
                     </button>
                   )}
                 </section>
 
                 {effectiveKind === 'spcc_plan' && planRouteProgress && (
-                  <section aria-labelledby="outing-progress-heading" className="rounded-xl bg-gray-50 p-3 dark:bg-gray-900/40">
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <section aria-labelledby="outing-progress-heading" className="rounded-xl border border-gray-200/80 bg-gray-50/70 p-3.5 dark:border-gray-800 dark:bg-gray-800/50">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                       <div>
-                        <h4 id="outing-progress-heading" className="text-sm font-semibold text-gray-900 dark:text-white">Outing progress</h4>
-                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                        <h4 id="outing-progress-heading" className="text-xs font-semibold text-gray-900 dark:text-white">Outing progress</h4>
+                        <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
                           {planRouteProgress.runId
                             ? `${planRouteProgress.completedCount ?? 0} of ${planRouteProgress.totalCount ?? routeStopCount ?? 0} current stops completed`
                             : currentRouteId
                               ? 'Starts automatically when the first stop is marked done'
                               : 'Save this route before tracking an outing'}
                         </p>
-                        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Facility photo status and photo history are never reset here.</p>
+                        <p className="mt-0.5 text-[11px] text-gray-400 dark:text-gray-500">Facility photo status and photo history are never reset here.</p>
                       </div>
                     </div>
                   </section>
                 )}
 
-                <div className="space-y-4">
-                  <div className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      id="refresh-use-facilities"
-                      checked={tempSettings.use_facilities_constraint}
-                      onChange={(e) => setTempSettings({
-                        ...tempSettings,
-                        use_facilities_constraint: e.target.checked,
-                      })}
-                      className="mt-1 w-4 h-4 text-blue-600 rounded"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <label htmlFor="refresh-use-facilities" className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <MapPin className="inline w-4 h-4 mr-1" />
-                        Maximum Facilities Per Day
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="50"
-                        value={tempSettings.max_facilities_per_day}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          max_facilities_per_day: parseInt(e.target.value) || 8,
+                {/* 2. Daily Capacity Limits */}
+                <section className="space-y-2.5">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                    Daily limits
+                  </h4>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {/* Max Facilities / Day */}
+                    <div
+                      className={`rounded-xl border p-3.5 transition-all ${
+                        tempSettings.use_facilities_constraint
+                          ? 'border-blue-500/50 bg-blue-50/30 dark:border-blue-500/35 dark:bg-blue-950/20'
+                          : 'border-gray-200/80 bg-gray-50/50 dark:border-gray-800 dark:bg-gray-800/35'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <label htmlFor="refresh-use-facilities" className="flex cursor-pointer items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            id="refresh-use-facilities"
+                            checked={tempSettings.use_facilities_constraint}
+                            onChange={(e) => setTempSettings({
+                              ...tempSettings,
+                              use_facilities_constraint: e.target.checked,
+                            })}
+                            className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                          />
+                          <span>
+                            <span className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                              <MapPin className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                              Maximum Facilities Per Day
+                            </span>
+                            <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                              Cap stops scheduled per day
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                      <div className="mt-3 flex items-center gap-2">
+                        <div className="relative min-w-0 flex-1">
+                          <input
+                            type="number"
+                            min="1"
+                            max="50"
+                            value={tempSettings.max_facilities_per_day}
+                            onChange={(e) => setTempSettings({
+                              ...tempSettings,
+                              max_facilities_per_day: parseInt(e.target.value) || 8,
+                            })}
+                            disabled={!tempSettings.use_facilities_constraint}
+                            className="w-full min-w-0 rounded-xl border border-gray-300 bg-white px-3 py-2 pr-14 text-sm font-medium tabular-nums text-gray-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400 dark:disabled:border-gray-800 dark:disabled:bg-gray-800/70 dark:disabled:text-gray-500"
+                          />
+                          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 dark:text-gray-500">
+                            stops
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {[6, 8, 10, 12].map(preset => {
+                          const active = tempSettings.use_facilities_constraint && tempSettings.max_facilities_per_day === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setTempSettings({
+                                ...tempSettings,
+                                use_facilities_constraint: true,
+                                max_facilities_per_day: preset,
+                              })}
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                active
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          );
                         })}
-                        disabled={!tempSettings.use_facilities_constraint}
-                        className="min-w-0 max-w-full w-full mt-2 px-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
-                      />
+                      </div>
+                    </div>
+
+                    {/* Max Hours / Day */}
+                    <div
+                      className={`rounded-xl border p-3.5 transition-all ${
+                        tempSettings.use_hours_constraint
+                          ? 'border-blue-500/50 bg-blue-50/30 dark:border-blue-500/35 dark:bg-blue-950/20'
+                          : 'border-gray-200/80 bg-gray-50/50 dark:border-gray-800 dark:bg-gray-800/35'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <label htmlFor="refresh-use-hours" className="flex cursor-pointer items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            id="refresh-use-hours"
+                            checked={tempSettings.use_hours_constraint}
+                            onChange={(e) => setTempSettings({
+                              ...tempSettings,
+                              use_hours_constraint: e.target.checked,
+                            })}
+                            className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                          />
+                          <span>
+                            <span className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                              <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                              Maximum Hours Per Day
+                            </span>
+                            <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                              Total drive time + visit time combined
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                      <div className="mt-3 flex items-center gap-2">
+                        <div className="relative min-w-0 flex-1">
+                          <input
+                            type="number"
+                            min="1"
+                            max="24"
+                            step="0.5"
+                            value={tempSettings.max_hours_per_day}
+                            onChange={(e) => setTempSettings({
+                              ...tempSettings,
+                              max_hours_per_day: parseFloat(e.target.value) || 8,
+                            })}
+                            disabled={!tempSettings.use_hours_constraint}
+                            className="w-full min-w-0 rounded-xl border border-gray-300 bg-white px-3 py-2 pr-14 text-sm font-medium tabular-nums text-gray-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400 dark:disabled:border-gray-800 dark:disabled:bg-gray-800/70 dark:disabled:text-gray-500"
+                          />
+                          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 dark:text-gray-500">
+                            hours
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {[6, 8, 10, 12].map(preset => {
+                          const active = tempSettings.use_hours_constraint && tempSettings.max_hours_per_day === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setTempSettings({
+                                ...tempSettings,
+                                use_hours_constraint: true,
+                                max_hours_per_day: preset,
+                              })}
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                active
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                              }`}
+                            >
+                              {preset}h
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
+                </section>
 
-                  <div className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      id="refresh-use-hours"
-                      checked={tempSettings.use_hours_constraint}
-                      onChange={(e) => setTempSettings({
-                        ...tempSettings,
-                        use_hours_constraint: e.target.checked,
-                      })}
-                      className="mt-1 w-4 h-4 text-blue-600 rounded"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <label htmlFor="refresh-use-hours" className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <Clock className="inline w-4 h-4 mr-1" />
-                        Maximum Hours Per Day
-                      </label>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Total drive time + visit time combined</p>
-                      <input
-                        type="number"
-                        min="1"
-                        max="24"
-                        step="0.5"
-                        value={tempSettings.max_hours_per_day}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          max_hours_per_day: parseFloat(e.target.value) || 8,
-                        })}
-                        disabled={!tempSettings.use_hours_constraint}
-                        className="min-w-0 max-w-full w-full mt-2 px-4 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="border-t pt-4 space-y-4">
-                  <p className="text-sm font-medium text-gray-700 dark:text-gray-200">Onsite Visit Duration</p>
-                  <div className={`grid grid-cols-1 gap-4 ${effectiveKind === 'all' || effectiveKind === 'custom' ? (canAccessLdarMode ? 'sm:grid-cols-3' : 'sm:grid-cols-2') : ''}`}>
+                {/* 3. Onsite Visit Duration */}
+                <section className="space-y-2.5">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                    Onsite Visit Duration
+                  </h4>
+                  <div className={`grid grid-cols-1 gap-3 ${effectiveKind === 'all' || effectiveKind === 'custom' ? (canAccessLdarMode ? 'sm:grid-cols-3' : 'sm:grid-cols-2') : ''}`}>
                     {(effectiveKind === 'all' || effectiveKind === 'custom' || effectiveKind === 'spcc_inspection') && (
-                    <div>
-                      <label className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                        <Clock className="inline w-4 h-4 mr-1" />
-                        SPCC Inspection (min)
-                      </label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="480"
-                        value={tempSettings.inspection_visit_duration_minutes ?? 30}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          inspection_visit_duration_minutes: parseInt(e.target.value) || 30,
-                        })}
-                        className="min-w-0 max-w-full w-full mt-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                      />
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Time at each site in Inspections mode</p>
-                    </div>
+                      <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                              <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                              SPCC Inspection (min)
+                            </label>
+                            <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Time at each site in Inspections mode</p>
+                          </div>
+                          <div className={`relative ${effectiveKind === 'spcc_inspection' ? 'sm:w-32' : 'w-full'}`}>
+                            <input
+                              type="number"
+                              min="5"
+                              max="480"
+                              value={tempSettings.inspection_visit_duration_minutes ?? 30}
+                              onChange={(e) => setTempSettings({
+                                ...tempSettings,
+                                inspection_visit_duration_minutes: parseInt(e.target.value) || 30,
+                              })}
+                              className="w-full min-w-0 rounded-xl border border-gray-300 bg-white px-3 py-2 pr-11 text-sm font-medium tabular-nums text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
+                            />
+                            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 dark:text-gray-500">
+                              min
+                            </span>
+                          </div>
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {[15, 30, 45, 60].map(mins => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => setTempSettings({ ...tempSettings, inspection_visit_duration_minutes: mins })}
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                (tempSettings.inspection_visit_duration_minutes ?? 30) === mins
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                              }`}
+                            >
+                              {mins}m
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     )}
                     {(effectiveKind === 'all' || effectiveKind === 'custom' || effectiveKind === 'spcc_plan') && (
-                    <div>
-                      <label className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                        <Clock className="inline w-4 h-4 mr-1" />
-                        SPCC Plan (min)
-                      </label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="480"
-                        value={tempSettings.plan_visit_duration_minutes ?? 60}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          plan_visit_duration_minutes: parseInt(e.target.value) || 60,
-                        })}
-                        className="min-w-0 max-w-full w-full mt-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                      />
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Time at each site in Plans mode</p>
-                    </div>
+                      <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                              <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                              SPCC Plan (min)
+                            </label>
+                            <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Time at each site in Plans mode</p>
+                          </div>
+                          <div className={`relative ${effectiveKind === 'spcc_plan' ? 'sm:w-32' : 'w-full'}`}>
+                            <input
+                              type="number"
+                              min="5"
+                              max="480"
+                              value={tempSettings.plan_visit_duration_minutes ?? 60}
+                              onChange={(e) => setTempSettings({
+                                ...tempSettings,
+                                plan_visit_duration_minutes: parseInt(e.target.value) || 60,
+                              })}
+                              className="w-full min-w-0 rounded-xl border border-gray-300 bg-white px-3 py-2 pr-11 text-sm font-medium tabular-nums text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
+                            />
+                            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 dark:text-gray-500">
+                              min
+                            </span>
+                          </div>
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {[30, 45, 60, 90].map(mins => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => setTempSettings({ ...tempSettings, plan_visit_duration_minutes: mins })}
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                (tempSettings.plan_visit_duration_minutes ?? 60) === mins
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                              }`}
+                            >
+                              {mins}m
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     )}
                     {canAccessLdarMode && (effectiveKind === 'all' || effectiveKind === 'custom' || effectiveKind === 'ldar') && (
-                    <div>
-                      <label className="text-sm font-medium text-gray-700 dark:text-gray-200">
-                        <Clock className="inline w-4 h-4 mr-1" />
-                        LDAR Survey (min)
-                      </label>
-                      <input
-                        type="number"
-                        min="5"
-                        max="480"
-                        value={tempSettings.ldar_visit_duration_minutes ?? 45}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          ldar_visit_duration_minutes: parseInt(e.target.value) || 45,
-                        })}
-                        className="min-w-0 max-w-full w-full mt-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                      />
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Time at each site in LDAR mode</p>
-                    </div>
+                      <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                              <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                              LDAR Survey (min)
+                            </label>
+                            <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Time at each site in LDAR mode</p>
+                          </div>
+                          <div className={`relative ${effectiveKind === 'ldar' ? 'sm:w-32' : 'w-full'}`}>
+                            <input
+                              type="number"
+                              min="5"
+                              max="480"
+                              value={tempSettings.ldar_visit_duration_minutes ?? 45}
+                              onChange={(e) => setTempSettings({
+                                ...tempSettings,
+                                ldar_visit_duration_minutes: parseInt(e.target.value) || 45,
+                              })}
+                              className="w-full min-w-0 rounded-xl border border-gray-300 bg-white px-3 py-2 pr-11 text-sm font-medium tabular-nums text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
+                            />
+                            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 dark:text-gray-500">
+                              min
+                            </span>
+                          </div>
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {[15, 30, 45, 60, 90].map(mins => (
+                            <button
+                              key={mins}
+                              type="button"
+                              onClick={() => setTempSettings({ ...tempSettings, ldar_visit_duration_minutes: mins })}
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                (tempSettings.ldar_visit_duration_minutes ?? 45) === mins
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                              }`}
+                            >
+                              {mins}m
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
-                </div>
+                </section>
 
-                <div className="border-t pt-4 space-y-4">
-                  <p className="text-sm font-medium text-gray-700 dark:text-gray-200">Workday Constraints</p>
-
-                  <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                      <label htmlFor="update-route-start-time" className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <Clock className="inline w-4 h-4 mr-1" />
+                {/* 4. Workday Constraints (Compact 2x2 Grid) */}
+                <section className="space-y-2.5">
+                  <h4 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                    Workday Constraints
+                  </h4>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {/* Start Time */}
+                    <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                      <label htmlFor="update-route-start-time" className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                        <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                         Start Time for All Days
                       </label>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Sets the departure time for every day in this route</p>
+                      <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Departure time from home base each day</p>
                       <input
                         id="update-route-start-time"
                         type="time"
@@ -2872,19 +3112,88 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                           ...tempSettings,
                           start_time: e.target.value || '08:00',
                         })}
-                        className="w-full min-w-0 max-w-full mt-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        className="mt-2.5 w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
                       />
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {[
+                          { label: '7:00 AM', value: '07:00' },
+                          { label: '7:30 AM', value: '07:30' },
+                          { label: '8:00 AM', value: '08:00' },
+                          { label: '8:30 AM', value: '08:30' },
+                        ].map(opt => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setTempSettings({ ...tempSettings, start_time: opt.value })}
+                            className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                              (tempSettings.start_time || '08:00') === opt.value
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                      <label className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <Clock className="inline w-4 h-4 mr-1" />
+                    {/* Return to Home Base By */}
+                    <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                      <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                        <Home className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                        Return to Home Base By
+                      </label>
+                      <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                        Hard arrival deadline (includes return drive)
+                      </p>
+                      <div className="relative mt-2.5">
+                        <input
+                          type="time"
+                          value={tempSettings.return_by_time ?? ''}
+                          onChange={(e) => setTempSettings({
+                            ...tempSettings,
+                            return_by_time: e.target.value || '',
+                          })}
+                          className="w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 pr-8 text-sm font-medium text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
+                        />
+                        {(tempSettings.return_by_time ?? '') !== '' && (
+                          <button
+                            type="button"
+                            onClick={() => setTempSettings({ ...tempSettings, return_by_time: '' })}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+                            title="Clear"
+                          >
+                            <XIcon className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {seasonalReturnBy ? (
+                          <button
+                            type="button"
+                            onClick={() => setTempSettings({ ...tempSettings, return_by_time: seasonalReturnBy })}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                              tempSettings.return_by_time === seasonalReturnBy
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-amber-50 text-amber-800 ring-1 ring-amber-300/60 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/25 dark:hover:bg-amber-500/25'
+                            }`}
+                          >
+                            Use sunset ({seasonalReturnByLabel} · {getSeasonLabel()})
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-gray-400 dark:text-gray-500">Leave empty for no deadline</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Lunch / Break Time */}
+                    <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                      <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                        <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                         Lunch / Break Time (minutes)
                       </label>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Added at the midpoint of each day's route</p>
-                      <div className="relative mt-2">
+                      <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Added at the midpoint of each day's route</p>
+                      <div className="relative mt-2.5">
                         <input
                           type="number"
                           min="0"
@@ -2895,29 +3204,57 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                             ...tempSettings,
                             lunch_break_minutes: parseInt(e.target.value) || 0,
                           })}
-                          className="min-w-0 max-w-full w-full px-4 py-2 pr-8 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          className="w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 pr-8 text-sm font-medium tabular-nums text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
                         />
                         {(tempSettings.lunch_break_minutes ?? 0) > 0 && (
                           <button
+                            type="button"
                             onClick={() => setTempSettings({ ...tempSettings, lunch_break_minutes: 0 })}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
                             title="Clear"
                           >
-                            <XIcon className="w-3.5 h-3.5" />
+                            <XIcon className="h-3.5 w-3.5" />
                           </button>
                         )}
                       </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {[
+                          { label: 'None', value: 0 },
+                          { label: '30m', value: 30 },
+                          { label: '45m', value: 45 },
+                          { label: '60m', value: 60 },
+                        ].map(opt => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setTempSettings({ ...tempSettings, lunch_break_minutes: opt.value })}
+                            className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                              (tempSettings.lunch_break_minutes ?? 0) === opt.value
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                      <label className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <Navigation className="inline w-4 h-4 mr-1" />
-                        Max Drive Time Per Day (minutes)
+                    {/* Max Drive Time / Day */}
+                    <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                      <label className="flex items-center justify-between gap-2 text-sm font-semibold text-gray-900 dark:text-white">
+                        <span className="flex items-center gap-1.5">
+                          <Navigation className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                          Max Drive Time Per Day
+                        </span>
+                        {(tempSettings.max_drive_time_minutes ?? 0) > 0 && (
+                          <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                            {Math.floor((tempSettings.max_drive_time_minutes ?? 0) / 60)}h {(tempSettings.max_drive_time_minutes ?? 0) % 60}m
+                          </span>
+                        )}
                       </label>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Limits cumulative driving time per day. 0 = no limit.</p>
-                      <div className="relative mt-2">
+                      <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Daily driving cap in minutes (0 = no limit)</p>
+                      <div className="relative mt-2.5">
                         <input
                           type="number"
                           min="0"
@@ -2928,197 +3265,195 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                             ...tempSettings,
                             max_drive_time_minutes: parseInt(e.target.value) || 0,
                           })}
-                          className="min-w-0 max-w-full w-full px-4 py-2 pr-8 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                          className="w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 pr-8 text-sm font-medium tabular-nums text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
                         />
                         {(tempSettings.max_drive_time_minutes ?? 0) > 0 && (
                           <button
-                            onClick={() => setTempSettings({ ...tempSettings, max_drive_time_minutes: 0 })}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
-                            title="Clear"
-                          >
-                            <XIcon className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                      <label className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <Home className="inline w-4 h-4 mr-1" />
-                        Return to Home Base By
-                      </label>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Hard deadline for arriving back at home base — return drive is included. Leave empty for no limit.</p>
-                      {seasonalReturnBy && (
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                          Today's sunset at your home base: {seasonalReturnByLabel} ({getSeasonLabel()}).{' '}
-                          {/* A suggestion, not a pre-fill: a saved sunset time would freeze
-                              today's date into every future route. */}
-                          <button
                             type="button"
-                            onClick={() => setTempSettings({ ...tempSettings, return_by_time: seasonalReturnBy })}
-                            className="font-medium text-blue-600 hover:text-blue-800 underline dark:text-blue-400 dark:hover:text-blue-300"
-                          >
-                            Use sunset
-                          </button>
-                        </p>
-                      )}
-                      <div className="relative mt-2">
-                        <input
-                          type="time"
-                          value={tempSettings.return_by_time ?? ''}
-                          onChange={(e) => setTempSettings({
-                            ...tempSettings,
-                            return_by_time: e.target.value || '',
-                          })}
-                          className="min-w-0 max-w-full w-full px-4 py-2 pr-8 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                        />
-                        {(tempSettings.return_by_time ?? '') !== '' && (
-                          <button
-                            onClick={() => setTempSettings({ ...tempSettings, return_by_time: '' })}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                            onClick={() => setTempSettings({ ...tempSettings, max_drive_time_minutes: 0 })}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
                             title="Clear"
                           >
-                            <XIcon className="w-3.5 h-3.5" />
+                            <XIcon className="h-3.5 w-3.5" />
                           </button>
                         )}
                       </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {[
+                          { label: 'No limit', value: 0 },
+                          { label: '3h', value: 180 },
+                          { label: '4h', value: 240 },
+                          { label: '5h', value: 300 },
+                        ].map(opt => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setTempSettings({ ...tempSettings, max_drive_time_minutes: opt.value })}
+                            className={`rounded-lg px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                              (tempSettings.max_drive_time_minutes ?? 0) === opt.value
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-white text-gray-600 ring-1 ring-gray-200/80 hover:text-gray-900 dark:bg-gray-800 dark:text-gray-400 dark:ring-gray-700 dark:hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
-                </div>
+                </section>
 
-                <div className="border-t pt-4">
-                  <button
-                    type="button"
-                    onClick={() => setShowAdvanced(!showAdvanced)}
-                    className="flex min-h-11 w-full items-center justify-between text-left text-sm font-medium text-gray-700 transition-colors hover:text-blue-600 dark:text-gray-200"
-                    aria-expanded={showAdvanced}
-                  >
-                    <span>Advanced Clustering Options</span>
-                    {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                  </button>
+                {/* 5. Advanced Clustering Options */}
+                {(() => {
+                  const t = tempSettings.clustering_tightness ?? 0.75;
+                  const b = tempSettings.cluster_balance_weight ?? 0.35;
+                  const isPreset = (pt: number, pb: number) => Math.abs(t - pt) < 0.05 && Math.abs(b - pb) < 0.05;
+                  const activePresetLabel = isPreset(0.8, 0.3)
+                    ? 'Tight Loops'
+                    : isPreset(0.65, 0.5)
+                      ? 'Balanced'
+                      : isPreset(0.3, 0.8)
+                        ? 'Even Days'
+                        : isPreset(0.9, 0.1)
+                          ? 'Minimal Driving'
+                          : `${Math.round(t * 100)}% / ${Math.round(b * 100)}%`;
 
-                  {showAdvanced && (
-                    <div className="mt-4 space-y-4">
-                      <div>
-                        <label className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                          <span>Geographic Clustering Tightness: {((tempSettings.clustering_tightness ?? 0.75) * 100).toFixed(0)}%</span>
-                          <div className="relative group">
-                            <Info className="w-4 h-4 text-gray-400 cursor-help" />
-                            <div className="absolute right-0 bottom-full mb-2 hidden group-hover:block w-64 max-w-[calc(100vw-3rem)] p-3 sm:left-0 sm:right-auto bg-gray-900 text-white text-xs rounded-lg shadow-lg z-10">
-                              Controls how geographically tight clusters are. Lower values create looser clusters that spread facilities further apart. Higher values create tighter clusters with facilities closer together.
+                  return (
+                    <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 dark:border-gray-800 dark:bg-gray-800/40">
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvanced(!showAdvanced)}
+                        className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-semibold text-gray-700 transition-colors hover:text-gray-900 dark:text-gray-200 dark:hover:text-white"
+                        aria-expanded={showAdvanced}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Settings className="h-4 w-4 text-gray-400 dark:text-gray-500" />
+                          <span>Advanced Clustering Options</span>
+                        </span>
+                        <span className="flex items-center gap-2">
+                          <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-gray-600 ring-1 ring-gray-200/80 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-700">
+                            {activePresetLabel}
+                          </span>
+                          {showAdvanced ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
+                        </span>
+                      </button>
+
+                      {showAdvanced && (
+                        <div className="space-y-4 border-t border-gray-200/70 px-4 py-4 dark:border-gray-800">
+                          <div>
+                            <p className="mb-2 text-xs font-semibold text-gray-600 dark:text-gray-300">Quick Presets</p>
+                            <div className="flex flex-wrap gap-2">
+                              {[
+                                { label: 'Tight Loops', t: 0.8, b: 0.3 },
+                                { label: 'Balanced', t: 0.65, b: 0.5 },
+                                { label: 'Even Days', t: 0.3, b: 0.8 },
+                                { label: 'Minimal Driving', t: 0.9, b: 0.1 },
+                              ].map(preset => (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: preset.t, cluster_balance_weight: preset.b })}
+                                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                                    isPreset(preset.t, preset.b)
+                                      ? 'bg-blue-600 text-white shadow-sm'
+                                      : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
                             </div>
                           </div>
-                        </label>
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.1"
-                          value={tempSettings.clustering_tightness ?? 0.75}
-                          onChange={(e) => setTempSettings({
-                            ...tempSettings,
-                            clustering_tightness: parseFloat(e.target.value),
-                          })}
-                          className="min-w-0 max-w-full w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
-                        />
-                        <div className="flex justify-between text-xs text-gray-500 mt-1">
-                          <span>Looser</span>
-                          <span>Balanced</span>
-                          <span>Tighter</span>
+
+                          <div className="grid gap-4 sm:grid-cols-2">
+                            <div>
+                              <label className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+                                <span className="flex items-center gap-1.5">
+                                  <span>Geographic Tightness</span>
+                                  <span className="relative group">
+                                    <Info className="h-3.5 w-3.5 cursor-help text-gray-400" />
+                                    <span className="pointer-events-none absolute bottom-full left-0 z-10 mb-2 hidden w-60 rounded-lg bg-gray-900 p-2.5 text-[11px] font-normal text-white shadow-lg group-hover:block dark:ring-1 dark:ring-white/10">
+                                      Higher values keep each day's stops geographically compact. Lower values allow wider loops.
+                                    </span>
+                                  </span>
+                                </span>
+                                <span className="tabular-nums text-blue-600 dark:text-blue-400">{(t * 100).toFixed(0)}%</span>
+                              </label>
+                              <input
+                                type="range"
+                                min="0"
+                                max="1"
+                                step="0.05"
+                                value={t}
+                                onChange={(e) => setTempSettings({
+                                  ...tempSettings,
+                                  clustering_tightness: parseFloat(e.target.value),
+                                })}
+                                className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-gray-200 accent-blue-600 dark:bg-gray-700"
+                              />
+                              <div className="mt-1 flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
+                                <span>Looser</span>
+                                <span>Balanced</span>
+                                <span>Tighter</span>
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+                                <span className="flex items-center gap-1.5">
+                                  <span>Day Balance Weight</span>
+                                  <span className="relative group">
+                                    <Info className="h-3.5 w-3.5 cursor-help text-gray-400" />
+                                    <span className="pointer-events-none absolute bottom-full right-0 z-10 mb-2 hidden w-60 rounded-lg bg-gray-900 p-2.5 text-[11px] font-normal text-white shadow-lg group-hover:block dark:ring-1 dark:ring-white/10">
+                                      Lower values favor nearby geography; higher values equalize stop counts across days.
+                                    </span>
+                                  </span>
+                                </span>
+                                <span className="tabular-nums text-blue-600 dark:text-blue-400">{(b * 100).toFixed(0)}%</span>
+                              </label>
+                              <input
+                                type="range"
+                                min="0"
+                                max="1"
+                                step="0.05"
+                                value={b}
+                                onChange={(e) => setTempSettings({
+                                  ...tempSettings,
+                                  cluster_balance_weight: parseFloat(e.target.value),
+                                })}
+                                className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-gray-200 accent-blue-600 dark:bg-gray-700"
+                              />
+                              <div className="mt-1 flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
+                                <span>Geography</span>
+                                <span>Balanced</span>
+                                <span>Even Days</span>
+                              </div>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-
-                      <div>
-                        <label className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                          <span>Cluster Balance Weight: {((tempSettings.cluster_balance_weight ?? 0.35) * 100).toFixed(0)}%</span>
-                          <div className="relative group">
-                            <Info className="w-4 h-4 text-gray-400 cursor-help" />
-                            <div className="absolute right-0 bottom-full mb-2 hidden group-hover:block w-64 max-w-[calc(100vw-3rem)] p-3 sm:left-0 sm:right-auto bg-gray-900 text-white text-xs rounded-lg shadow-lg z-10">
-                              Controls the balance between geographic proximity and even distribution. Lower values prioritize keeping facilities geographically close. Higher values prioritize evenly distributing facilities across days.
-                            </div>
-                          </div>
-                        </label>
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.1"
-                          value={tempSettings.cluster_balance_weight ?? 0.35}
-                          onChange={(e) => setTempSettings({
-                            ...tempSettings,
-                            cluster_balance_weight: parseFloat(e.target.value),
-                          })}
-                          className="min-w-0 max-w-full w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
-                        />
-                        <div className="flex justify-between text-xs text-gray-500 mt-1">
-                          <span>Geography</span>
-                          <span>Balanced</span>
-                          <span>Even Days</span>
-                        </div>
-                      </div>
-
-                      {(() => {
-                        const t = tempSettings.clustering_tightness ?? 0.75;
-                        const b = tempSettings.cluster_balance_weight ?? 0.35;
-                        const isPreset = (pt: number, pb: number) => Math.abs(t - pt) < 0.05 && Math.abs(b - pb) < 0.05;
-                        const activeClass = "px-3 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors font-medium";
-                        const inactiveClass = "px-3 py-1 text-xs bg-white border border-gray-300 text-gray-700 rounded hover:bg-gray-100 transition-colors";
-                        return (
-                          <div className="bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg p-3">
-                            <p className="text-xs font-medium text-gray-700 dark:text-gray-200 mb-2">Quick Presets</p>
-                            <div className="flex gap-2 flex-wrap">
-                              <button
-                                onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.8, cluster_balance_weight: 0.3 })}
-                                className={isPreset(0.8, 0.3) ? activeClass : inactiveClass}
-                              >
-                                Tight Loops
-                              </button>
-                              <button
-                                onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.65, cluster_balance_weight: 0.5 })}
-                                className={isPreset(0.65, 0.5) ? activeClass : inactiveClass}
-                              >
-                                Balanced
-                              </button>
-                              <button
-                                onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.3, cluster_balance_weight: 0.8 })}
-                                className={isPreset(0.3, 0.8) ? activeClass : inactiveClass}
-                              >
-                                Even Days
-                              </button>
-                              <button
-                                onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.9, cluster_balance_weight: 0.1 })}
-                                className={isPreset(0.9, 0.1) ? activeClass : inactiveClass}
-                              >
-                                Minimal Driving
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })()}
+                      )}
                     </div>
-                  )}
-                </div>
-
+                  );
+                })()}
               </div>
 
-              <div className="shrink-0 border-t border-gray-200/60 bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] dark:border-gray-700/60 dark:bg-gray-800 sm:p-6">
-                <p className="mb-3 text-xs text-gray-500 dark:text-gray-400">
+              {/* Sticky Footer */}
+              <div className="shrink-0 space-y-3 border-t border-gray-200/80 bg-gray-50/70 px-4 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] dark:border-gray-800 dark:bg-gray-800/50 sm:px-6">
+                <p className="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
                   {routeScopeChoice === 'all'
-                    ? 'Rebuilds the route with all currently eligible facilities. Existing outing accomplishments and photo history remain preserved.'
+                    ? 'Rebuilds the route with all currently eligible facilities. Outing accomplishments and photo history stay preserved.'
                     : routeScopeIsSubset
-                      ? 'Re-optimizing keeps these selected stops and preserves outing accomplishments and photo history.'
-                      : 'Rebuilds from all facilities currently eligible for this survey mode. Existing outing accomplishments and photo history remain preserved.'}
+                      ? 'Re-optimizing keeps these selected stops; Refresh schedule only updates clock times in place. Outing and photo history stay preserved.'
+                      : 'Rebuilds from eligible facilities (or refreshes clock times in place). Outing accomplishments and photo history stay preserved.'}
                 </p>
-                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
                   <button
                     type="button"
                     onClick={() => {
                       setShowRefreshOptions(false);
                       setShowAdvanced(false);
                     }}
-                    className="min-h-11 rounded-lg px-4 text-gray-700 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white"
+                    className="min-h-11 rounded-xl border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white sm:mr-auto"
                   >
                     Cancel
                   </button>
@@ -3126,16 +3461,18 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                     type="button"
                     disabled={routeScopeChoice !== 'current'}
                     onClick={handleRefreshTimesOnly}
-                    className="min-h-11 rounded-lg border border-blue-300 px-5 font-medium text-blue-700 transition-colors hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:text-gray-400 dark:border-blue-700 dark:text-blue-300 dark:hover:bg-blue-900/20 dark:disabled:border-gray-700 dark:disabled:text-gray-500"
-                    title={routeScopeChoice === 'current' ? 'Refresh timing without changing stops or order' : 'Choose Keep current stops to refresh timing only'}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-blue-300 bg-blue-50/60 px-4 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100/80 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-transparent disabled:text-gray-400 dark:border-blue-500/40 dark:bg-blue-500/10 dark:text-blue-300 dark:hover:bg-blue-500/20 dark:disabled:border-gray-800 dark:disabled:text-gray-600"
+                    title={routeScopeChoice === 'current' ? 'Keep current days & stop order, and recalculate arrival/departure times only' : 'Choose Keep current stops to refresh timing only'}
                   >
+                    <Clock className="h-4 w-4" />
                     Refresh schedule only
                   </button>
                   <button
                     type="button"
                     onClick={handleRefreshWithSettings}
-                    className="min-h-11 rounded-lg bg-blue-600 px-5 font-semibold text-white shadow-sm transition-colors hover:bg-blue-700"
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
                   >
+                    <RefreshCw className="h-4 w-4" />
                     {routeScopeChoice === 'all' || !routeScopeIsSubset ? 'Rebuild eligible route' : 'Re-optimize route'}
                   </button>
                 </div>
@@ -4355,100 +4692,189 @@ export default function RouteResults({ result, settings, facilities, userId, tea
       {showRefreshOptions && tempSettings && (
         <ModalPortal>
         <div
-          className="fixed inset-0 bg-black/40 backdrop-blur-sm flex items-center justify-center z-[2000] p-4 overflow-y-auto"
+          className="fixed inset-0 z-[9999] flex items-end justify-center overflow-hidden bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           onClick={() => {
             setShowRefreshOptions(false);
             setShowAdvanced(false);
           }}
         >
           <div
-            className="bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl backdrop-saturate-150 rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.12)] border border-white/50 dark:border-white/[0.08] max-w-2xl w-full my-8 transition-colors duration-200"
+            ref={refreshDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="update-route-settings-dialog-title"
+            className="flex max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-gray-200/80 bg-white shadow-2xl transition-colors duration-200 dark:border-white/10 dark:bg-gray-900 sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-6 border-b border-gray-200/60 dark:border-gray-700/60">
-              <h3 className="text-xl font-bold text-gray-900 dark:text-white">Update Route Settings</h3>
-              <p className="text-sm text-gray-600 dark:text-gray-300 mt-1">
-                Adjust route optimization constraints. Visit duration and time settings are managed in Settings → Route Planning.
-              </p>
-            </div>
-
-            <div className="p-6 space-y-6 max-h-[60vh] overflow-y-auto">
-              <div className="space-y-4">
-                <div className="flex items-start gap-3">
-                  <input
-                    type="checkbox"
-                    id="refresh-use-facilities"
-                    checked={tempSettings.use_facilities_constraint}
-                    onChange={(e) => setTempSettings({
-                      ...tempSettings,
-                      use_facilities_constraint: e.target.checked,
-                    })}
-                    className="mt-1 w-4 h-4 text-blue-600 rounded"
-                  />
-                  <div className="flex-1">
-                    <label htmlFor="refresh-use-facilities" className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                      <MapPin className="inline w-4 h-4 mr-1" />
-                      Maximum Facilities Per Day
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="50"
-                      value={tempSettings.max_facilities_per_day}
-                      onChange={(e) => setTempSettings({
-                        ...tempSettings,
-                        max_facilities_per_day: parseInt(e.target.value) || 8,
-                      })}
-                      disabled={!tempSettings.use_facilities_constraint}
-                      className="w-full mt-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100 dark:disabled:bg-gray-600"
-                    />
+            {/* Header */}
+            <div className="shrink-0 border-b border-gray-200/80 bg-gray-50/70 px-4 py-4 dark:border-gray-800 dark:bg-gray-800/50 sm:px-6">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600 ring-1 ring-blue-600/15 dark:bg-blue-500/15 dark:text-blue-400 dark:ring-blue-400/25">
+                    <Route className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 id="update-route-settings-dialog-title" className="text-base font-semibold tracking-tight text-gray-900 dark:text-white sm:text-lg">
+                      Update route
+                    </h3>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      Choose the stops and timing rules for this route.
+                    </p>
                   </div>
                 </div>
-
-                <div className="flex items-start gap-3">
-                  <input
-                    type="checkbox"
-                    id="refresh-use-hours"
-                    checked={tempSettings.use_hours_constraint}
-                    onChange={(e) => setTempSettings({
-                      ...tempSettings,
-                      use_hours_constraint: e.target.checked,
-                    })}
-                    className="mt-1 w-4 h-4 text-blue-600 rounded"
-                  />
-                  <div className="flex-1">
-                    <label htmlFor="refresh-use-hours" className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                      <Clock className="inline w-4 h-4 mr-1" />
-                      Maximum Hours Per Day
-                    </label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Total drive time + visit time combined</p>
-                    <input
-                      type="number"
-                      min="1"
-                      max="24"
-                      step="0.5"
-                      value={tempSettings.max_hours_per_day}
-                      onChange={(e) => setTempSettings({
-                        ...tempSettings,
-                        max_hours_per_day: parseFloat(e.target.value) || 8,
-                      })}
-                      disabled={!tempSettings.use_hours_constraint}
-                      className="w-full mt-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100 dark:disabled:bg-gray-600"
-                    />
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRefreshOptions(false)}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-gray-400 transition-colors hover:bg-gray-200/70 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-700/70 dark:hover:text-white"
+                  aria-label="Close Update route"
+                >
+                  <XIcon className="h-5 w-5" />
+                </button>
               </div>
 
-              <div className="border-t dark:border-gray-700 pt-4 space-y-4">
-                <p className="text-sm font-medium text-gray-700 dark:text-gray-200">Workday Constraints</p>
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-gray-700 ring-1 ring-gray-200/80 dark:bg-gray-800 dark:text-gray-200 dark:ring-gray-700">
+                  <MapPin className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  {routeStopCount ?? result.totalFacilities} stops · {result.totalDays} {result.totalDays === 1 ? 'day' : 'days'}
+                </span>
+                {homeBase?.address && (
+                  <span className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-xs text-gray-600 ring-1 ring-gray-200/80 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-700">
+                    <Home className="h-3.5 w-3.5 shrink-0 text-gray-400 dark:text-gray-500" />
+                    <span className="max-w-[180px] truncate sm:max-w-[240px]">{homeBase.address}</span>
+                    {onConfigureHomeBase && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRefreshOptions(false);
+                          onConfigureHomeBase();
+                        }}
+                        className="ml-0.5 font-semibold text-blue-600 hover:text-blue-500 dark:text-blue-400 dark:hover:text-blue-300"
+                      >
+                        Edit
+                      </button>
+                    )}
+                  </span>
+                )}
+              </div>
+            </div>
 
-                <div className="flex items-start gap-3">
-                  <div className="flex-1">
-                    <label htmlFor="route-settings-start-time" className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                      <Clock className="inline w-4 h-4 mr-1" />
+            {/* Body */}
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
+              {/* Daily Capacity Limits */}
+              <section className="space-y-2.5">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  Daily limits
+                </h4>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div
+                    className={`rounded-xl border p-3.5 transition-all ${
+                      tempSettings.use_facilities_constraint
+                        ? 'border-blue-500/50 bg-blue-50/30 dark:border-blue-500/35 dark:bg-blue-950/20'
+                        : 'border-gray-200/80 bg-gray-50/50 dark:border-gray-800 dark:bg-gray-800/35'
+                    }`}
+                  >
+                    <label htmlFor="route-settings-use-facilities" className="flex cursor-pointer items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        id="route-settings-use-facilities"
+                        checked={tempSettings.use_facilities_constraint}
+                        onChange={(e) => setTempSettings({
+                          ...tempSettings,
+                          use_facilities_constraint: e.target.checked,
+                        })}
+                        className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>
+                        <span className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                          <MapPin className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                          Maximum Facilities Per Day
+                        </span>
+                        <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                          Cap stops scheduled per day
+                        </span>
+                      </span>
+                    </label>
+                    <div className="relative mt-3">
+                      <input
+                        type="number"
+                        min="1"
+                        max="50"
+                        value={tempSettings.max_facilities_per_day}
+                        onChange={(e) => setTempSettings({
+                          ...tempSettings,
+                          max_facilities_per_day: parseInt(e.target.value) || 8,
+                        })}
+                        disabled={!tempSettings.use_facilities_constraint}
+                        className="w-full min-w-0 rounded-xl border border-gray-300 bg-white px-3 py-2 pr-14 text-sm font-medium tabular-nums text-gray-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400 dark:disabled:border-gray-800 dark:disabled:bg-gray-800/70 dark:disabled:text-gray-500"
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 dark:text-gray-500">
+                        stops
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`rounded-xl border p-3.5 transition-all ${
+                      tempSettings.use_hours_constraint
+                        ? 'border-blue-500/50 bg-blue-50/30 dark:border-blue-500/35 dark:bg-blue-950/20'
+                        : 'border-gray-200/80 bg-gray-50/50 dark:border-gray-800 dark:bg-gray-800/35'
+                    }`}
+                  >
+                    <label htmlFor="route-settings-use-hours" className="flex cursor-pointer items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        id="route-settings-use-hours"
+                        checked={tempSettings.use_hours_constraint}
+                        onChange={(e) => setTempSettings({
+                          ...tempSettings,
+                          use_hours_constraint: e.target.checked,
+                        })}
+                        className="mt-0.5 h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>
+                        <span className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                          <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                          Maximum Hours Per Day
+                        </span>
+                        <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                          Total drive time + visit time combined
+                        </span>
+                      </span>
+                    </label>
+                    <div className="relative mt-3">
+                      <input
+                        type="number"
+                        min="1"
+                        max="24"
+                        step="0.5"
+                        value={tempSettings.max_hours_per_day}
+                        onChange={(e) => setTempSettings({
+                          ...tempSettings,
+                          max_hours_per_day: parseFloat(e.target.value) || 8,
+                        })}
+                        disabled={!tempSettings.use_hours_constraint}
+                        className="w-full min-w-0 rounded-xl border border-gray-300 bg-white px-3 py-2 pr-14 text-sm font-medium tabular-nums text-gray-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400 dark:disabled:border-gray-800 dark:disabled:bg-gray-800/70 dark:disabled:text-gray-500"
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 dark:text-gray-500">
+                        hours
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Workday Constraints */}
+              <section className="space-y-2.5">
+                <h4 className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  Workday Constraints
+                </h4>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                    <label htmlFor="route-settings-start-time" className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                      <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       Start Time for All Days
                     </label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Sets the departure time for every day in this route</p>
+                    <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Departure time from home base each day</p>
                     <input
                       id="route-settings-start-time"
                       type="time"
@@ -4457,19 +4883,57 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                         ...tempSettings,
                         start_time: e.target.value || '08:00',
                       })}
-                      className="w-full mt-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="mt-2.5 w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
                     />
                   </div>
-                </div>
 
-                <div className="flex items-start gap-3">
-                  <div className="flex-1">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                      <Clock className="inline w-4 h-4 mr-1" />
+                  <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                    <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                      <Home className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      Return to Home Base By
+                    </label>
+                    <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Hard arrival deadline (includes return drive)</p>
+                    <div className="relative mt-2.5">
+                      <input
+                        type="time"
+                        value={tempSettings.return_by_time ?? ''}
+                        onChange={(e) => setTempSettings({
+                          ...tempSettings,
+                          return_by_time: e.target.value || '',
+                        })}
+                        className="w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 pr-8 text-sm font-medium text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
+                      />
+                      {(tempSettings.return_by_time ?? '') !== '' && (
+                        <button
+                          type="button"
+                          onClick={() => setTempSettings({ ...tempSettings, return_by_time: '' })}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+                          title="Clear"
+                        >
+                          <XIcon className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {seasonalReturnBy && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => setTempSettings({ ...tempSettings, return_by_time: seasonalReturnBy })}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-300/60 hover:bg-amber-100 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-400/25 dark:hover:bg-amber-500/25"
+                        >
+                          Use sunset ({seasonalReturnByLabel} · {getSeasonLabel()})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                    <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                      <Clock className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                       Lunch / Break Time (minutes)
                     </label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Added at the midpoint of each day's route</p>
-                    <div className="relative mt-2">
+                    <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Added at the midpoint of each day's route</p>
+                    <div className="relative mt-2.5">
                       <input
                         type="number"
                         min="0"
@@ -4480,29 +4944,28 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                           ...tempSettings,
                           lunch_break_minutes: parseInt(e.target.value) || 0,
                         })}
-                        className="w-full px-4 py-2 pr-8 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        className="w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 pr-8 text-sm font-medium tabular-nums text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
                       />
                       {(tempSettings.lunch_break_minutes ?? 0) > 0 && (
                         <button
+                          type="button"
                           onClick={() => setTempSettings({ ...tempSettings, lunch_break_minutes: 0 })}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
                           title="Clear"
                         >
-                          <XIcon className="w-3.5 h-3.5" />
+                          <XIcon className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
                   </div>
-                </div>
 
-                <div className="flex items-start gap-3">
-                  <div className="flex-1">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                      <Navigation className="inline w-4 h-4 mr-1" />
-                      Max Drive Time Per Day (minutes)
+                  <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 dark:border-gray-800 dark:bg-gray-800/40">
+                    <label className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 dark:text-white">
+                      <Navigation className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                      Max Drive Time Per Day
                     </label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Limits cumulative driving time per day. 0 = no limit.</p>
-                    <div className="relative mt-2">
+                    <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">Daily driving cap in minutes (0 = no limit)</p>
+                    <div className="relative mt-2.5">
                       <input
                         type="number"
                         min="0"
@@ -4513,203 +4976,173 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                           ...tempSettings,
                           max_drive_time_minutes: parseInt(e.target.value) || 0,
                         })}
-                        className="w-full px-4 py-2 pr-8 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        className="w-full min-w-0 max-w-full rounded-xl border border-gray-300 bg-white px-3 py-2 pr-8 text-sm font-medium tabular-nums text-gray-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-gray-700 dark:bg-gray-900 dark:text-white dark:focus:border-blue-400"
                       />
                       {(tempSettings.max_drive_time_minutes ?? 0) > 0 && (
                         <button
-                          onClick={() => setTempSettings({ ...tempSettings, max_drive_time_minutes: 0 })}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
-                          title="Clear"
-                        >
-                          <XIcon className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-start gap-3">
-                  <div className="flex-1">
-                    <label className="text-sm font-medium text-gray-700 dark:text-gray-200 cursor-pointer">
-                      <Home className="inline w-4 h-4 mr-1" />
-                      Return to Home Base By
-                    </label>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">Hard deadline for arriving back at home base — return drive is included. Leave empty for no limit.</p>
-                    {seasonalReturnBy && (
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                        Today's sunset at your home base: {seasonalReturnByLabel} ({getSeasonLabel()}).{' '}
-                        {/* A suggestion, not a pre-fill: a saved sunset time would freeze
-                            today's date into every future route. */}
-                        <button
                           type="button"
-                          onClick={() => setTempSettings({ ...tempSettings, return_by_time: seasonalReturnBy })}
-                          className="font-medium text-blue-600 hover:text-blue-800 underline dark:text-blue-400 dark:hover:text-blue-300"
-                        >
-                          Use sunset
-                        </button>
-                      </p>
-                    )}
-                    <div className="relative mt-2">
-                      <input
-                        type="time"
-                        value={tempSettings.return_by_time ?? ''}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          return_by_time: e.target.value || '',
-                        })}
-                        className="w-full px-4 py-2 pr-8 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                      />
-                      {(tempSettings.return_by_time ?? '') !== '' && (
-                        <button
-                          onClick={() => setTempSettings({ ...tempSettings, return_by_time: '' })}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
+                          onClick={() => setTempSettings({ ...tempSettings, max_drive_time_minutes: 0 })}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
                           title="Clear"
                         >
-                          <XIcon className="w-3.5 h-3.5" />
+                          <XIcon className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
                   </div>
                 </div>
-              </div>
+              </section>
 
-              <div className="border-t dark:border-gray-700 pt-4">
-                <button
-                  onClick={() => setShowAdvanced(!showAdvanced)}
-                  className="flex items-center justify-between w-full text-left text-sm font-medium text-gray-700 dark:text-gray-200 hover:text-blue-600 transition-colors"
-                >
-                  <span>Advanced Clustering Options</span>
-                  {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                </button>
+              {/* Advanced Clustering Options */}
+              {(() => {
+                const t = tempSettings.clustering_tightness ?? 0.75;
+                const b = tempSettings.cluster_balance_weight ?? 0.35;
+                const isPreset = (pt: number, pb: number) => Math.abs(t - pt) < 0.05 && Math.abs(b - pb) < 0.05;
+                const activePresetLabel = isPreset(0.8, 0.3)
+                  ? 'Tight Loops'
+                  : isPreset(0.65, 0.5)
+                    ? 'Balanced'
+                    : isPreset(0.3, 0.8)
+                      ? 'Even Days'
+                      : isPreset(0.9, 0.1)
+                        ? 'Minimal Driving'
+                        : `${Math.round(t * 100)}% / ${Math.round(b * 100)}%`;
 
-                {showAdvanced && (
-                  <div className="mt-4 space-y-4">
-                    <div>
-                      <label className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                        <span>Geographic Clustering Tightness: {((tempSettings.clustering_tightness ?? 0.75) * 100).toFixed(0)}%</span>
-                        <div className="relative group">
-                          <Info className="w-4 h-4 text-gray-400 cursor-help" />
-                          <div className="absolute left-0 bottom-full mb-2 hidden group-hover:block w-64 p-3 bg-gray-900 text-white text-xs rounded-lg shadow-lg z-10">
-                            Controls how geographically tight clusters are. Lower values create looser clusters that spread facilities further apart. Higher values create tighter clusters with facilities closer together.
+                return (
+                  <div className="rounded-xl border border-gray-200/80 bg-gray-50/50 dark:border-gray-800 dark:bg-gray-800/40">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvanced(!showAdvanced)}
+                      className="flex min-h-11 w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-semibold text-gray-700 transition-colors hover:text-gray-900 dark:text-gray-200 dark:hover:text-white"
+                      aria-expanded={showAdvanced}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Settings className="h-4 w-4 text-gray-400 dark:text-gray-500" />
+                        <span>Advanced Clustering Options</span>
+                      </span>
+                      <span className="flex items-center gap-2">
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-gray-600 ring-1 ring-gray-200/80 dark:bg-gray-800 dark:text-gray-300 dark:ring-gray-700">
+                          {activePresetLabel}
+                        </span>
+                        {showAdvanced ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
+                      </span>
+                    </button>
+
+                    {showAdvanced && (
+                      <div className="space-y-4 border-t border-gray-200/70 px-4 py-4 dark:border-gray-800">
+                        <div>
+                          <p className="mb-2 text-xs font-semibold text-gray-600 dark:text-gray-300">Quick Presets</p>
+                          <div className="flex flex-wrap gap-2">
+                            {[
+                              { label: 'Tight Loops', t: 0.8, b: 0.3 },
+                              { label: 'Balanced', t: 0.65, b: 0.5 },
+                              { label: 'Even Days', t: 0.3, b: 0.8 },
+                              { label: 'Minimal Driving', t: 0.9, b: 0.1 },
+                            ].map(preset => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: preset.t, cluster_balance_weight: preset.b })}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                                  isPreset(preset.t, preset.b)
+                                    ? 'bg-blue-600 text-white shadow-sm'
+                                    : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
                           </div>
                         </div>
-                      </label>
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.1"
-                        value={tempSettings.clustering_tightness ?? 0.75}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          clustering_tightness: parseFloat(e.target.value),
-                        })}
-                        className="w-full h-2 bg-gray-200 dark:bg-gray-600 rounded-lg appearance-none cursor-pointer"
-                      />
-                      <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400 mt-1">
-                        <span>Looser</span>
-                        <span>Balanced</span>
-                        <span>Tighter</span>
+
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+                              <span>Geographic Tightness</span>
+                              <span className="tabular-nums text-blue-600 dark:text-blue-400">{(t * 100).toFixed(0)}%</span>
+                            </label>
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={t}
+                              onChange={(e) => setTempSettings({
+                                ...tempSettings,
+                                clustering_tightness: parseFloat(e.target.value),
+                              })}
+                              className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-gray-200 accent-blue-600 dark:bg-gray-700"
+                            />
+                            <div className="mt-1 flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
+                              <span>Looser</span>
+                              <span>Balanced</span>
+                              <span>Tighter</span>
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+                              <span>Day Balance Weight</span>
+                              <span className="tabular-nums text-blue-600 dark:text-blue-400">{(b * 100).toFixed(0)}%</span>
+                            </label>
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={b}
+                              onChange={(e) => setTempSettings({
+                                ...tempSettings,
+                                cluster_balance_weight: parseFloat(e.target.value),
+                              })}
+                              className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-gray-200 accent-blue-600 dark:bg-gray-700"
+                            />
+                            <div className="mt-1 flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
+                              <span>Geography</span>
+                              <span>Balanced</span>
+                              <span>Even Days</span>
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-
-                    <div>
-                      <label className="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                        <span>Cluster Balance Weight: {((tempSettings.cluster_balance_weight ?? 0.35) * 100).toFixed(0)}%</span>
-                        <div className="relative group">
-                          <Info className="w-4 h-4 text-gray-400 cursor-help" />
-                          <div className="absolute left-0 bottom-full mb-2 hidden group-hover:block w-64 p-3 bg-gray-900 text-white text-xs rounded-lg shadow-lg z-10">
-                            Controls the balance between geographic proximity and even distribution. Lower values prioritize keeping facilities geographically close. Higher values prioritize evenly distributing facilities across days.
-                          </div>
-                        </div>
-                      </label>
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.1"
-                        value={tempSettings.cluster_balance_weight ?? 0.35}
-                        onChange={(e) => setTempSettings({
-                          ...tempSettings,
-                          cluster_balance_weight: parseFloat(e.target.value),
-                        })}
-                        className="w-full h-2 bg-gray-200 dark:bg-gray-600 rounded-lg appearance-none cursor-pointer"
-                      />
-                      <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400 mt-1">
-                        <span>Geography</span>
-                        <span>Balanced</span>
-                        <span>Even Days</span>
-                      </div>
-                    </div>
-
-                    {(() => {
-                      const t = tempSettings.clustering_tightness ?? 0.75;
-                      const b = tempSettings.cluster_balance_weight ?? 0.35;
-                      const isPreset = (pt: number, pb: number) => Math.abs(t - pt) < 0.05 && Math.abs(b - pb) < 0.05;
-                      const activeClass = "px-3 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors font-medium";
-                      const inactiveClass = "px-3 py-1 text-xs bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 rounded hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors";
-                      return (
-                        <div className="bg-gray-50 dark:bg-gray-700/50 border border-gray-200 dark:border-gray-600 rounded-lg p-3">
-                          <p className="text-xs font-medium text-gray-700 dark:text-gray-200 mb-2">Quick Presets</p>
-                          <div className="flex gap-2 flex-wrap">
-                            <button
-                              onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.8, cluster_balance_weight: 0.3 })}
-                              className={isPreset(0.8, 0.3) ? activeClass : inactiveClass}
-                            >
-                              Tight Loops
-                            </button>
-                            <button
-                              onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.65, cluster_balance_weight: 0.5 })}
-                              className={isPreset(0.65, 0.5) ? activeClass : inactiveClass}
-                            >
-                              Balanced
-                            </button>
-                            <button
-                              onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.3, cluster_balance_weight: 0.8 })}
-                              className={isPreset(0.3, 0.8) ? activeClass : inactiveClass}
-                            >
-                              Even Days
-                            </button>
-                            <button
-                              onClick={() => setTempSettings({ ...tempSettings, clustering_tightness: 0.9, cluster_balance_weight: 0.1 })}
-                              className={isPreset(0.9, 0.1) ? activeClass : inactiveClass}
-                            >
-                              Minimal Driving
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })()}
+                    )}
                   </div>
-                )}
-              </div>
-
+                );
+              })()}
             </div>
 
-            <div className="p-4 sm:p-6 border-t border-gray-200/60 dark:border-gray-700/60 flex flex-col-reverse sm:flex-row gap-2.5 sm:gap-3">
-              <button
-                onClick={() => {
-                  setShowRefreshOptions(false);
-                  setShowAdvanced(false);
-                }}
-                className="px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 sm:border-transparent text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleRefreshTimesOnly}
-                className="flex-1 px-4 sm:px-6 py-2.5 bg-gradient-to-r from-blue-600 to-blue-700 text-white rounded-xl hover:from-blue-700 hover:to-blue-800 transition-all font-medium text-sm sm:text-base shadow-[0_2px_8px_rgba(59,130,246,0.3)]"
-                title="Quickly update times without regenerating routes"
-              >
-                Apply & Refresh Times
-              </button>
-              <button
-                onClick={handleRefreshWithSettings}
-                className="flex-1 px-4 sm:px-6 py-2.5 bg-green-600 text-white rounded-xl hover:bg-green-700 transition-colors font-medium text-sm sm:text-base shadow-sm"
-                title="Fully re-optimize routes with new constraints"
-              >
-                Apply & Re-optimize
-              </button>
+            {/* Footer */}
+            <div className="shrink-0 border-t border-gray-200/80 bg-gray-50/70 px-4 py-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] dark:border-gray-800 dark:bg-gray-800/50 sm:px-6">
+              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowRefreshOptions(false);
+                    setShowAdvanced(false);
+                  }}
+                  className="min-h-11 rounded-xl border border-gray-300 bg-white px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 dark:hover:text-white sm:mr-auto"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefreshTimesOnly}
+                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-blue-300 bg-blue-50/60 px-4 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100/80 dark:border-blue-500/40 dark:bg-blue-500/10 dark:text-blue-300 dark:hover:bg-blue-500/20"
+                  title="Keep current days & stop order, and recalculate arrival/departure times only"
+                >
+                  <Clock className="h-4 w-4" />
+                  Refresh schedule only
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRefreshWithSettings}
+                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-500"
+                  title="Fully re-optimize routes with new constraints"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  Re-optimize route
+                </button>
+              </div>
             </div>
           </div>
         </div>
