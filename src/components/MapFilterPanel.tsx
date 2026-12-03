@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { SlidersHorizontal, X } from 'lucide-react';
 import {
   isMapFilterActive,
@@ -31,6 +32,8 @@ export interface MapFilterPanelProps {
   totalMappedFacilitiesCount: number;
   onRouteFilteredFacilities?: () => void;
   isFullScreen?: boolean;
+  /** Leaflet control container to render the toggle into, so it stacks with the map controls. */
+  toggleContainer?: HTMLElement | null;
 }
 
 const BUCKET_ORDER: MapComplianceBucket[] = [
@@ -68,6 +71,7 @@ export function MapFilterPanel({
   totalMappedFacilitiesCount,
   onRouteFilteredFacilities,
   isFullScreen = false,
+  toggleContainer = null,
 }: MapFilterPanelProps) {
   const [isEditingDueSoon, setIsEditingDueSoon] = useState(false);
   const [dueSoonDraft, setDueSoonDraft] = useState(String(filter.dueSoonDays));
@@ -234,8 +238,7 @@ export function MapFilterPanel({
     }
   };
 
-  return (
-    <>
+  const toggleButton = (
       <button
         type="button"
         onClick={e => {
@@ -248,7 +251,7 @@ export function MapFilterPanel({
         aria-label="Toggle map filters"
         aria-expanded={isOpen}
         title="Map Filters"
-        className={`absolute left-2.5 top-[9.5rem] z-[520] flex h-11 w-11 items-center justify-center rounded-lg border shadow-md transition-colors ${
+        className={`${toggleContainer ? 'relative' : 'absolute left-2.5 top-[9.5rem] z-[520]'} flex h-11 w-11 items-center justify-center rounded-lg border shadow-md transition-colors ${
           isOpen || filterActive
             ? 'border-blue-600 bg-blue-600 text-white hover:border-blue-500 hover:bg-blue-500 dark:border-blue-500 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
             : 'border-gray-300 bg-white text-gray-700 hover:border-blue-500 hover:text-blue-600 dark:border-gray-600 dark:bg-gray-800 dark:text-white dark:hover:border-blue-400 dark:hover:text-blue-400'
@@ -262,6 +265,11 @@ export function MapFilterPanel({
           />
         )}
       </button>
+  );
+
+  return (
+    <>
+      {toggleContainer ? createPortal(toggleButton, toggleContainer) : toggleButton}
 
       {isOpen && (
         <div

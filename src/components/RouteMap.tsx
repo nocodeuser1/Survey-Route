@@ -3,7 +3,7 @@ import ModalPortal from './ModalPortal';
 import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import 'leaflet-rotate';
-import { Square, Route, RefreshCw, Navigation, MapPin, Search, X, Menu, Building2, Navigation2, UserCog, CheckCircle, CheckSquare, Maximize2, Car, Crosshair, Home, SlidersHorizontal, Layers, ListFilter } from 'lucide-react';
+import { Square, Route, RefreshCw, Navigation, MapPin, Search, X, Menu, Building2, Navigation2, UserCog, CheckCircle, CheckSquare, Maximize2, Minimize2, Car, Crosshair, Home, SlidersHorizontal, Layers, ListFilter } from 'lucide-react';
 import { OptimizationResult } from '../services/routeOptimizer';
 import { HomeBase, supabase, UserSettings, Inspection, Facility, PlanRouteRunStop, RouteStatusScope, LDARLeak, SPCCPlan, LDARFacilityInventory } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
@@ -444,6 +444,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
   const frameFacilityPointsRef = useRef<L.LatLng[]>([]);
   const homeOverviewRef = useRef(false);
   const [frameControlContainer, setFrameControlContainer] = useState<HTMLElement | null>(null);
+  const [filterControlContainer, setFilterControlContainer] = useState<HTMLElement | null>(null);
   const [frameCoverage, setFrameCoverage] = useState({ facilities: false, home: false, hasFacilities: false, hasHome: false, homeOverview: false });
   const homeMarkerRef = useRef<L.Marker | null>(null);
   const initialLoadRef = useRef(true);
@@ -1454,6 +1455,20 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         },
       });
       new framingControl().addTo(mapRef.current);
+
+      // The filter toggle joins the same Leaflet stack so it always sits below
+      // the framing buttons instead of guessing a fixed pixel offset.
+      const filterToggleControl = L.Control.extend({
+        options: { position: 'topleft' },
+        onAdd: function () {
+          const container = L.DomUtil.create('div', 'leaflet-control map-filter-toggle-control');
+          L.DomEvent.disableClickPropagation(container);
+          L.DomEvent.disableScrollPropagation(container);
+          setFilterControlContainer(container);
+          return container;
+        },
+      });
+      new filterToggleControl().addTo(mapRef.current);
 
       // Add zoom event handler to force polyline updates during zoom and track zoom level
       // This fixes the issue where routes don't scale properly during zoom animations
@@ -4382,7 +4397,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           onTouchStart={(e) => e.stopPropagation()}
           className={`${
             isFullScreen
-              ? 'absolute bottom-24 left-16 sm:left-40 z-[515]'
+              ? 'absolute bottom-24 left-16 z-[515]'
               : 'absolute bottom-3 left-2.5 z-[515]'
           } inline-flex items-center rounded-lg border border-gray-300/90 bg-white/95 p-0.5 shadow-lg backdrop-blur-md dark:border-gray-600 dark:bg-gray-900/95`}
         >
@@ -4468,6 +4483,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           filteredFacilitiesCount={visibleMappedFacilities.length}
           totalMappedFacilitiesCount={mappedEligibleFacilities.length}
           isFullScreen={isFullScreen}
+          toggleContainer={filterControlContainer}
           onRouteFilteredFacilities={
             onAddFacilitiesToRoute || onAddFacilityToRoute
               ? async () => {
@@ -5056,11 +5072,10 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
               type="button"
               onClick={exitFullscreenMap}
               aria-label="Exit fullscreen map"
-              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-red-700 bg-red-600 px-3 py-2 text-white shadow-lg transition-colors hover:bg-red-700 sm:px-4"
+              className="flex h-11 w-11 items-center justify-center rounded-lg border border-gray-300 bg-white text-gray-700 shadow-md transition-colors hover:border-blue-500 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-gray-600 dark:bg-gray-800 dark:text-white"
               title="Exit fullscreen map"
             >
-              <X className="h-4 w-4" />
-              <span className="hidden text-sm font-medium sm:inline">Exit Fullscreen</span>
+              <Minimize2 className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
 
