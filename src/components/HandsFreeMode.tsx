@@ -11,7 +11,9 @@ import {
   generateOfflineUuid,
   isOfflineNow,
   isOfflineOrNetworkError,
+  uploadSurveyPhotos,
 } from '../lib/offlineSyncEngine';
+import { unionSurveyPhotos, type SurveyPhotoEntry } from '../lib/surveyDataMerge';
 import { Camera as CapCamera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 
@@ -77,39 +79,6 @@ const BACK_COMMANDS = ['go back', 'previous', 'previous field', 'back', 'go to p
 function matchesCommand(text: string, commands: string[]): boolean {
   const lower = text.toLowerCase().trim();
   return commands.some(cmd => lower.includes(cmd));
-}
-
-// ─── Stored photo helpers ───────────────────────────────────────────────────
-
-interface StoredSurveyPhoto {
-  id?: string;
-  url?: string;
-  timestamp?: string;
-  [key: string]: unknown;
-}
-
-function surveyPhotoKey(photo: StoredSurveyPhoto): string {
-  if (photo.id) return `id:${photo.id}`;
-  // Photos saved before ids existed: timestamp plus a cheap fingerprint of the
-  // data URL (comparing whole multi-MB strings is wasteful).
-  const url = typeof photo.url === 'string' ? photo.url : '';
-  return `legacy:${photo.timestamp ?? ''}|${url.length}|${url.slice(-64)}`;
-}
-
-/** Earlier photos first, then the new ones not already stored (by photo id). */
-function mergeSurveyPhotos(base: unknown, incoming: StoredSurveyPhoto[]): StoredSurveyPhoto[] {
-  const merged: StoredSurveyPhoto[] = [];
-  const seen = new Set<string>();
-  const add = (photo: unknown) => {
-    if (!photo || typeof photo !== 'object') return;
-    const key = surveyPhotoKey(photo as StoredSurveyPhoto);
-    if (seen.has(key)) return;
-    seen.add(key);
-    merged.push(photo as StoredSurveyPhoto);
-  };
-  if (Array.isArray(base)) base.forEach(add);
-  incoming.forEach(add);
-  return merged;
 }
 
 // ─── Component ──────────────────────────────────────────────────────────────
@@ -674,8 +643,7 @@ export default function HandsFreeMode({
         field_id: string;
         value: unknown;
         hasValue: boolean;
-        newPhotos: StoredSurveyPhoto[];
-        photos?: unknown;
+        newPhotos: SurveyPhotoEntry[];
         completed_at: string;
       }> = [];
 
@@ -687,7 +655,9 @@ export default function HandsFreeMode({
         const hasPhotos = fd.photos.length > 0;
         if (!hasValue && !hasPhotos) continue;
 
-        const photoPayload = fd.photos.map(p => ({
+        // Base64 here; uploaded to the survey-photos bucket at save (or on
+        // offline replay), after which only the storage path is kept.
+        const photoPayload: SurveyPhotoEntry[] = fd.photos.map(p => ({
           id: p.id,
           url: p.dataUrl,
           caption: p.caption,
@@ -703,10 +673,6 @@ export default function HandsFreeMode({
           value: hasValue ? fd.value : (existing?.value ?? null),
           hasValue,
           newPhotos: hasPhotos ? photoPayload : [],
-          // Offline the queued write replaces the column, so it carries the
-          // photos already on the field (existingData includes queued saves)
-          // plus the new ones. Undefined leaves the stored photos untouched.
-          photos: hasPhotos ? mergeSurveyPhotos(existing?.photos, photoPayload) : undefined,
           completed_at: completedAt,
         });
       }
@@ -719,11 +685,14 @@ export default function HandsFreeMode({
           surveyTypeId: surveyType.id,
           surveyTypeName: surveyType.name,
           userId,
+          // Queued photos are added to whatever the field has when the queue
+          // replays (and to other queued saves), so only the new ones go here.
           entries: entriesToSave.map(item => ({
             existingId: item.existing?.id ?? null,
             field_id: item.field_id,
             value: item.value,
-            photos: item.photos,
+            keep_value: !item.hasValue,
+            photos: item.newPhotos.length > 0 ? item.newPhotos : undefined,
             completed_at: item.completed_at,
           })),
         });
@@ -737,12 +706,18 @@ export default function HandsFreeMode({
       }
 
       try {
+        const target = { accountId: facility.account_id || surveyType.account_id || '', facilityId: facility.id };
         for (const item of entriesToSave) {
+          // Upload first so the row stores storage paths. A network failure
+          // throws (the save is queued with the base64 below); a missing
+          // bucket keeps the base64 in the row, as before.
+          const newPhotos = item.newPhotos.length > 0 ? await uploadSurveyPhotos(item.newPhotos, target) : [];
+
           // Read the row as it is now (not the possibly stale list) so photos
           // added by a teammate or an earlier session are kept, and append.
           const { data: row, error: lookupError } = await supabase
             .from('facility_survey_data')
-            .select(item.newPhotos.length > 0 ? 'id, photos' : 'id')
+            .select(newPhotos.length > 0 ? 'id, photos' : 'id')
             .eq('facility_id', facility.id)
             .eq('survey_type_id', surveyType.id)
             .eq('field_id', item.field_id)
@@ -756,7 +731,7 @@ export default function HandsFreeMode({
               completed_at: item.completed_at,
             };
             if (item.hasValue) updateFields.value = item.value;
-            if (item.newPhotos.length > 0) updateFields.photos = mergeSurveyPhotos(currentRow.photos, item.newPhotos);
+            if (newPhotos.length > 0) updateFields.photos = unionSurveyPhotos(currentRow.photos, newPhotos);
             const { error } = await supabase
               .from('facility_survey_data')
               .update(updateFields)
@@ -770,7 +745,7 @@ export default function HandsFreeMode({
                 survey_type_id: surveyType.id,
                 field_id: item.field_id,
                 value: item.hasValue ? item.value : null,
-                photos: item.newPhotos.length > 0 ? item.newPhotos : null,
+                photos: newPhotos.length > 0 ? newPhotos : null,
                 completed_by: userId,
                 completed_at: item.completed_at,
               });

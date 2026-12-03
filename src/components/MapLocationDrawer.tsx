@@ -59,6 +59,9 @@ export interface MapLocationDrawerProps {
   onAddToRoute?: (facilityId: string) => void | Promise<void>;
   /** True while a route change is saving: move and add controls are disabled. */
   isRouteEditing?: boolean;
+  /** Inspection mode: whether the facility has a draft, and how many inspections it has. */
+  inspectionSummaryFor?: (facilityId: string) => { hasDraft: boolean; count: number };
+  onViewInspectionHistory?: (facility: Facility) => void;
 }
 
 function getBucketPillStyle(bucket: MapComplianceBucket): CSSProperties {
@@ -214,6 +217,8 @@ export function MapLocationDrawer({
   onNavigate,
   onAddToRoute,
   isRouteEditing = false,
+  inspectionSummaryFor,
+  onViewInspectionHistory,
 }: MapLocationDrawerProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedChips, setSelectedChips] = useState<Set<string>>(() => new Set());
@@ -505,6 +510,8 @@ export function MapLocationDrawer({
           onNavigate={onNavigate}
           onAddToRoute={onAddToRoute}
           isRouteEditing={isRouteEditing}
+          inspectionSummaryFor={inspectionSummaryFor}
+          onViewInspectionHistory={onViewInspectionHistory}
         />
       )}
     </aside>
@@ -537,6 +544,9 @@ interface FocusedUnitViewProps {
   onAddToRoute?: (facilityId: string) => void | Promise<void>;
   /** True while a route change is saving: move and add controls are disabled. */
   isRouteEditing?: boolean;
+  /** Inspection mode: whether the facility has a draft, and how many inspections it has. */
+  inspectionSummaryFor?: (facilityId: string) => { hasDraft: boolean; count: number };
+  onViewInspectionHistory?: (facility: Facility) => void;
 }
 
 function FocusedUnitView({
@@ -563,6 +573,8 @@ function FocusedUnitView({
   onNavigate,
   onAddToRoute,
   isRouteEditing = false,
+  inspectionSummaryFor,
+  onViewInspectionHistory,
 }: FocusedUnitViewProps) {
   const [showDayPicker, setShowDayPicker] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
@@ -610,12 +622,18 @@ function FocusedUnitView({
         ? 'Inspections'
         : 'Surveys';
 
+  const inspectionSummary = effectiveKind === 'spcc_inspection'
+    ? inspectionSummaryFor?.(selectedUnit.facility.id)
+    : undefined;
+
   const primaryActionLabel =
     effectiveKind === 'ldar'
       ? 'Log Survey'
       : effectiveKind === 'spcc_plan'
         ? 'Plan Details'
-        : 'Inspect';
+        : inspectionSummary
+          ? (inspectionSummary.hasDraft ? 'Continue Inspection' : 'Add Inspection')
+          : 'Inspect';
 
   const pathPdfUrl =
     selectedUnit.facility.ldar_observation_path_data?.annotated_pdf_url ||
@@ -888,6 +906,16 @@ function FocusedUnitView({
           >
             {primaryActionLabel}
           </button>
+
+          {inspectionSummary && inspectionSummary.count > 0 && onViewInspectionHistory && (
+            <button
+              type="button"
+              onClick={() => onViewInspectionHistory(selectedUnit.facility)}
+              className="min-h-9 inline-flex items-center justify-center rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700 transition-colors"
+            >
+              Inspection History ({inspectionSummary.count})
+            </button>
+          )}
 
           {canAccessLdar && (effectiveKind === 'ldar' || effectiveKind === 'all') && onLogNewLeak && (
             <button

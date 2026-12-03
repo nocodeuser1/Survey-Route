@@ -136,13 +136,15 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
     try {
       // Only this account's rows (via the survey type), explicit columns, and
       // paged with a stable order so PostgREST's 1,000-row cap can't silently
-      // cut the list. `photos` stays in the select: hands-free saves append to
-      // the photos already on a field, and offline saves can only do that from
-      // this list. Drop it once the offline flush appends on the server side.
+      // cut the list. `photos` is left out on purpose (legacy rows hold
+      // multi-MB base64): saves add photos against the row as it is on the
+      // server (online, and on offline replay), and no list view shows them.
+      // Rows here therefore have `photos` undefined unless a queued offline
+      // save adds some.
       const { data, error: dataError } = await fetchAllPages<FacilitySurveyData & { survey_types?: unknown }>(() =>
         supabase
           .from('facility_survey_data')
-          .select('id, facility_id, survey_type_id, field_id, value, photos, completed_by, completed_at, created_at, updated_at, survey_types!inner(account_id)')
+          .select('id, facility_id, survey_type_id, field_id, value, completed_by, completed_at, created_at, updated_at, survey_types!inner(account_id)')
           .eq('survey_types.account_id', accountId)
           .order('id') as unknown as { range(from: number, to: number): PromiseLike<{ data: (FacilitySurveyData & { survey_types?: unknown })[] | null; error: unknown }> },
       );

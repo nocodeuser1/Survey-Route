@@ -4804,7 +4804,9 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           onTouchStart={(e) => e.stopPropagation()}
           className={`${
             isFullScreen
-              ? 'absolute bottom-24 left-16 z-[515]'
+              // Phones: sit above the bottom button row (exit, drive mode,
+              // Find me), which otherwise covers Street/Topo at 320-390px.
+              ? 'absolute bottom-24 left-16 z-[515] max-sm:bottom-[calc(9rem+env(safe-area-inset-bottom))] max-sm:left-[calc(1rem+env(safe-area-inset-left))]'
               : 'absolute bottom-3 left-2.5 z-[515]'
           } inline-flex items-center rounded-lg border border-gray-300/90 bg-white/95 p-0.5 shadow-lg backdrop-blur-md dark:border-gray-600 dark:bg-gray-900/95`}
         >
@@ -5032,6 +5034,14 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
               setSurveyFacility(fac);
             }
           }}
+          inspectionSummaryFor={(facilityId) => {
+            const facInspections = inspectionsByFacilityId.get(facilityId) || [];
+            return {
+              hasDraft: facInspections.some(i => i.status === 'draft'),
+              count: facInspections.length,
+            };
+          }}
+          onViewInspectionHistory={(fac) => setInspectionsListFacility(fac)}
           onLogSurveyOrInspect={(fac, subName) => {
             if (effectiveKind === 'ldar' && canAccessLdarMode) {
               setLdarSurveySubFacilityName(subName ?? null);
@@ -5526,7 +5536,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           )}
 
           {(isLocating || locationTracking || locationError) && (
-            <div className="fixed bottom-[calc(9rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-[1000] max-w-[calc(100vw-2rem)] rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-lg dark:border-gray-600 dark:bg-gray-800 dark:text-white sm:max-w-sm">
+            <div className="fixed bottom-[calc(9rem+env(safe-area-inset-bottom))] max-sm:bottom-[calc(12rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-[1000] max-w-[calc(100vw-2rem)] rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 shadow-lg dark:border-gray-600 dark:bg-gray-800 dark:text-white sm:max-w-sm">
               {locationError ? (
                 <>
                   <p role="alert">{locationError}</p>

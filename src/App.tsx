@@ -3116,7 +3116,7 @@ function App() {
     }
   };
 
-  const handleGenerateRoutes = async (
+  const generateRoutesUnlocked = async (
     settings: UserSettings,
     persistenceMode: RoutePersistenceMode = 'new',
     facilitiesOverride?: Facility[],
@@ -3319,7 +3319,7 @@ function App() {
     }
   };
 
-  const handleCreateRouteFromSelection = async (
+  const createRouteFromSelectionUnlocked = async (
     facilityIds: string[],
     sourceSurveyType: string,
     persistenceMode: RoutePersistenceMode = 'new',
@@ -3672,6 +3672,34 @@ function App() {
       }
     });
   };
+
+  // Generate and re-optimize write the whole plan too, so they take the same
+  // route-edit lock as moves and adds: a move can no longer land in the
+  // middle of a re-plan and be overwritten by it (or the other way round).
+  // Replacing the current route needs it confirmed by the server first; a
+  // brand-new route does not.
+  const handleGenerateRoutes = async (
+    settings: UserSettings,
+    persistenceMode: RoutePersistenceMode = 'new',
+    facilitiesOverride?: Facility[],
+  ): Promise<boolean> => (
+    (await runRouteEdit(
+      () => generateRoutesUnlocked(settings, persistenceMode, facilitiesOverride),
+      { requireConfirmedRoute: persistenceMode === 'update-current' },
+    )) ?? false
+  );
+
+  const handleCreateRouteFromSelection = async (
+    facilityIds: string[],
+    sourceSurveyType: string,
+    persistenceMode: RoutePersistenceMode = 'new',
+    settingsOverride?: UserSettings,
+  ): Promise<boolean> => (
+    (await runRouteEdit(
+      () => createRouteFromSelectionUnlocked(facilityIds, sourceSurveyType, persistenceMode, settingsOverride),
+      { requireConfirmedRoute: persistenceMode === 'update-current' },
+    )) ?? false
+  );
 
   const regenerateCurrentRouteScope = async (settings: UserSettings): Promise<boolean> => {
     // Callers reach here after awaiting a settings read; use the stop list as
@@ -4041,7 +4069,7 @@ function App() {
         setError('No current route to add to — generate a route first.');
         return false;
       }
-      return handleCreateRouteFromSelection(Array.from(new Set(facilityIds)), surveyType, 'update-current');
+      return createRouteFromSelectionUnlocked(Array.from(new Set(facilityIds)), surveyType, 'update-current');
     }
 
     // A stop whose facility was deleted can't be matched when the plan is
@@ -4078,7 +4106,7 @@ function App() {
       )
     );
     if (replanEverything || !settings) {
-      return handleCreateRouteFromSelection(mergedIds, surveyType, 'update-current');
+      return createRouteFromSelectionUnlocked(mergedIds, surveyType, 'update-current');
     }
 
     const newRecords = facilitiesStateRef.current.filter(facility => newIds.includes(facility.id));

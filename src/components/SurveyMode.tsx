@@ -143,6 +143,10 @@ interface FacilityWithDistance extends Facility {
   routeFocus?: boolean;
   /** Route Order with a fix: done stops before routeFocus, listed last and dimmed. */
   routeEarlier?: boolean;
+  /** Route Order with a fix and off-route shown: the one nearest off-route
+   *  site that still needs work, listed first because it is nearer than the
+   *  route's next stop. Styled neutral so the route stop stays the main step. */
+  routeNearby?: boolean;
 }
 
 type FilterType = 'all' | 'incomplete' | 'completed' | 'expired' | 'draft';
@@ -303,10 +307,20 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   // calendar day (expiring/expired flips at midnight on the next render).
   const statusDay = new Date().toDateString();
   const facilityStatusById = useMemo(() => {
-    const map = new Map<string, { status: InspectionDisplayStatus; routeModel: RouteStatusRenderModel }>();
+    const map = new Map<string, {
+      status: InspectionDisplayStatus;
+      routeModel: RouteStatusRenderModel;
+      /** Off-route sites only: not done by the same test a route stop uses
+       *  (showRouteCheck), judged on compliance since off-route sites have
+       *  no run stop. Feeds the Route Order "Nearby" suggestion. */
+      offRouteNeedsWork?: boolean;
+    }>();
     for (const facility of facilities) {
       const routeModel = computeFacilityRouteRenderModel(facility);
-      map.set(facility.id, { status: computeInspectionStatus(facility, routeModel), routeModel });
+      const offRouteNeedsWork = isCustomRouteActive && !routeFacilityIdSet.has(facility.id)
+        ? !computeFacilityRouteRenderModel(facility, { complianceOnly: true }).showRouteCheck
+        : undefined;
+      map.set(facility.id, { status: computeInspectionStatus(facility, routeModel), routeModel, offRouteNeedsWork });
     }
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -344,7 +358,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   const facilitiesWithDistance = useMemo(
     () => sortFacilitiesWithDistance(facilitiesWithDistanceBase),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [facilitiesWithDistanceBase, sortBy, currentPosition, facilityStatusById, routePositionById],
+    [facilitiesWithDistanceBase, sortBy, currentPosition, facilityStatusById, routePositionById, isCustomRouteActive, showOffRoute, routeFacilityIdSet],
   );
 
   // Per-facility SPCC plan rows (multi-berm). Loaded once; the per-row
@@ -967,11 +981,34 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         const routeCount = sorted.findIndex(f => !routePositionById.has(f.id));
         const routeEnd = routeCount === -1 ? sorted.length : routeCount;
         const focusIdx = sorted.findIndex((f, i) => i < routeEnd && !getFacilityRouteRenderModel(f).showRouteCheck);
-        if (focusIdx === -1) break;
+
+        // With off-route sites shown, the one nearest off-route site that
+        // still needs work goes first if it is nearer than the route's next
+        // stop (or the route has no stop left). The tail is already nearest
+        // first, so the first match wins and the scan stops once a site is
+        // no nearer than the next stop. Only one is promoted.
+        let nearbyIdx = -1;
+        if (isCustomRouteActive && showOffRoute) {
+          const focusDistance = focusIdx === -1 ? Infinity : sorted[focusIdx].distance;
+          for (let i = routeEnd; i < sorted.length; i++) {
+            const f = sorted[i];
+            if (!(f.distance < focusDistance)) break;
+            if (!routeFacilityIdSet.has(f.id) && facilityStatusById.get(f.id)?.offRouteNeedsWork) {
+              nearbyIdx = i;
+              break;
+            }
+          }
+        }
+        const nearby = nearbyIdx === -1 ? [] : [{ ...sorted[nearbyIdx], routeNearby: true }];
+        const tail = nearbyIdx === -1
+          ? sorted.slice(routeEnd)
+          : [...sorted.slice(routeEnd, nearbyIdx), ...sorted.slice(nearbyIdx + 1)];
+
+        if (focusIdx === -1) return [...nearby, ...sorted.slice(0, routeEnd), ...tail];
         const remaining = sorted.slice(focusIdx, routeEnd);
         remaining[0] = { ...remaining[0], routeFocus: true };
         const earlier = sorted.slice(0, focusIdx).map(f => ({ ...f, routeEarlier: true }));
-        return [...remaining, ...earlier, ...sorted.slice(routeEnd)];
+        return [...nearby, ...remaining, ...earlier, ...tail];
       }
     }
 
@@ -1012,7 +1049,12 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     return resolveInspectionDisplayStatus(lifecycleStatus, currentRouteStatus);
   }
 
-  function computeFacilityRouteRenderModel(facility: Facility): RouteStatusRenderModel {
+  /** complianceOnly: judge the site as if it were a route stop with no
+   *  initialized runs, i.e. on compliance alone. Used for off-route sites,
+   *  which have no run stop, so "done" means the same thing it does for a
+   *  route stop before a run exists. */
+  function computeFacilityRouteRenderModel(facility: Facility, opts?: { complianceOnly?: boolean }): RouteStatusRenderModel {
+    const complianceOnly = opts?.complianceOnly ?? false;
     const facilityInspections = inspectionsFor(facility.id);
     const planStatus = getSPCCPlanStatus(facility);
     const includeLdar = viewMode === 'ldar' || canAccessLdarMode;
@@ -1027,10 +1069,10 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
             : 'all';
     return getRouteStatusRenderModel({
       surveyTypeKind: kind,
-      isCurrentRouteStop: !routeFacilityIds || routeFacilityIdSet.has(facility.id),
-      inspectionRunInitialized: routeStatusRunInitialized?.spcc_inspection ?? false,
-      planRunInitialized: routeStatusRunInitialized?.spcc_plan ?? false,
-      ldarRunInitialized: includeLdar ? (routeStatusRunInitialized?.ldar ?? false) : false,
+      isCurrentRouteStop: complianceOnly || !routeFacilityIds || routeFacilityIdSet.has(facility.id),
+      inspectionRunInitialized: complianceOnly ? false : (routeStatusRunInitialized?.spcc_inspection ?? false),
+      planRunInitialized: complianceOnly ? false : (routeStatusRunInitialized?.spcc_plan ?? false),
+      ldarRunInitialized: includeLdar && !complianceOnly ? (routeStatusRunInitialized?.ldar ?? false) : false,
       inspectionStop: routeStatusStopsByScope?.spcc_inspection.get(facility.id),
       planStop: routeStatusStopsByScope?.spcc_plan.get(facility.id) ?? planRouteStopsByFacilityId?.get(facility.id),
       ldarStop: includeLdar ? routeStatusStopsByScope?.ldar?.get(facility.id) : undefined,
@@ -1245,6 +1287,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       : facilitiesWithDistance.filter(f => getInspectionStatus(f) === 'draft').length;
 
   const routeFocusFacility = sortBy === 'route' ? facilitiesWithDistance.find(f => f.routeFocus) : undefined;
+  const hasRouteNearby = sortBy === 'route' && !!facilitiesWithDistance[0]?.routeNearby;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 transition-colors duration-200">
@@ -1424,8 +1467,10 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                 <p className="text-xs font-semibold text-green-900 dark:text-green-100">Sorted by Route Order</p>
                 <p className="text-[10px] text-green-700 dark:text-green-200">
                   {routeFocusFacility?.day && routeFocusFacility.routeOrderNumber
-                    ? `Starting at Day ${routeFocusFacility.day}, stop ${routeFocusFacility.routeOrderNumber} (first stop not done yet). Earlier stops are listed after, dimmed.`
-                    : 'Sites shown in planned day and stop order'}
+                    ? `${hasRouteNearby ? 'A nearer site not on the route is listed first. Next stop is' : 'Starting at'} Day ${routeFocusFacility.day}, stop ${routeFocusFacility.routeOrderNumber} (first stop not done yet). Earlier stops are listed after, dimmed.`
+                    : hasRouteNearby
+                      ? 'A nearby site not on the route is listed first, then planned day and stop order'
+                      : 'Sites shown in planned day and stop order'}
                 </p>
               </div>
             </div>
@@ -1504,6 +1549,11 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
               const facilityInspections = inspectionsFor(facility.id);
               const latestInspection = facilityInspections[0];
               const isEarlierRouteStop = sortBy === 'route' && !!facility.routeEarlier;
+              const isRouteNearby = sortBy === 'route' && !!facility.routeNearby;
+              // When a nearby off-route site sits above it, the route's next
+              // stop gets a ring in its day colour so it still reads as the
+              // main next step.
+              const isEmphasizedRouteFocus = hasRouteNearby && sortBy === 'route' && !!facility.routeFocus;
               const facilityPlans = plansByFacility[facility.id] || [];
               // "On route" only matters when a custom route is active. Without
               // one, treat every visible facility as on-route (no badge). With
@@ -1527,9 +1577,15 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
               //   - Otherwise: existing completion-state border.
               let cardBorderClass: string;
               let cardBgClass = 'bg-white dark:bg-gray-800';
-              if (isOffRoute) {
+              if (isRouteNearby) {
+                // Neutral, not dimmed: worth a look, but not a route stop.
+                cardBorderClass = 'border border-gray-400 dark:border-gray-500';
+                cardBgClass = 'bg-gray-50 dark:bg-gray-800/60';
+              } else if (isOffRoute) {
                 cardBorderClass = 'border border-dashed border-gray-300 dark:border-gray-600';
                 cardBgClass = 'bg-gray-50 dark:bg-gray-800/60';
+              } else if (isEmphasizedRouteFocus) {
+                cardBorderClass = 'border-2 border-green-600 dark:border-green-500';
               } else if (isOnRouteHighlighted) {
                 cardBorderClass = 'border-2 border-emerald-500';
               } else {
@@ -1546,7 +1602,10 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                   onClick={() => {
                     if (!isSelected) setSelectedFacilityId(facility.id);
                   }}
-                  className={`${cardBgClass} rounded-lg shadow-sm hover:shadow-md transition-all cursor-pointer ${cardBorderClass} ${isEarlierRouteStop ? 'opacity-60' : isOffRoute ? 'opacity-90' : ''}`}
+                  className={`${cardBgClass} rounded-lg shadow-sm hover:shadow-md transition-all cursor-pointer ${cardBorderClass} ${isEarlierRouteStop ? 'opacity-60' : isOffRoute && !isRouteNearby ? 'opacity-90' : ''}`}
+                  style={isEmphasizedRouteFocus && facility.day
+                    ? { borderColor: getRouteDayColor(facility.day), boxShadow: `0 0 0 2px ${getRouteDayColor(facility.day)}33` }
+                    : undefined}
                 >
                   <div className="p-3">
                     <div className="flex items-start gap-3">
@@ -1617,7 +1676,13 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                               Earlier Stop
                             </span>
                           )}
-                          {isCustomRouteActive && isOffRoute && (
+                          {isRouteNearby && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 border border-gray-300 dark:border-gray-600">
+                              <MapPin className="w-2.5 h-2.5" />
+                              Nearby · not on route
+                            </span>
+                          )}
+                          {isCustomRouteActive && isOffRoute && !isRouteNearby && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600">
                               <MapPin className="w-2.5 h-2.5" />
                               Off Route
