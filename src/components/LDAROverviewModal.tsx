@@ -17,6 +17,7 @@ import {
   Route,
   CloudOff,
   Upload,
+  FileText,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import { fetchAllPages } from '../lib/fetchAllPages';
@@ -37,6 +38,7 @@ import {
 } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import { useAccount } from '../contexts/AccountContext';
+import { useAuth } from '../contexts/AuthContext';
 import {
   getFacilityLdarCompliance,
   LDAR_FREQUENCY_LABELS,
@@ -94,6 +96,9 @@ export default function LDAROverviewModal({
   const { darkMode } = useDarkMode();
   const { isAgencyAdmin, accountRole } = useAccount();
   const canApproveDor = isAgencyAdmin || accountRole === 'account_admin';
+  const isAccountAdmin = canApproveDor;
+  const { supabaseUser } = useAuth();
+  const authUserId = supabaseUser?.id ?? null;
 
   const [activeTab, setActiveTab] = useState<'insights' | 'leaks' | 'dor' | 'calendar' | 'certifications'>(
     initialTab,
@@ -160,6 +165,11 @@ export default function LDAROverviewModal({
   const [editingLeak, setEditingLeak] = useState<LDARLeak | null>(null);
   const [leakInitialSection, setLeakInitialSection] = useState<'details' | 'repair' | 'confirm' | 'dor'>('details');
   const [showSurveyModal, setShowSurveyModal] = useState(false);
+  const [editingSurvey, setEditingSurvey] = useState<LDARSurvey | null>(null);
+  const [confirmDeleteDraftId, setConfirmDeleteDraftId] = useState<string | null>(null);
+  const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
+  const [reviewedPadIds, setReviewedPadIds] = useState<string[]>([]);
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
 
   useEffect(() => {
@@ -254,6 +264,79 @@ export default function LDAROverviewModal({
       // Keep local cached records already displayed above.
     } finally {
       setLoading(false);
+    }
+  };
+
+  // Draft surveys: saved but not submitted. A user sees their own; account
+  // admins see everyone's and can finish or delete them. (The database
+  // enforces the same rule once the draft-visibility migration is applied.)
+  const draftSurveys = useMemo(
+    () =>
+      surveys
+        .filter(s => s.status === 'draft')
+        .filter(s => isAccountAdmin || !s.created_by || s.created_by === authUserId),
+    [surveys, isAccountAdmin, authUserId],
+  );
+
+  const handleDeleteDraft = async (draft: LDARSurvey) => {
+    setDraftBusyId(draft.id);
+    setActionError(null);
+    try {
+      const { error: delErr } = await supabase
+        .from('ldar_surveys')
+        .delete()
+        .eq('id', draft.id)
+        .eq('status', 'draft');
+      if (delErr) throw delErr;
+      setSurveys(prev => prev.filter(s => s.id !== draft.id));
+      setConfirmDeleteDraftId(null);
+    } catch (err) {
+      setActionError(
+        isOfflineOrNetworkError(err)
+          ? 'You are offline. Delete the draft when you are back online.'
+          : `Could not delete the draft${err && typeof err === 'object' && 'message' in err ? `: ${(err as { message: string }).message}` : '.'}`,
+      );
+    } finally {
+      setDraftBusyId(null);
+    }
+  };
+
+  // Pads that are active here but that the source system (LeakTracker)
+  // lists as deactivated: someone should decide which is right.
+  const statusReviewPads = useMemo(
+    () =>
+      facilities.filter(
+        f =>
+          f.status !== 'sold' &&
+          /deactiv/i.test(f.ldar_external_status || '') &&
+          !(f.ldar_source_metadata as { status_reviewed_at?: string } | null | undefined)?.status_reviewed_at &&
+          !reviewedPadIds.includes(f.id),
+      ),
+    [facilities, reviewedPadIds],
+  );
+
+  const handleMarkStatusReviewed = async (f: Facility) => {
+    setReviewBusyId(f.id);
+    setActionError(null);
+    try {
+      const { error: updErr } = await supabase
+        .from('facilities')
+        .update({
+          ldar_source_metadata: {
+            ...((f.ldar_source_metadata as Record<string, unknown> | null) || {}),
+            status_reviewed_at: new Date().toISOString(),
+          },
+        })
+        .eq('id', f.id);
+      if (updErr) throw updErr;
+      setReviewedPadIds(prev => [...prev, f.id]);
+      onFacilitiesChanged?.();
+    } catch (err) {
+      setActionError(
+        `Could not save the review${err && typeof err === 'object' && 'message' in err ? `: ${(err as { message: string }).message}` : '.'}`,
+      );
+    } finally {
+      setReviewBusyId(null);
     }
   };
 
@@ -999,6 +1082,147 @@ export default function LDAROverviewModal({
                         ))}
                       </select>
                     </div>
+
+                    {/* Waiting on someone: status conflicts and unfinished drafts */}
+                    {statusReviewPads.length > 0 && (
+                      <div
+                        className={`rounded-xl border p-4 space-y-3 ${
+                          darkMode ? 'border-amber-500/30 bg-amber-500/[0.06]' : 'border-amber-300 bg-amber-50'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-500" />
+                          <div>
+                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {statusReviewPads.length} active pad{statusReviewPads.length === 1 ? '' : 's'} to review
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                              LeakTracker lists {statusReviewPads.length === 1 ? 'this pad' : 'these pads'} as
+                              deactivated, but {statusReviewPads.length === 1 ? 'it is' : 'they are'} active here and
+                              still on a survey schedule. Keep a pad active if you still survey it; otherwise open it
+                              and mark it sold.
+                            </p>
+                          </div>
+                        </div>
+                        <ul className={`divide-y ${darkMode ? 'divide-white/[0.07]' : 'divide-amber-200/70'}`}>
+                          {statusReviewPads.map(f => (
+                            <li key={f.id} className="py-2 flex items-center justify-between gap-3 flex-wrap">
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                                  {f.name}
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
+                                  {f.ldar_last_survey_date
+                                    ? `Last survey ${formatDate(f.ldar_last_survey_date)}`
+                                    : 'No survey on record'}
+                                  {f.ldar_next_survey_due ? ` · next due ${formatDate(f.ldar_next_survey_due)}` : ''}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {onOpenFacilityLdar && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenFacilityLdar(f)}
+                                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-xs font-semibold hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors"
+                                  >
+                                    Open pad
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={reviewBusyId === f.id}
+                                  onClick={() => void handleMarkStatusReviewed(f)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                                >
+                                  {reviewBusyId === f.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                  Keep active
+                                </button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {draftSurveys.length > 0 && (
+                      <div className={`${cardClass} space-y-3`}>
+                        <div className="flex items-start gap-2.5">
+                          <FileText className="w-4 h-4 mt-0.5 shrink-0 text-teal-500" />
+                          <div>
+                            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                              {draftSurveys.length} draft survey{draftSurveys.length === 1 ? '' : 's'}
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                              Saved but not submitted, so {draftSurveys.length === 1 ? 'it does' : 'they do'} not count
+                              toward a pad's schedule yet.
+                              {isAccountAdmin && ' As an admin you see every user\'s drafts and can finish or delete them.'}
+                            </p>
+                          </div>
+                        </div>
+                        <ul className={`divide-y ${darkMode ? 'divide-white/[0.07]' : 'divide-slate-200'}`}>
+                          {draftSurveys.map(d => {
+                            const fac = facilities.find(f => f.id === d.facility_id);
+                            const mine = !!authUserId && d.created_by === authUserId;
+                            return (
+                              <li key={d.id} className="py-2 flex items-center justify-between gap-3 flex-wrap">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                                    {fac?.name || 'Unknown pad'}
+                                  </div>
+                                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                                    {formatDate(d.survey_date)} · {d.survey_method} · {d.inspector_name}
+                                    {mine ? ' · yours' : ''}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {confirmDeleteDraftId === d.id ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteDraftId(null)}
+                                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.12] text-xs font-semibold hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={draftBusyId === d.id}
+                                        onClick={() => void handleDeleteDraft(d)}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                                      >
+                                        {draftBusyId === d.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                                        Delete draft
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        aria-label={`Delete draft for ${fac?.name || 'this pad'}`}
+                                        onClick={() => setConfirmDeleteDraftId(d.id)}
+                                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors"
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingSurvey(d);
+                                          setShowSurveyModal(true);
+                                        }}
+                                        className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors"
+                                      >
+                                        {mine ? 'Resume' : 'Open'}
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    )}
 
                     {/* Top 5 KPI Summary Cards */}
                     <div className="grid grid-cols-2 xl:grid-cols-5 gap-3.5">
@@ -1997,11 +2221,16 @@ export default function LDAROverviewModal({
       {showSurveyModal && (
         <LDARSurveyModal
           isOpen={showSurveyModal}
-          onClose={() => setShowSurveyModal(false)}
+          onClose={() => {
+            setShowSurveyModal(false);
+            setEditingSurvey(null);
+          }}
           accountId={accountId}
           userId={userId}
           defaultInspectorName={defaultInspectorName}
-          facilities={activeFacilities}
+          facilities={editingSurvey ? facilities : activeFacilities}
+          facility={editingSurvey ? facilities.find(f => f.id === editingSurvey.facility_id) || null : undefined}
+          existingSurvey={editingSurvey}
           onSaved={() => {
             void loadAll();
             onFacilitiesChanged?.();
