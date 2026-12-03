@@ -17,6 +17,7 @@ import type { Facility } from '../lib/supabase';
 import { getSPCCPlanStatus } from './spccStatus';
 import { getFacilityPhotosState } from './spccPlans';
 import { getLdarSitePlanState, LDAR_CUTOFF_LABEL } from './ldar';
+import { US_STATES } from './usStates';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -238,6 +239,35 @@ export const FILTER_FIELDS: CustomFilterField[] = [
       },
     ],
     getValue: (f) => f.facility_group ?? null,
+  },
+  {
+    id: 'state_code',
+    label: 'State',
+    group: 'identity',
+    operators: [
+      {
+        id: 'is',
+        label: 'is',
+        needsValue: true,
+        valueInputType: 'select',
+        valueChoices: US_STATES.map((s) => ({
+          value: s.code,
+          label: `${s.code} — ${s.name}`,
+        })),
+      },
+      {
+        id: 'is_not',
+        label: 'is not',
+        needsValue: true,
+        valueInputType: 'select',
+        valueChoices: US_STATES.map((s) => ({
+          value: s.code,
+          label: `${s.code} — ${s.name}`,
+        })),
+      },
+      ...PRESENCE_OPS,
+    ],
+    getValue: (f) => (f.state_code ? f.state_code.toUpperCase() : null),
   },
   {
     id: 'county',
