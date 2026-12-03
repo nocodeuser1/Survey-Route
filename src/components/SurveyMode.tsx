@@ -239,6 +239,9 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   const [inspectionsLoaded, setInspectionsLoaded] = useState(false);
   const mountedRef = useRef(true);
   const inspectionsRef = useRef<Inspection[]>([]);
+  // Which facility's form is open right now, for async completions that land
+  // after the user has already moved on to another site.
+  const openFormFacilityIdRef = useRef<string | null>(null);
   inspectionsRef.current = inspections;
   // loadInspections is single-flight with one trailing rerun.
   const inspectionLoadRef = useRef<{ running: Promise<void> | null; rerun: boolean }>({ running: null, rerun: false });
@@ -604,6 +607,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       // A server list applied meanwhile is newer than this merge.
       if (!mountedRef.current || serverApplySeqRef.current !== serverSeqAtStart) return;
       if (localMerged.length > 0 || navigator.onLine === false) {
+        inspectionsRef.current = localMerged;
         setInspections(localMerged);
         setInspectionsLoaded(true);
       }
@@ -646,6 +650,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       if (!mountedRef.current) return 'applied';
       serverApplySeqRef.current += 1;
       pendingInspectionMutationIdsRef.current = pendingAfter;
+      inspectionsRef.current = merged;
       setInspections(merged);
       void cacheAccountInspections(accountId, merged);
       return 'applied';
@@ -1156,16 +1161,22 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     return `${(meters / 1609.34).toFixed(1)}mi`;
   }
 
-  async function handleInspectionComplete() {
+  async function handleInspectionComplete(completedFacilityId: string) {
     await loadInspections();
-    setInspectingFacility(null);
-    setClonedResponses(undefined);
+    // The form usually closed already (onClose). If the user has since opened
+    // another site's form, leave that one alone.
+    if (openFormFacilityIdRef.current === completedFacilityId) {
+      setInspectingFacility(null);
+      setClonedResponses(undefined);
+    }
     if (onFacilitiesChange) {
       onFacilitiesChange();
     }
   }
 
+  openFormFacilityIdRef.current = inspectingFacility?.id ?? null;
   if (inspectingFacility) {
+    const formFacilityId = inspectingFacility.id;
     return (
       <InspectionForm
         facility={inspectingFacility}
@@ -1175,7 +1186,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         initialDraft={clonedResponses ? null : pickLatestDraft(inspectionsFor(inspectingFacility.id), inspectingFacility.id)}
         completedAt={newestCompletedAt(inspectionsFor(inspectingFacility.id), inspectingFacility.id)}
         clonedResponses={clonedResponses}
-        onSaved={handleInspectionComplete}
+        onSaved={() => handleInspectionComplete(formFacilityId)}
         onInspectionCompletedWithFacility={async (facility, inspectionId) => {
           await onInspectionRouteStopCompleted?.(facility.id, 'inspection', inspectionId);
         }}

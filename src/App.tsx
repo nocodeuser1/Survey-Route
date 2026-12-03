@@ -167,6 +167,24 @@ const getVisitDuration = (
 // days with stops are always filtered by their stops' teams.
 type TeamTaggedDailyRoute = DailyRoute & { teamAssignment?: number };
 
+// Shown while a route restored from the device has not been confirmed
+// against the server copy yet. Cleared as soon as it is confirmed.
+const ROUTE_UNCONFIRMED_MESSAGE = 'This route is still being checked against the latest saved copy. Try again in a moment. If this keeps happening, load the route from Saved Routes.';
+const ROUTE_UNCONFIRMED_OFFLINE_MESSAGE = "You're offline. Route changes need a connection so they don't overwrite newer edits made on another device.";
+const ROUTE_KEPT_LOCAL_NOTICE = 'Showing the copy of this route saved on this device.';
+const NO_CURRENT_ROUTE_MESSAGE = 'There is no longer a current saved route to load.';
+/** Drop confirmation-gate messages once the route is confirmed (or settled). */
+const withoutRouteConfirmationMessages = (previous: string | null) => (
+  previous && [
+    ROUTE_UNCONFIRMED_MESSAGE,
+    ROUTE_UNCONFIRMED_OFFLINE_MESSAGE,
+    ROUTE_KEPT_LOCAL_NOTICE,
+    NO_CURRENT_ROUTE_MESSAGE,
+  ].some(message => previous.includes(message))
+    ? null
+    : previous
+);
+
 // Helper function to filter optimization results by team. Keep the saved day
 // numbers intact: those numbers are persisted assignment keys, not display-only
 // positions. Renumbering a filtered Team 2 view made a click on its visible
@@ -613,6 +631,17 @@ function App() {
   // restored from the device snapshot is not confirmed until loadData's online
   // pass activates the server's current plan, and route writes wait for that.
   const verifiedRouteIdRef = useRef<string | null>(null);
+  // Latest values for callbacks created on an earlier render (the edit lock,
+  // reconnect handlers). Synced every render.
+  const currentRouteIdRef = useRef<string | null>(currentRouteId);
+  currentRouteIdRef.current = currentRouteId;
+  const loadDataRef = useRef<((options?: DataLoadOptions) => Promise<void>) | null>(null);
+  // Throttle for confirmation reloads asked for by refused edits, so a
+  // route the server can't confirm never turns into a reload loop.
+  const lastRouteConfirmRequestRef = useRef(0);
+  // An online pass found the restored route unconfirmed while an inspection
+  // form or navigation was open; it re-runs once field work ends.
+  const deferredRouteConfirmationRef = useRef(false);
   // Set to the scope key while an online load is still trying to activate the
   // saved route and has not got an authoritative answer. While set, snapshot
   // checkpoints keep the device's last offline route instead of writing null.
@@ -763,9 +792,26 @@ function App() {
   // positions from before the first edit renumbered the plan.
   const routeEditLockRef = useRef(false);
   const [isRouteEditing, setIsRouteEditing] = useState(false);
-  const runRouteEdit = useCallback(async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
+  const runRouteEdit = useCallback(async <T,>(
+    task: () => Promise<T>,
+    { requireConfirmedRoute = true }: { requireConfirmedRoute?: boolean } = {},
+  ): Promise<T | undefined> => {
     if (routeEditLockRef.current) {
       setError('Your last route change is still saving. Try again when it finishes.');
+      return undefined;
+    }
+    // A route restored from the device is not saved over until the server
+    // has confirmed it. Refuse up front (resolving undefined, which the route
+    // list treats as "skip and retry") and only tell the user when they
+    // tapped something: the list's passive overrun watcher also lands here.
+    const displayedRouteId = currentRouteIdRef.current;
+    if (requireConfirmedRoute && displayedRouteId && verifiedRouteIdRef.current !== displayedRouteId) {
+      requestRouteConfirmation();
+      const userTriggered = (navigator as Navigator & { userActivation?: { isActive: boolean } })
+        .userActivation?.isActive ?? true;
+      if (userTriggered) {
+        setError(navigator.onLine ? ROUTE_UNCONFIRMED_MESSAGE : ROUTE_UNCONFIRMED_OFFLINE_MESSAGE);
+      }
       return undefined;
     }
     routeEditLockRef.current = true;
@@ -777,6 +823,15 @@ function App() {
       setIsRouteEditing(false);
     }
   }, []);
+
+  /** Ask loadData to confirm the displayed route, at most every 20 seconds. */
+  function requestRouteConfirmation() {
+    if (!navigator.onLine) return;
+    const now = Date.now();
+    if (now - lastRouteConfirmRequestRef.current < 20_000) return;
+    lastRouteConfirmRequestRef.current = now;
+    void loadDataRef.current?.({ mode: 'background-revalidate' });
+  }
 
   // Auto-collapse the global mode switcher whenever changing top-level views.
   useEffect(() => {
@@ -1344,9 +1399,14 @@ function App() {
   const deferredMapRefreshRef = useRef(false);
   useEffect(() => {
     if (isInspectionFormActive || navigationMode) return;
-    if (!deferredMapRefreshRef.current) return;
-    deferredMapRefreshRef.current = false;
-    setMapDomainRefreshToken(prev => prev + 1);
+    if (deferredMapRefreshRef.current) {
+      deferredMapRefreshRef.current = false;
+      setMapDomainRefreshToken(prev => prev + 1);
+    }
+    if (deferredRouteConfirmationRef.current) {
+      deferredRouteConfirmationRef.current = false;
+      void loadDataRef.current?.({ mode: 'background-revalidate' });
+    }
   }, [isInspectionFormActive, navigationMode]);
 
   // Real-time subscription for facility changes (SPCC plan uploads, status updates, new/deleted)
@@ -1733,6 +1793,9 @@ function App() {
     // as-is. A route restored from the device snapshot is reconciled with the
     // server's current plan by the activation pass below.
     const verifiedAtStart = verifiedRouteIdRef.current;
+    // The route on screen when this load started (refs: reconnect handlers
+    // may hold an older loadData closure).
+    const displayedRouteIdAtStart = currentRouteIdRef.current;
     const preserveActiveRoute = loadMode === 'background-revalidate'
       && stateOwnerScopeRef.current === scopeKey
       && !!optimizationResult
@@ -1972,8 +2035,16 @@ function App() {
       const autoRefresh = settingsData?.auto_refresh_route ?? false;
       const currentSettings = settingsData;
 
+      // Activating replaces (and may remount) the route under an open
+      // inspection form or navigation. Confirm the restored route once field
+      // work ends instead; edits stay paused until then.
+      const deferRouteConfirmation = Boolean(lastRoutePlan)
+        && keepDisplayedRoute
+        && !preserveActiveRoute
+        && fieldWorkActiveRef.current;
+      if (deferRouteConfirmation) deferredRouteConfirmationRef.current = true;
       const willActivateRoute = Boolean(
-        lastRoutePlan && facilitiesData && facilitiesData.length > 0 && !preserveActiveRoute,
+        lastRoutePlan && facilitiesData && facilitiesData.length > 0 && !preserveActiveRoute && !deferRouteConfirmation,
       );
       // Until activation answers, "no route in memory" must not overwrite the
       // device's offline route. Set before ownership so the first checkpoint
@@ -2032,10 +2103,43 @@ function App() {
         facilityCount: facilitiesData?.length || 0
       });
 
+      // The server has no current route, but the device restored one. Settle
+      // it once so edits don't wait for a confirmation that never comes: if
+      // the route still exists it is confirmed as is; if it was deleted it
+      // stays on screen as an unsaved route (saving creates a new one).
+      const settleDisplayedRouteWithoutServerCurrent = async (): Promise<boolean> => {
+        const displayedId = currentRouteIdRef.current;
+        if (!keepDisplayedRoute || !displayedId || verifiedRouteIdRef.current === displayedId) return true;
+        const { data: stillSaved, error: stillSavedError } = await supabase
+          .from('route_plans')
+          .select('id')
+          .eq('account_id', accountId)
+          .eq('id', displayedId)
+          .maybeSingle();
+        if (!requestIsCurrent()) return false;
+        if (stillSavedError) {
+          console.warn('[loadData] Could not check the restored route:', stillSavedError.message);
+          return true;
+        }
+        if (currentRouteIdRef.current !== displayedId) return true;
+        unconfirmedRouteScopeRef.current = null;
+        if (stillSaved) {
+          verifiedRouteIdRef.current = displayedId;
+          setError(withoutRouteConfirmationMessages);
+        } else {
+          currentRouteIdRef.current = null;
+          setCurrentRouteId(null);
+          setError('This route was deleted from Saved Routes (perhaps on another device). It is still shown here — save it to keep it as a new route.');
+        }
+        return true;
+      };
+      if (!lastRoutePlan && !(await settleDisplayedRouteWithoutServerCurrent())) return;
+
       if (willActivateRoute && lastRoutePlan && facilitiesData) {
         console.log('[loadData] Loading route plan:', lastRoutePlan.name);
         let routeToActivate = lastRoutePlan;
         let activatedRoute: ActivatedRoutePlan | null = null;
+        let serverHasNoCurrentRoute = false;
 
         for (let activationAttempt = 0; activationAttempt < 2; activationAttempt += 1) {
           const { data: activationData, error: activationError } = await supabase.rpc(
@@ -2076,7 +2180,8 @@ function App() {
             if (!refreshedCurrentRoute) {
               // Authoritative: nothing to carry forward offline.
               unconfirmedRouteScopeRef.current = null;
-              setError('There is no longer a current saved route to load.');
+              serverHasNoCurrentRoute = true;
+              setError(NO_CURRENT_ROUTE_MESSAGE);
               break;
             }
             routeToActivate = refreshedCurrentRoute;
@@ -2088,11 +2193,17 @@ function App() {
         }
 
         const keepUnconfirmedRoute = () => {
-          setError(previous => `${previous ? `${previous}\n` : ''}Showing the copy of this route saved on this device. Route changes are paused until it reloads — load it from Saved Routes or generate a new one if this keeps happening.`);
+          setError(previous => `${previous ? `${previous}\n` : ''}${ROUTE_KEPT_LOCAL_NOTICE} Route changes are paused until it reloads — load it from Saved Routes or generate a new one if this keeps happening.`);
           setIsLoadingRoutes(false);
           setIsLoadingFacilities(false);
         };
         if (!activatedRoute) {
+          if (keepDisplayedRoute && serverHasNoCurrentRoute) {
+            if (!(await settleDisplayedRouteWithoutServerCurrent())) return;
+            setIsLoadingRoutes(false);
+            setIsLoadingFacilities(false);
+            return;
+          }
           if (keepDisplayedRoute) {
             keepUnconfirmedRoute();
             return;
@@ -2212,14 +2323,18 @@ function App() {
           totalDays: loadedResult?.totalDays,
           totalFacilities: loadedResult?.totalFacilities
         });
+        // Confirming the route already on screen updates it in place; only a
+        // different route remounts the map (to re-fit it).
+        const sameRouteOnScreen = keepDisplayedRoute && displayedRouteIdAtStart === activatedRoute.id;
         commitRoutePlan(loadedResult);
         setCurrentRouteId(activatedRoute.id);
         setCurrentRouteName(activatedRoute.name);
         verifiedRouteIdRef.current = activatedRoute.id;
         unconfirmedRouteScopeRef.current = null;
+        setError(withoutRouteConfirmationMessages);
         setDeletedFacilities(deletedRouteStops);
         setShowDeletedAlert(deletedRouteStops.length > 0);
-        setRouteVersion(prev => prev + 1);
+        if (!sameRouteOnScreen) setRouteVersion(prev => prev + 1);
 
         // Restore custom facility selection if saved with the route
         const savedFacilityIds = loadedResult._routeFacilityIds;
@@ -2455,6 +2570,8 @@ function App() {
   // once from Route Planning Settings' Apply, which awaits it: it throws on
   // any failure so the settings panel can say the facilities weren't updated
   // and let the user retry.
+  loadDataRef.current = loadData;
+
   const handleUpdateVisitDuration = async (newDuration: number): Promise<void> => {
     if (!currentAccount) throw new Error('Select an account before changing visit durations.');
     if (!Number.isInteger(newDuration) || newDuration < 5 || newDuration > 480) {
@@ -2725,10 +2842,10 @@ function App() {
   const assertRouteBaseVerified = (routePlanId: string | null) => {
     if (!routePlanId || verifiedRouteIdRef.current === routePlanId) return;
     if (isOnline) {
-      void loadData({ mode: 'background-revalidate' });
-      throw new Error('This route is still being checked against the latest saved copy. Try again in a moment. If this keeps happening, load the route from Saved Routes.');
+      requestRouteConfirmation();
+      throw new Error(ROUTE_UNCONFIRMED_MESSAGE);
     }
-    throw new Error("You're offline. Route changes need a connection so they don't overwrite newer edits made on another device.");
+    throw new Error(ROUTE_UNCONFIRMED_OFFLINE_MESSAGE);
   };
 
   const applyRouteAssignmentsLocally = (assignments: RouteAssignment[]) => {
@@ -3604,7 +3721,7 @@ function App() {
   // Loading replaces the whole plan, so it waits its turn behind a route
   // change that is still saving (otherwise that save would land on top).
   const handleLoadRoute = async (route: RoutePlan): Promise<boolean> => (
-    (await runRouteEdit(() => loadRouteUnlocked(route))) === true
+    (await runRouteEdit(() => loadRouteUnlocked(route), { requireConfirmedRoute: false })) === true
   );
 
   const loadRouteUnlocked = async (route: RoutePlan): Promise<boolean> => {
@@ -3925,6 +4042,17 @@ function App() {
         return false;
       }
       return handleCreateRouteFromSelection(Array.from(new Set(facilityIds)), surveyType, 'update-current');
+    }
+
+    // A stop whose facility was deleted can't be matched when the plan is
+    // saved, so the add would fail. Offer the existing "remove deleted
+    // stops" prompt first instead of a confusing "Could not match" error.
+    const stopsWithoutFacility = findRouteStopsWithoutFacility(basePlan.routes, facilitiesStateRef.current);
+    if (stopsWithoutFacility.length > 0) {
+      setDeletedFacilities(stopsWithoutFacility);
+      setShowDeletedAlert(true);
+      setError(`${stopsWithoutFacility.length === 1 ? 'A stop on this route belongs' : `${stopsWithoutFacility.length} stops on this route belong`} to a deleted facility. Remove ${stopsWithoutFacility.length === 1 ? 'it' : 'them'} from the route first, then add again.`);
+      return false;
     }
 
     const stopList = routeFacilityIdsRef.current;
@@ -4598,7 +4726,9 @@ function App() {
   // Saving writes the whole plan, so it waits behind a route change that is
   // still saving instead of writing the pre-change copy over it.
   const handleSaveCurrentRoute = async (name: string, mode: 'update' | 'new' = 'update'): Promise<boolean> => (
-    (await runRouteEdit(() => saveCurrentRouteUnlocked(name, mode))) === true
+    // Not gated up front: "Save as new" needs no confirmed base, and an
+    // update still checks inside (assertRouteBaseVerified).
+    (await runRouteEdit(() => saveCurrentRouteUnlocked(name, mode), { requireConfirmedRoute: false })) === true
   );
 
   const saveCurrentRouteUnlocked = async (name: string, mode: 'update' | 'new'): Promise<boolean> => {

@@ -26,6 +26,10 @@ import { getRouteStatusRenderModel } from '../utils/routeStatus';
 import { useAuth } from '../contexts/AuthContext';
 import { canUserAccessLdarMode, facilityNeedsLdarAttention, getFacilityLdarCompliance } from '../utils/ldar';
 
+// Last overrun-refit signature per saved plan, kept outside the component so
+// a remount of the route list doesn't refit the same plan again.
+const refitSignatureByPlan = new Map<string, string>();
+
 interface RouteResultsProps {
   result: OptimizationResult;
   settings: UserSettings | null;
@@ -778,21 +782,30 @@ export default function RouteResults({ result, settings, facilities, userId, tea
     const overrunDays = result.routes.filter(route =>
       dayReturnByTimes[route.day] &&
       route.facilities.length > 0 &&
-      (route.lastFacilityDepartureTime || route.endTime) > dayReturnByTimes[route.day]
+      // Same test the refit packs with (unrounded minutes). Comparing the
+      // saved "HH:MM" text instead drifts by a few minutes and would refit a
+      // day the refit itself had just judged to fit.
+      lastDepartureMinutes(route) > deadlineMinutes(dayReturnByTimes[route.day])
     );
     if (overrunDays.length === 0) return;
 
     const signature = refitSignature(result.routes);
+    const planKey = currentRouteId || '';
     if (signature === lastRefitSignatureRef.current) return;
+    // Remembered across remounts too (fullscreen map, tab switches), so
+    // reopening the list never refits and re-saves a plan it already refit.
+    if (planKey && refitSignatureByPlan.get(planKey) === signature) return;
     lastRefitSignatureRef.current = signature;
+    if (planKey) refitSignatureByPlan.set(planKey, signature);
     void runRefit(dayReturnByTimes).then(outcome => {
       // Refused because another edit took the lock first: forget the
       // signature so the overrun is retried once that edit finishes.
       if (outcome === undefined && lastRefitSignatureRef.current === signature) {
         lastRefitSignatureRef.current = '';
+        if (planKey && refitSignatureByPlan.get(planKey) === signature) refitSignatureByPlan.delete(planKey);
       }
     });
-  }, [result, dayReturnByTimes, isRefitting, isRouteEditing]);
+  }, [result, dayReturnByTimes, isRefitting, isRouteEditing, currentRouteId]);
 
   // Request sequence numbers: a slower, older response must never overwrite
   // a newer one (and nothing is set after unmount).

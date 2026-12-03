@@ -245,6 +245,10 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
   // Set once the form is completed or discarded: nothing may write the
   // backup again after that (late autosave, unmount, page hide).
   const finalizedRef = useRef(false);
+  // Bumped by every manual save. An autosave still in flight when the user
+  // saves must not write the device backup back afterwards (that backup
+  // would then raise a false "resume inspection" prompt).
+  const manualSaveSeqRef = useRef(0);
   const [showCloseWarning, setShowCloseWarning] = useState(false);
   const [accountBranding, setAccountBranding] = useState<{ company_name?: string; logo_url?: string }>({});
   const [lastAutoSave, setLastAutoSave] = useState<Date | null>(null);
@@ -647,6 +651,10 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
     if (!template || responses.length === 0 || isSaving) return;
 
     setIsAutoSaving(true);
+    const manualSaveSeqAtStart = manualSaveSeqRef.current;
+    const backupIfStillCurrent = () => {
+      if (manualSaveSeqRef.current === manualSaveSeqAtStart) saveToLocalStorage();
+    };
     try {
       const { flaggedCount, actionsCount } = calculateCounts();
       const effectiveAccountId = accountId || userId;
@@ -687,7 +695,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
           status: 'draft',
         });
         setExistingInspection(snapshot);
-        saveToLocalStorage();
+        backupIfStillCurrent();
         setLastAutoSave(new Date());
       };
 
@@ -728,7 +736,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
       }
 
       // Also save to localStorage as backup
-      saveToLocalStorage();
+      backupIfStillCurrent();
 
       setLastAutoSave(new Date());
       console.log('[InspectionForm] Auto-save completed', {
@@ -739,7 +747,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
     } catch (error) {
       console.error('[InspectionForm] Auto-save failed:', error);
       // Still save to localStorage even if database save fails
-      saveToLocalStorage();
+      backupIfStillCurrent();
     } finally {
       setIsAutoSaving(false);
     }
@@ -1219,6 +1227,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
 
       const finishSave = async (savedInspection: Inspection, savedOffline: boolean) => {
         setExistingInspection(savedInspection);
+        manualSaveSeqRef.current += 1;
         // Before clearing: the unmount cleanup must not write it back.
         setHasUnsavedChanges(false);
         if (status === 'completed') finalizedRef.current = true;
