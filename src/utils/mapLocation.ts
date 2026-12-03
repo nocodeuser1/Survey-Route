@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+
 /** Bounded, cancellable location requests. Cancellation ignores late native callbacks. */
 export function requestMapLocation(
   geolocation: Pick<Geolocation, 'getCurrentPosition'> | undefined,
@@ -36,7 +38,9 @@ export function requestMapLocation(
         { enableHighAccuracy: true, maximumAge: 0, ...options, timeout },
       );
     } catch {
-      finish(() => onError('Location could not start. Check location access in your browser and device settings, then try again.'));
+      finish(() => onError(isNativeApp()
+        ? 'Location could not start. Allow location for Survey-Route in your phone\'s Settings, then try again.'
+        : 'Location could not start. Check location access in your browser and device settings, then try again.'));
     }
   }
   return () => {
@@ -45,9 +49,22 @@ export function requestMapLocation(
   };
 }
 
+// In the iOS/Android app there is no browser or "site" to grant access to:
+// the permission lives in the phone's Settings under the app's name.
+function isNativeApp(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
 export function locationErrorMessage(code?: number): string {
   switch (code) {
     case 1:
+      if (isNativeApp()) {
+        return 'Location access is blocked. Allow location for Survey-Route in your phone\'s Settings and turn on Location Services, then try again.';
+      }
       return 'Location access is blocked. Allow location for this site in your browser and turn on device Location Services, then try again.';
     case 2:
       return 'Your location is unavailable. Check device Location Services or move somewhere with a better signal, then try again.';

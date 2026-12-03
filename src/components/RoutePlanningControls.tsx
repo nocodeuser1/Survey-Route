@@ -1,10 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Settings, MapPin } from 'lucide-react';
 import { supabase, UserSettings } from '../lib/supabase';
 
 interface RoutePlanningControlsProps {
   userId: string;
-  onGenerate: (settings: UserSettings) => void;
+  // Awaited so the Generate button stays locked until the run settles.
+  onGenerate: (settings: UserSettings) => Promise<unknown> | void;
+  /** @deprecated Unused; Default Visit Duration is applied from Route Planning Settings. */
   onVisitDurationChange?: (duration: number) => void;
   isGenerating: boolean;
   disabled?: boolean;
@@ -31,12 +33,21 @@ export default function RoutePlanningControls({
     location_permission_granted: false,
     updated_at: '',
   });
+  // True once `settings` holds real saved values (lastUsedSettings or a DB
+  // row), never the placeholder above.
+  const [hasSavedSettings, setHasSavedSettings] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  // Set synchronously on the first tap so a double tap can't start two runs.
+  const startingRef = useRef(false);
 
   useEffect(() => {
     // If lastUsedSettings is provided, use that instead of loading from database
     if (lastUsedSettings) {
       setSettings(lastUsedSettings);
+      setHasSavedSettings(true);
     } else {
+      setHasSavedSettings(false);
       loadSettings();
     }
   }, [userId, lastUsedSettings]);
@@ -56,6 +67,7 @@ export default function RoutePlanningControls({
           ...data,
           max_hours_per_day: Number(data.max_hours_per_day),
         });
+        setHasSavedSettings(true);
       } else {
         const defaultSettings = {
           user_id: userId,
@@ -86,6 +98,7 @@ export default function RoutePlanningControls({
             ...newSettings,
             max_hours_per_day: Number(newSettings.max_hours_per_day),
           });
+          setHasSavedSettings(true);
         } else {
           setSettings({
             id: '',
@@ -99,29 +112,47 @@ export default function RoutePlanningControls({
     }
   };
 
-  const handleSaveSettings = async () => {
+  // Re-read the account's saved settings right before generating, so a change
+  // made in Settings (or on another device) since this panel loaded is used.
+  // Bounded at 10s; null on any failure or missing row.
+  const fetchSavedSettings = async (): Promise<UserSettings | null> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('user_settings')
-        .update({
-          max_facilities_per_day: settings.max_facilities_per_day,
-          max_hours_per_day: settings.max_hours_per_day,
-          default_visit_duration_minutes: settings.default_visit_duration_minutes,
-          use_facilities_constraint: settings.use_facilities_constraint,
-          use_hours_constraint: settings.use_hours_constraint,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('account_id', userId);
-
-      if (error) throw error;
+        .select('*')
+        .eq('account_id', userId)
+        .abortSignal(controller.signal)
+        .maybeSingle();
+      if (error || controller.signal.aborted || !data) return null;
+      return { ...data, max_hours_per_day: Number(data.max_hours_per_day) };
     } catch (err) {
-      console.error('Error saving settings:', err);
+      console.error('Error re-reading settings before generating:', err);
+      return null;
+    } finally {
+      clearTimeout(timeout);
     }
   };
 
   const handleGenerate = async () => {
-    await handleSaveSettings();
-    onGenerate(settings);
+    if (startingRef.current || isGenerating || disabled) return;
+    startingRef.current = true;
+    setIsStarting(true);
+    setStartError(null);
+    try {
+      const saved = await fetchSavedSettings();
+      if (saved) setSettings(saved);
+      const settingsToUse = saved ?? (hasSavedSettings ? settings : null);
+      if (!settingsToUse) {
+        setStartError("Couldn't load your route settings. Check your connection and try again.");
+        return;
+      }
+      await onGenerate(settingsToUse);
+    } finally {
+      startingRef.current = false;
+      setIsStarting(false);
+    }
   };
 
   return (
@@ -162,10 +193,10 @@ export default function RoutePlanningControls({
 
         <button
           onClick={handleGenerate}
-          disabled={disabled || isGenerating}
+          disabled={disabled || isGenerating || isStarting}
           className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors font-medium"
         >
-          {isGenerating ? (
+          {isGenerating || isStarting ? (
             <>
               <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
               Generating Routes...
@@ -177,6 +208,9 @@ export default function RoutePlanningControls({
             </>
           )}
         </button>
+        {startError && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">{startError}</p>
+        )}
       </div>
     </div>
   );

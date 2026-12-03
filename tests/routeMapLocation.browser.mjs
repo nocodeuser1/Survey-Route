@@ -183,6 +183,15 @@ try {
     const pinched = (await mapCenter()).zoom;
     assert.equal(await followLabel(), 'Back to my location', 'A real zoom pauses following');
     if (width === 390) {
+      // Following polls getCurrentPosition every 3 s with a 12 s watchdog. A
+      // real phone answers those polls; keep the mock GPS live at the last fix
+      // through the long pause, or the watchdog rightly reports a timeout.
+      await page.evaluate(() => {
+        const qa = window.__locationTest; let answered = qa.requests.length;
+        qa.liveGps = setInterval(() => {
+          for (; answered < qa.requests.length; answered++) qa.requests[answered].success({ coords: { latitude: 34.2, longitude: -118.5, accuracy: 5, heading: null, speed: null }, timestamp: Date.now() });
+        }, 250);
+      });
       await drag();
       await page.waitForTimeout(1000); // let drag inertia settle
       const away = await mapCenter();
@@ -195,6 +204,7 @@ try {
       const back = await mapCenter();
       assert.equal(back.zoom, pinched, 'Glide back keeps the zoom the user settled on');
       assert.equal(await followLabel(), 'Stop following my location');
+      await page.evaluate(() => clearInterval(window.__locationTest.liveGps));
       await page.screenshot({ path: join(output, `${width}-follow-resumed.png`), fullPage: true });
       results.push({ width, scenario: 'Real drag and wheel pause, interrupted own flight, 20 s glide back at kept zoom', status: 'passed' });
     }

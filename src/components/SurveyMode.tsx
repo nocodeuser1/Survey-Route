@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Navigation, AlertCircle, FileText, RefreshCw, Filter, ChevronDown, ChevronUp, History, Eye, List, Clock, Compass, Target, TrendingUp, Search, X, Calendar, Download, Route, MapPin, Stamp, Camera, CheckCircle, Wind, Flame } from 'lucide-react';
 import ExportSurveys from './ExportSurveys';
 import { Facility, Inspection, PlanRouteRunStop, RouteStatusScope, supabase, UserSettings, SPCCPlan, SurveyType as DBSurveyType } from '../lib/supabase';
@@ -16,9 +16,14 @@ import SPCCInspectionBadge from './SPCCInspectionBadge';
 import { getFacilityInspectionExpiry, getNewestCompletedInspection, isFacilityInspectionCurrent, isInspectionValid } from '../utils/inspectionUtils';
 import { getFacilityLdarCompliance, canUserAccessLdarMode, facilityNeedsLdarAttention, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
 import { useAuth } from '../contexts/AuthContext';
-import { getRouteStatusRenderModel, resolveInspectionDisplayStatus, type InspectionDisplayStatus } from '../utils/routeStatus';
+import { getRouteStatusRenderModel, resolveInspectionDisplayStatus, type InspectionDisplayStatus, type RouteStatusRenderModel } from '../utils/routeStatus';
 import { APP_TIME_ZONE, parseLocalDate } from '../utils/dateUtils';
-import { statePersistence, restoreScrollPosition, setupScrollPersistence } from '../utils/statePersistence';
+import { statePersistence, restoreScrollPosition, setupScrollPersistence, getScrollPosition } from '../utils/statePersistence';
+import { getRouteDayColor } from '../utils/routeDayColors';
+import { locationErrorMessage } from '../utils/mapLocation';
+import { newestCompletedAt, pickRecoverableBackup, snoozeBackup } from '../utils/inspectionDeviceBackup';
+import { fetchAllPages } from '../lib/fetchAllPages';
+import { getAllOfflineMutations } from '../lib/offlineDb';
 import { getBermDisplayLabel } from '../utils/spccPlans';
 import { getCoords } from '../utils/coordinates';
 import { draftStarterName, formatDraftTimestamp, pickLatestDraft } from '../utils/inspectionDraft';
@@ -34,22 +39,64 @@ import {
   onOfflineSyncCompleted,
 } from '../lib/offlineSyncEngine';
 
-const COLORS = [
-  '#3B82F6', // Blue
-  '#EF4444', // Red
-  '#10B981', // Green
-  '#F59E0B', // Amber
-  '#EC4899', // Pink
-  '#14B8A6', // Teal
-  '#F97316', // Orange
-  '#06B6D4', // Cyan
-  '#84CC16', // Lime
-  '#F43F5E', // Rose
-  '#0EA5E9', // Sky Blue
-  '#22C55E', // Bright Green
-  '#EAB308', // Yellow
-  '#D946EF', // Fuchsia
-];
+const EMPTY_INSPECTIONS: Inspection[] = [];
+
+// A GPS fix closer than this to the last applied one (same accuracy tier) is
+// dropped without any setState: parked or walking slowly, the list, the open
+// inspection form and the counters no longer re-render every second.
+const GPS_COMMIT_DISTANCE_M = 25;
+const accuracyTier = (accuracy: number) => (accuracy < 50 ? 0 : accuracy < 100 ? 1 : 2);
+
+// Queued inspection writes. When one leaves the queue (synced or discarded),
+// a server list fetched before that is out of date.
+const INSPECTION_MUTATION_KINDS = new Set<string>(['inspection_upsert', 'inspection_edit', 'inspection_timestamp', 'inspection_delete']);
+
+// Facility ids per spcc_plans request: keeps each URL well under proxy limits.
+const PLAN_ID_CHUNK = 200;
+
+// One formatter for the per-row "Insp:" date instead of toLocaleDateString
+// per row per render. Created on first use, never at import time.
+let rowInspectionDayFormat: Intl.DateTimeFormat | null = null;
+function formatRowInspectionDay(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return 'Invalid Date';
+  if (!rowInspectionDayFormat) {
+    rowInspectionDayFormat = new Intl.DateTimeFormat('en-US', { timeZone: APP_TIME_ZONE, month: 'short', day: 'numeric' });
+  }
+  return rowInspectionDayFormat.format(date);
+}
+
+/** Planned (day, stop) for each facility on the route. Route stops match by
+ *  facility id; legacy stops saved without an id fall back to name plus
+ *  coordinates, then to a name that only one facility has. First occurrence
+ *  wins, matching the map's D{day}-{N} labels. */
+function buildRoutePositionIndex(result: OptimizationResult | null | undefined, facilities: Facility[]) {
+  const positions = new Map<string, { day: number; stop: number }>();
+  const byName = new Map<string, Facility[]>();
+  for (const f of facilities) {
+    const list = byName.get(f.name);
+    if (list) list.push(f);
+    else byName.set(f.name, [f]);
+  }
+  const days = [...(result?.routes ?? [])].sort((a, b) => a.day - b.day);
+  for (const dayRoute of days) {
+    (dayRoute.facilities ?? []).forEach((rf: { id?: string; name: string; latitude: number; longitude: number }, idx: number) => {
+      let id: string | undefined = rf.id;
+      if (!id) {
+        const sameName = byName.get(rf.name) ?? [];
+        const lat = Number(rf.latitude);
+        const lng = Number(rf.longitude);
+        const atSameSpot = sameName.find(f => {
+          const c = getCoords(f);
+          return !!c && Math.abs(c.lat - lat) < 0.0001 && Math.abs(c.lng - lng) < 0.0001;
+        });
+        id = atSameSpot?.id ?? (sameName.length === 1 ? sameName[0].id : undefined);
+      }
+      if (id && !positions.has(id)) positions.set(id, { day: dayRoute.day, stop: idx + 1 });
+    });
+  }
+  return positions;
+}
 
 interface SurveyModeProps {
   result: OptimizationResult;
@@ -92,6 +139,14 @@ interface FacilityWithDistance extends Facility {
   bearing: number;
   day?: number;
   routeOrderNumber?: number;
+  /** Route Order with a fix: the first stop not yet done. */
+  routeFocus?: boolean;
+  /** Route Order with a fix: done stops before routeFocus, listed last and dimmed. */
+  routeEarlier?: boolean;
+  /** Route Order with a fix and off-route shown: the one nearest off-route
+   *  site that still needs work, listed first because it is nearer than the
+   *  route's next stop. Styled neutral so the route stop stays the main step. */
+  routeNearby?: boolean;
 }
 
 type FilterType = 'all' | 'incomplete' | 'completed' | 'expired' | 'draft';
@@ -116,7 +171,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   };
 
   const [currentPosition, setCurrentPosition] = useState<{ lat: number; lng: number } | null>(null);
-  const [facilitiesWithDistance, setFacilitiesWithDistance] = useState<FacilityWithDistance[]>([]);
   const [inspectingFacility, setInspectingFacility] = useState<Facility | null>(null);
   const [clonedResponses, setClonedResponses] = useState<Inspection['responses'] | undefined>(undefined);
   const [viewingInspection, setViewingInspection] = useState<Inspection | null>(null);
@@ -136,6 +190,13 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   const [ldarSurveyFacility, setLdarSurveyFacility] = useState<Facility | null>(null);
   const [ldarLeakFacility, setLdarLeakFacility] = useState<Facility | null>(null);
   const watchIdRef = useRef<number | null>(null);
+  // Last fix applied to state; later fixes within a few metres are dropped.
+  const committedFixRef = useRef<{ lat: number; lng: number; accuracy: number } | null>(null);
+  // Last geolocation error code (1 denied, 2 unavailable, 3 timeout), read by
+  // the visibility handler, which is a closure from mount.
+  const locationErrorCodeRef = useRef<number | null>(null);
+  const retriedAfterDenyRef = useRef(false);
+  const [locationErrorCode, setLocationErrorCode] = useState<number | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [locationAccuracy, setLocationAccuracy] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState(() => {
@@ -151,12 +212,48 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   const [selectedFacilityIds, setSelectedFacilityIds] = useState<Set<string>>(new Set());
   const [showExportPopup, setShowExportPopup] = useState(false);
   const [, setIsRestoringState] = useState(true);
-  const facilityListRef = useRef<HTMLDivElement>(null);
   const scrollCleanupRef = useRef<(() => void) | null>(null);
+  const listAttachedOnceRef = useRef(false);
+  // InspectionForm/InspectionViewer are early returns, so opening either
+  // unmounts #facility-list-container. Persistence follows the element:
+  // re-bind on every container mount. Must stay stable ([] deps) or React
+  // re-runs it every render and snaps the list back.
+  const facilityListRef = useCallback((el: HTMLDivElement | null) => {
+    scrollCleanupRef.current?.();
+    scrollCleanupRef.current = null;
+    if (!el) return;
+    // First mount: rows are not rendered yet; the 300 ms timer in the mount
+    // effect restores. Restoring here would clamp against the empty list.
+    if (listAttachedOnceRef.current) {
+      const saved = getScrollPosition('facility-list-container');
+      if (saved > 0) el.scrollTop = saved; // rows already in the DOM: restore before paint
+    }
+    listAttachedOnceRef.current = true;
+    scrollCleanupRef.current = setupScrollPersistence('facility-list-container');
+  }, []);
   const lastInspectionLoadRef = useRef<number>(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [showDraftRecovery, setShowDraftRecovery] = useState(false);
   const [recoveredDraftFacility, setRecoveredDraftFacility] = useState<Facility | null>(null);
+  const [recoveredDraftKey, setRecoveredDraftKey] = useState<string | null>(null);
+  // Backups already offered this visit (key|timestamp), so one is not re-offered.
+  const offeredBackupsRef = useRef(new Set<string>());
+  // The recovery prompt waits for inspections (cache or server) so it can
+  // skip backups a completed inspection has replaced.
+  const [inspectionsLoaded, setInspectionsLoaded] = useState(false);
+  const mountedRef = useRef(true);
+  const inspectionsRef = useRef<Inspection[]>([]);
+  // Which facility's form is open right now, for async completions that land
+  // after the user has already moved on to another site.
+  const openFormFacilityIdRef = useRef<string | null>(null);
+  inspectionsRef.current = inspections;
+  // loadInspections is single-flight with one trailing rerun.
+  const inspectionLoadRef = useRef<{ running: Promise<void> | null; rerun: boolean }>({ running: null, rerun: false });
+  // Bumped whenever a server list is applied; a local re-merge that started
+  // before it must not overwrite it.
+  const serverApplySeqRef = useRef(0);
+  const pendingInspectionMutationIdsRef = useRef<Set<string> | null>(null);
+  const planLoadSeqRef = useRef(0);
   const [viewMode, setViewModeInternal] = useState<ViewModeType>(() => {
     const fromProp = mapSurveyTypeToViewMode(externalSurveyType);
     if (fromProp) return fromProp;
@@ -188,6 +285,81 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   // `null` means there is no explicit membership filter. An empty array is a
   // real, explicitly empty route and must not expand back to every facility.
   const isCustomRouteActive = routeFacilityIds !== null && routeFacilityIds !== undefined;
+
+  // Inspections grouped by facility once per list change, keeping the list's
+  // order (newest first from the server), so [0] is still the latest record.
+  const inspectionsByFacility = useMemo(() => {
+    const map = new Map<string, Inspection[]>();
+    for (const inspection of inspections) {
+      const list = map.get(inspection.facility_id);
+      if (list) list.push(inspection);
+      else map.set(inspection.facility_id, [inspection]);
+    }
+    return map;
+  }, [inspections]);
+  const inspectionsFor = (facilityId: string) => inspectionsByFacility.get(facilityId) ?? EMPTY_INSPECTIONS;
+
+  // Display status and route render model for every facility, computed once
+  // per data change instead of several full inspection scans per row per
+  // render. The key list must cover every input or badges go stale: route
+  // stop maps and the three run-initialized booleans (not the object, which
+  // App rebuilds every render), plan stops, view mode, LDAR access, and the
+  // calendar day (expiring/expired flips at midnight on the next render).
+  const statusDay = new Date().toDateString();
+  const facilityStatusById = useMemo(() => {
+    const map = new Map<string, {
+      status: InspectionDisplayStatus;
+      routeModel: RouteStatusRenderModel;
+      /** Off-route sites only: not done by the same test a route stop uses
+       *  (showRouteCheck), judged on compliance since off-route sites have
+       *  no run stop. Feeds the Route Order "Nearby" suggestion. */
+      offRouteNeedsWork?: boolean;
+    }>();
+    for (const facility of facilities) {
+      const routeModel = computeFacilityRouteRenderModel(facility);
+      const offRouteNeedsWork = isCustomRouteActive && !routeFacilityIdSet.has(facility.id)
+        ? !computeFacilityRouteRenderModel(facility, { complianceOnly: true }).showRouteCheck
+        : undefined;
+      map.set(facility.id, { status: computeInspectionStatus(facility, routeModel), routeModel, offRouteNeedsWork });
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    facilities,
+    inspectionsByFacility,
+    routeFacilityIdSet,
+    isCustomRouteActive,
+    viewMode,
+    canAccessLdarMode,
+    routeStatusStopsByScope?.spcc_inspection,
+    routeStatusStopsByScope?.spcc_plan,
+    routeStatusStopsByScope?.ldar,
+    planRouteStopsByFacilityId,
+    routeStatusRunInitialized?.spcc_inspection,
+    routeStatusRunInitialized?.spcc_plan,
+    routeStatusRunInitialized?.ldar,
+    statusDay,
+  ]);
+
+  const routePositionById = useMemo(() => buildRoutePositionIndex(result, facilities), [result, facilities]);
+
+  // The visible list is derived during render (no effect + setState second
+  // render). Distances and route positions:
+  const facilitiesWithDistanceBase = useMemo(
+    () => buildFacilitiesWithDistance(),
+    // Build the list whether or not we have a GPS fix. Gating this on
+    // currentPosition meant a denied/unavailable or still-acquiring location
+    // left the list permanently empty — in the field that reads as "this
+    // account has no sites", and the empty state blamed the user's filters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentPosition, facilities, result, inspections, routeFacilityIds, showOffRoute, sortBy, teamNumber],
+  );
+  // ...then the sort, which for Status and Route Order needs the statuses.
+  const facilitiesWithDistance = useMemo(
+    () => sortFacilitiesWithDistance(facilitiesWithDistanceBase),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [facilitiesWithDistanceBase, sortBy, currentPosition, facilityStatusById, routePositionById, isCustomRouteActive, showOffRoute, routeFacilityIdSet],
+  );
 
   // Per-facility SPCC plan rows (multi-berm). Loaded once; the per-row
   // history dropdown reads from this map when surveyType === 'spcc_plan' or
@@ -246,16 +418,10 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     prefetchInspectionTemplate(accountId || userId);
     loadUserSettings();
     loadInspections();
-    loadPlans();
+    // Plans load from the facilitiesIdKey effect below (also on mount).
     startLocationTracking();
-    checkForInProgressInspection();
 
-    // Setup scroll position persistence
-    const facilityListElement = document.getElementById('facility-list-container');
-    if (facilityListElement) {
-      scrollCleanupRef.current = setupScrollPersistence('facility-list-container');
-    }
-
+    // Scroll persistence is bound by the list's callback ref (facilityListRef).
     // Restore scroll position after data loads
     const restoreTimer = setTimeout(() => {
       restoreScrollPosition('facility-list-container', () => {
@@ -273,6 +439,9 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         timestamp: new Date().toISOString()
       });
 
+      // This handler is a closure from mount: read refs only, never state.
+      // The list element keeps its own scrollTop across app switches, so no
+      // scroll restore here (it used to jump to a stale or other-tab offset).
       if (!document.hidden) {
         // Only reload if it's been more than 30 minutes (1800000ms)
         if (timeSinceLastLoad > 1800000 && navigator.onLine !== false) {
@@ -280,38 +449,26 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
           lastInspectionLoadRef.current = now;
           loadInspections();
           loadPlans();
-          setTimeout(() => {
-            restoreScrollPosition('facility-list-container');
-          }, 100);
         } else {
           console.log('[SurveyMode] Tab visible, state preserved (no reload)');
-          // Just restore scroll position without reloading
-          setTimeout(() => {
-            restoreScrollPosition('facility-list-container');
-          }, 50);
+        }
+        // Coming back from Settings after allowing location: restart the
+        // watch if it died. A healthy watch is left alone.
+        const lastLocationError = locationErrorCodeRef.current;
+        if (lastLocationError === 1 || lastLocationError === 2 || (watchIdRef.current === null && !!navigator.geolocation)) {
+          startLocationTracking();
         }
       } else {
+        // Selected/expanded cards are already saved by their effects on every
+        // change; writing them here used mount-time values and brought back
+        // a card the user had since changed or collapsed.
         console.log('[SurveyMode] Tab hidden, preserving all state');
-        // Explicitly save critical state when hiding
-        if (selectedFacilityId) {
-          statePersistence.set('surveyMode_selectedFacilityId', selectedFacilityId);
-        }
-        if (expandedFacility) {
-          statePersistence.set('surveyMode_expandedFacility', expandedFacility);
-        }
       }
     };
 
     // iOS Safari specific lifecycle events - NO automatic reloads on pageshow
     const handlePageHide = () => {
       console.log('[SurveyMode] Page hiding (iOS Safari)', { timestamp: new Date().toISOString() });
-      // Persist state immediately
-      if (selectedFacilityId) {
-        statePersistence.set('surveyMode_selectedFacilityId', selectedFacilityId);
-      }
-      if (expandedFacility) {
-        statePersistence.set('surveyMode_expandedFacility', expandedFacility);
-      }
     };
 
     const handlePageShow = (event: PageTransitionEvent) => {
@@ -319,12 +476,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
         persisted: event.persisted,
         timestamp: new Date().toISOString()
       });
-      // NEVER reload data automatically - just restore scroll position
-      if (event.persisted) {
-        setTimeout(() => {
-          restoreScrollPosition('facility-list-container');
-        }, 100);
-      }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -336,9 +487,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       clearTimeout(restoreTimer);
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
-      }
-      if (scrollCleanupRef.current) {
-        scrollCleanupRef.current();
+        watchIdRef.current = null;
       }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', handlePageHide);
@@ -348,21 +497,44 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
   }, [userId, accountId]);
 
   useEffect(() => {
-    // Build the list whether or not we have a GPS fix. Gating this on
-    // currentPosition meant a denied/unavailable or still-acquiring location
-    // left the list permanently empty — in the field that reads as "this
-    // account has no sites", and the empty state blamed the user's filters.
-    updateFacilitiesWithDistance();
-  }, [currentPosition, facilities, result, inspections, routeFacilityIds, showOffRoute, sortBy, teamNumber]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  // Refresh plan rows whenever the parent's facility list changes (e.g.
-  // switching accounts or saving a new route). Skipped on initial mount —
-  // that's covered by the main mount effect above.
-  const facilitiesIdKey = facilities.map(f => f.id).sort().join(',');
+  // Load plan rows on mount and whenever the parent's facility list changes
+  // (e.g. saving a new route). This is the only mount-time plan load; an
+  // account switch remounts SurveyMode.
+  const facilitiesIdKey = useMemo(() => facilities.map(f => f.id).sort().join(','), [facilities]);
   useEffect(() => {
     if (facilities.length > 0) loadPlans();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [facilitiesIdKey, accountId]);
+
+  // Offer to resume an on-device inspection backup once inspections are on
+  // hand (cache or server), so backups a completed inspection replaced are
+  // skipped. Never while a form or viewer is open.
+  useEffect(() => {
+    if (!inspectionsLoaded || inspectingFacility || viewingInspection) return;
+    const found = pickRecoverableBackup(new Set(facilities.map(f => f.id)), inspections);
+    if (!found) {
+      // Fresher data replaced the backup being offered: take the prompt down.
+      setShowDraftRecovery(false);
+      setRecoveredDraftFacility(null);
+      setRecoveredDraftKey(null);
+      return;
+    }
+    const offerId = `${found.key}|${found.backup.timestamp}`;
+    if (offeredBackupsRef.current.has(offerId)) return;
+    const facility = facilities.find(f => f.id === found.facilityId);
+    if (!facility) return;
+    offeredBackupsRef.current.add(offerId);
+    setRecoveredDraftFacility(facility);
+    setRecoveredDraftKey(found.key);
+    setShowDraftRecovery(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectionsLoaded, inspections, facilitiesIdKey, accountId, inspectingFacility, viewingInspection]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -372,8 +544,26 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       void loadPlans();
     };
 
+    // A sync change only re-merges the list with the offline queue locally.
+    // The network list is refetched only when a queued inspection write has
+    // left the queue (synced or discarded), on sync completion and online.
+    // Before, every change event (3+ per flush, and every 30 s heartbeat
+    // while anything sat in the queue) downloaded the whole list.
+    let changeTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubChange = onOfflineSyncChange(() => {
-      void loadInspections();
+      if (changeTimer) clearTimeout(changeTimer);
+      changeTimer = setTimeout(() => {
+        changeTimer = undefined;
+        void (async () => {
+          await applyLocalInspections();
+          const now = await getPendingInspectionMutationIds();
+          const before = pendingInspectionMutationIdsRef.current;
+          pendingInspectionMutationIdsRef.current = now;
+          if (before && navigator.onLine !== false && [...before].some(id => !now.has(id))) {
+            void loadInspections();
+          }
+        })();
+      }, 300);
     });
     const unsubCompleted = onOfflineSyncCompleted((res) => {
       if (res.syncedMutations + res.syncedMedia > 0 && navigator.onLine !== false) {
@@ -384,6 +574,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
 
     window.addEventListener('online', handleOnline);
     return () => {
+      if (changeTimer) clearTimeout(changeTimer);
       window.removeEventListener('online', handleOnline);
       unsubChange();
       unsubCompleted();
@@ -392,46 +583,6 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     // reconnect refresh cannot apply data to a previous field workspace.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId, facilitiesIdKey, userId]);
-
-  function checkForInProgressInspection() {
-    try {
-      // Check localStorage for any inspection drafts
-      const keys = Object.keys(localStorage);
-      const draftKeys = keys.filter(key => key.startsWith('inspection_draft_') && key.includes(userId));
-
-      if (draftKeys.length > 0) {
-        console.log('[SurveyMode] Found in-progress inspection drafts', { count: draftKeys.length });
-
-        // Try to find the most recent draft
-        let mostRecentDraft: any = null;
-        let mostRecentTime = 0;
-
-        for (const key of draftKeys) {
-          try {
-            const data = JSON.parse(localStorage.getItem(key) || '');
-            const time = new Date(data.timestamp).getTime();
-            if (time > mostRecentTime) {
-              mostRecentTime = time;
-              mostRecentDraft = data;
-            }
-          } catch (err) {
-            console.error('[SurveyMode] Failed to parse draft:', key, err);
-          }
-        }
-
-        if (mostRecentDraft) {
-          // Never delete unsynced local drafts after 24h — preserve offline work.
-          const facility = facilities.find(f => f.id === mostRecentDraft.facilityId);
-          if (facility) {
-            setRecoveredDraftFacility(facility);
-            setShowDraftRecovery(true);
-          }
-        }
-      }
-    } catch (err) {
-      console.error('[SurveyMode] Error checking for in-progress inspection:', err);
-    }
-  }
 
   async function loadUserSettings() {
     if (navigator.onLine === false) return;
@@ -449,39 +600,119 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     }
   }
 
-  async function loadInspections() {
+  async function getPendingInspectionMutationIds(): Promise<Set<string>> {
     try {
-      const cached = await getCachedAccountInspections(accountId);
-      const localMerged = await mergeInspectionsWithOfflineQueue(accountId, cached);
+      const mutations = await getAllOfflineMutations(accountId);
+      return new Set(mutations.filter(m => INSPECTION_MUTATION_KINDS.has(m.kind)).map(m => m.id));
+    } catch {
+      return new Set();
+    }
+  }
+
+  // Re-merge the current list (or, before the first load, the device cache)
+  // with the offline queue. No network.
+  async function applyLocalInspections() {
+    const serverSeqAtStart = serverApplySeqRef.current;
+    try {
+      const base = inspectionsRef.current.length > 0
+        ? inspectionsRef.current
+        : await getCachedAccountInspections(accountId);
+      const localMerged = await mergeInspectionsWithOfflineQueue(accountId, base);
+      // A server list applied meanwhile is newer than this merge.
+      if (!mountedRef.current || serverApplySeqRef.current !== serverSeqAtStart) return;
       if (localMerged.length > 0 || navigator.onLine === false) {
+        inspectionsRef.current = localMerged;
         setInspections(localMerged);
+        setInspectionsLoaded(true);
       }
     } catch {
       // ignore cache errors
     }
+  }
 
-    if (navigator.onLine === false) return;
+  // One paged download of the account's inspections. Full rows (select '*'):
+  // draft resume, clone, the viewer and the shared offline cache need
+  // responses and signatures.
+  async function fetchInspectionsOnce(): Promise<'applied' | 'stale' | 'error'> {
     try {
-      const { data, error } = await supabase
-        .from('inspections')
-        .select('*')
-        .eq('account_id', accountId)
-        .order('conducted_at', { ascending: false });
-
+      const pendingBefore = await getPendingInspectionMutationIds();
+      const { data, error } = await fetchAllPages<Inspection>(() =>
+        supabase
+          .from('inspections')
+          .select('*')
+          .eq('account_id', accountId)
+          .order('conducted_at', { ascending: false })
+          .order('id', { ascending: false }),
+      );
+      // fetchAllPages returns partial rows with an error: never apply those.
       if (error) throw error;
-      const merged = await mergeInspectionsWithOfflineQueue(accountId, (data || []) as Inspection[]);
+      if (!mountedRef.current) return 'applied';
+      // A queued write that left the queue during the download (synced or
+      // discarded) is not reflected in this snapshot: fetch again.
+      const pendingAfter = await getPendingInspectionMutationIds();
+      for (const id of pendingBefore) {
+        if (!pendingAfter.has(id)) return 'stale';
+      }
+      // Offset paging can repeat a row at a page boundary.
+      const seen = new Set<string>();
+      const rows = (data || []).filter(row => {
+        if (seen.has(row.id)) return false;
+        seen.add(row.id);
+        return true;
+      });
+      const merged = await mergeInspectionsWithOfflineQueue(accountId, rows);
+      if (!mountedRef.current) return 'applied';
+      serverApplySeqRef.current += 1;
+      pendingInspectionMutationIdsRef.current = pendingAfter;
+      inspectionsRef.current = merged;
       setInspections(merged);
       void cacheAccountInspections(accountId, merged);
+      return 'applied';
     } catch (err) {
       console.error('Error loading inspections:', err);
+      return 'error';
     }
+  }
+
+  // Single-flight: a call while a load is running asks for one more pass and
+  // shares the running promise, so callers awaiting it (e.g. after a save)
+  // still get a fetch that started after their change.
+  function loadInspections(): Promise<void> {
+    const state = inspectionLoadRef.current;
+    if (state.running) {
+      state.rerun = true;
+      return state.running;
+    }
+    const run = (async () => {
+      try {
+        await applyLocalInspections();
+        let staleRetries = 0;
+        do {
+          state.rerun = false;
+          if (navigator.onLine === false || !mountedRef.current) break;
+          const outcome = await fetchInspectionsOnce();
+          if (outcome === 'stale') {
+            if (++staleRetries >= 3) break;
+            state.rerun = true;
+          }
+          // On 'error', stop unless a rerun was requested during the attempt.
+        } while (state.rerun && mountedRef.current);
+      } finally {
+        state.running = null;
+        if (mountedRef.current) setInspectionsLoaded(true);
+      }
+    })();
+    state.running = run;
+    return run;
   }
 
   // Load per-berm SPCC plan rows for every facility in this account so the
   // per-row "History" dropdown can show plan history (PE stamp / recert)
-  // when surveyType === 'spcc_plan' or 'all'. Keep it cheap by only
-  // selecting the columns we actually render in the dropdown.
+  // when surveyType === 'spcc_plan' or 'all'. Full rows: the account cache
+  // is shared with the route map, which reads every column.
   async function loadPlans() {
+    // Only the newest call may apply its result.
+    const seq = ++planLoadSeqRef.current;
     const groupPlans = (list: SPCCPlan[]) => {
       const grouped: Record<string, SPCCPlan[]> = {};
       list.forEach(p => {
@@ -497,7 +728,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     try {
       const cached = await getCachedAccountSpccPlans(accountId);
       const localMerged = await mergeSpccPlansWithOfflineQueue(accountId, cached);
-      if (localMerged.length > 0 || navigator.onLine === false) {
+      if (seq === planLoadSeqRef.current && (localMerged.length > 0 || navigator.onLine === false)) {
         setPlansByFacility(groupPlans(localMerged));
       }
     } catch {
@@ -506,17 +737,40 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
 
     if (navigator.onLine === false) return;
     try {
-      const facilityIds = facilities.map(f => f.id);
+      const facilityIds = Array.from(new Set(facilities.map(f => f.id).filter(Boolean)));
       if (facilityIds.length === 0) {
-        setPlansByFacility({});
+        if (seq === planLoadSeqRef.current) setPlansByFacility({});
         return;
       }
-      const { data, error } = await supabase
-        .from('spcc_plans')
-        .select('id, facility_id, berm_index, berm_label, plan_url, pe_stamp_date, recertified_date, workflow_status, photos_taken, field_visit_date, recertification_decision, recertification_decision_at, recertification_pdf_generated_at, assigned_well_indices, workflow_status_overridden, recertification_decision_notes, created_at, updated_at')
-        .in('facility_id', facilityIds);
-      if (error) throw error;
-      const merged = await mergeSpccPlansWithOfflineQueue(accountId, (data || []) as SPCCPlan[]);
+      // Chunked so the id list never makes the URL too long, and paged so
+      // the 1,000-row cap can't silently drop plans. Any error keeps the cache.
+      const fetched: SPCCPlan[] = [];
+      for (let i = 0; i < facilityIds.length; i += PLAN_ID_CHUNK) {
+        const chunk = facilityIds.slice(i, i + PLAN_ID_CHUNK);
+        const { data, error } = await fetchAllPages<SPCCPlan>(() =>
+          supabase
+            .from('spcc_plans')
+            .select('*')
+            .in('facility_id', chunk)
+            .order('id'),
+        );
+        if (error) throw error;
+        fetched.push(...(data || []));
+        if (seq !== planLoadSeqRef.current) return;
+      }
+      // Merge into the shared account cache by facility instead of replacing
+      // it: the route map caches plans for facilities this list doesn't have
+      // (sold sites). Plans deleted at the fetched facilities still drop out.
+      const fetchedFacilityIds = new Set(facilityIds);
+      let cachedAll: SPCCPlan[] = [];
+      try {
+        cachedAll = await getCachedAccountSpccPlans(accountId);
+      } catch {
+        cachedAll = [];
+      }
+      const combined = [...cachedAll.filter(p => !fetchedFacilityIds.has(p.facility_id)), ...fetched];
+      const merged = await mergeSpccPlansWithOfflineQueue(accountId, combined);
+      if (seq !== planLoadSeqRef.current) return;
       void cacheAccountSpccPlans(accountId, merged);
       setPlansByFacility(groupPlans(merged));
     } catch (err) {
@@ -526,30 +780,88 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
 
   function startLocationTracking() {
     if (!navigator.geolocation) {
-      setLocationError('Geolocation not supported');
+      locationErrorCodeRef.current = 2;
+      setLocationErrorCode(2);
+      setLocationError('Location is not available on this device or browser.');
       return;
+    }
+
+    // Never stack watches: a restart (Retry, coming back from Settings)
+    // clears the old one first.
+    if (watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
     }
 
     const options = {
       enableHighAccuracy: true,
       maximumAge: 10000,
-      timeout: 5000
+      // A cold GPS start often needs more than 5 s; a timeout does not stop
+      // the watch, it only showed a false red error.
+      timeout: 20000
     };
 
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      (position) => {
-        setCurrentPosition({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude
-        });
-        setLocationAccuracy(position.coords.accuracy);
-        setLocationError(null);
-      },
-      (error) => {
-        setLocationError(error.message);
-      },
-      options
-    );
+    try {
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        (position) => {
+          const lat = position.coords.latitude;
+          const lng = position.coords.longitude;
+          const accuracy = position.coords.accuracy;
+          const last = committedFixRef.current;
+          // Drop fixes within a few metres of the last applied one (same
+          // accuracy tier, no error to clear) before any setState. The first
+          // fix, and the first after an error, always applies.
+          if (
+            last &&
+            locationErrorCodeRef.current === null &&
+            accuracyTier(accuracy) === accuracyTier(last.accuracy) &&
+            calculateDistance(last.lat, last.lng, lat, lng) < GPS_COMMIT_DISTANCE_M
+          ) {
+            return;
+          }
+          committedFixRef.current = { lat, lng, accuracy };
+          locationErrorCodeRef.current = null;
+          retriedAfterDenyRef.current = false;
+          setCurrentPosition({ lat, lng });
+          setLocationAccuracy(accuracy);
+          setLocationError(null);
+          setLocationErrorCode(null);
+        },
+        (error) => {
+          // A timeout with a fix already on screen: keep the last fix, the
+          // watch carries on by itself.
+          if (error.code === 3 && committedFixRef.current) return;
+          const repeatDenial = error.code === 1 && retriedAfterDenyRef.current;
+          locationErrorCodeRef.current = error.code;
+          setLocationErrorCode(error.code);
+          if (error.code === 1) {
+            // A denied watch is dead; Retry or coming back starts a new one.
+            if (watchIdRef.current !== null) {
+              navigator.geolocation.clearWatch(watchIdRef.current);
+              watchIdRef.current = null;
+            }
+            // Some WebViews keep the denial until the app restarts.
+            setLocationError(repeatDenial
+              ? 'Location is still blocked. If you just allowed it in Settings, close and reopen Survey-Route, then try again.'
+              : locationErrorMessage(1));
+          } else if (error.code === 3) {
+            setLocationError('Waiting for GPS… Your location will appear when your device finds it.');
+          } else {
+            setLocationError(locationErrorMessage(error.code));
+          }
+        },
+        options
+      );
+    } catch {
+      locationErrorCodeRef.current = 2;
+      setLocationErrorCode(2);
+      setLocationError(locationErrorMessage(2));
+    }
+  }
+
+  function retryLocation() {
+    if (locationErrorCodeRef.current === 1) retriedAfterDenyRef.current = true;
+    startLocationTracking();
   }
 
   function calculateDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -579,7 +891,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     return bearing;
   }
 
-  function updateFacilitiesWithDistance() {
+  function buildFacilitiesWithDistance(): FacilityWithDistance[] {
     // Source for the visible list:
     //   - No custom route active → every passed-in facility (existing behavior).
     //   - Custom route active + "Show off-route" OFF → only route members.
@@ -589,7 +901,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       ? facilities.filter(f => routeFacilityIdSet.has(f.id))
       : facilities;
 
-    const withDistance = sourceFacilities.map(facility => {
+    return sourceFacilities.map(facility => {
       // Facilities with no coordinates on file have no measurable distance or
       // bearing — park them at the end of the list instead of pretending they
       // sit at 0,0 off the coast of Africa.
@@ -615,20 +927,21 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
           )
         : 0;
 
-      const matchingDayRoute = result?.routes?.find(r =>
-        r.facilities?.some((rf: any) => (rf.id ? rf.id === facility.id : rf.name === facility.name))
-      );
-      const day = matchingDayRoute?.day;
+      const position = routePositionById.get(facility.id);
 
       return {
         ...facility,
         distance,
         bearing,
-        day
+        day: position?.day,
+        // The stop number within its day, shown with the day colour.
+        routeOrderNumber: position?.stop,
       };
     });
+  }
 
-    let sorted: FacilityWithDistance[] = [...withDistance];
+  function sortFacilitiesWithDistance(base: FacilityWithDistance[]): FacilityWithDistance[] {
+    const sorted: FacilityWithDistance[] = [...base];
 
     switch (sortBy) {
       case 'distance':
@@ -649,106 +962,70 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
           return order[statusA] - order[statusB];
         });
         break;
-      case 'route':
-        // Sort by route order based on current location
-        if (currentPosition && result?.routes) {
-          // Find which facility in all routes is closest to current location
-          let closestFacilityInfo: { routeIndex: number; facilityIndex: number } | null = null;
-          let closestDistance = Infinity;
+      case 'route': {
+        // Planned (day, stop) order. Nothing is filtered out: every stop
+        // stays listed (and counted). Facilities not on the route come last,
+        // nearest first with a fix, by name without one.
+        sorted.sort((a, b) => {
+          const pa = routePositionById.get(a.id);
+          const pb = routePositionById.get(b.id);
+          if (pa && pb) return pa.day - pb.day || pa.stop - pb.stop;
+          if (pa) return -1;
+          if (pb) return 1;
+          return currentPosition ? a.distance - b.distance : a.name.localeCompare(b.name);
+        });
+        if (!currentPosition) break;
+        // With a fix, start at the first stop not yet done on the first day
+        // that still has one. The done stops before it are not hidden: they
+        // follow the remaining stops, dimmed.
+        const routeCount = sorted.findIndex(f => !routePositionById.has(f.id));
+        const routeEnd = routeCount === -1 ? sorted.length : routeCount;
+        const focusIdx = sorted.findIndex((f, i) => i < routeEnd && !getFacilityRouteRenderModel(f).showRouteCheck);
 
-          result.routes.forEach((dailyRoute, routeIdx) => {
-            dailyRoute.facilities.forEach((routeFacility, facIdx) => {
-              // Find matching facility from our sorted list
-              const facility = sorted.find(f => {
-                const c = getCoords(f);
-                return (
-                  f.name === routeFacility.name &&
-                  !!c &&
-                  Math.abs(c.lat - routeFacility.latitude) < 0.0001 &&
-                  Math.abs(c.lng - routeFacility.longitude) < 0.0001
-                );
-              });
-
-              if (facility && facility.distance < closestDistance) {
-                closestDistance = facility.distance;
-                closestFacilityInfo = {
-                  routeIndex: routeIdx,
-                  facilityIndex: facIdx
-                };
-              }
-            });
-          });
-
-          if (closestFacilityInfo !== null) {
-            // Get the current day's route
-            const info = closestFacilityInfo as { routeIndex: number; facilityIndex: number };
-            const currentDayRoute = result.routes[info.routeIndex];
-
-            // Store the current position in the route (where you are now)
-            const currentPositionInRoute = info.facilityIndex;
-
-            // Create a map from facility ID to route position using the index to match facilities
-            const facilityIdToRoutePosition = new Map<string, number>();
-            const facilitiesInCurrentDay = new Set<string>();
-
-            // Match route facilities to actual facilities by comparing their properties
-            currentDayRoute.facilities.forEach((routeFacility, routeIdx) => {
-              // Find the matching facility from our facilities list
-              const matchingFacility = facilities.find(f => {
-                const c = getCoords(f);
-                return (
-                  f.name === routeFacility.name &&
-                  !!c &&
-                  Math.abs(c.lat - routeFacility.latitude) < 0.0001 &&
-                  Math.abs(c.lng - routeFacility.longitude) < 0.0001
-                );
-              });
-
-              if (matchingFacility) {
-                facilityIdToRoutePosition.set(matchingFacility.id, routeIdx + 1);
-                facilitiesInCurrentDay.add(matchingFacility.id);
-              }
-            });
-
-            // Filter to only show facilities from the current day AND at or after current position
-            sorted = sorted.filter(f => {
-              if (!facilitiesInCurrentDay.has(f.id)) return false;
-
-              // Get the route position for this facility
-              const routePosition = facilityIdToRoutePosition.get(f.id);
-              if (routePosition === undefined) return false;
-
-              // Only include facilities at or after the current position (using 1-based indexing)
-              return routePosition >= (currentPositionInRoute + 1);
-            });
-
-            // Assign the actual route order numbers to each facility
-            sorted.forEach(facility => {
-              facility.routeOrderNumber = facilityIdToRoutePosition.get(facility.id);
-            });
-
-            // Sort by actual route order
-            sorted.sort((a, b) => {
-              const orderA = facilityIdToRoutePosition.get(a.id) ?? Infinity;
-              const orderB = facilityIdToRoutePosition.get(b.id) ?? Infinity;
-              return orderA - orderB;
-            });
-          } else {
-            // Fallback to distance sorting if no route match found
-            sorted.sort((a, b) => a.distance - b.distance);
+        // With off-route sites shown, the one nearest off-route site that
+        // still needs work goes first if it is nearer than the route's next
+        // stop (or the route has no stop left). The tail is already nearest
+        // first, so the first match wins and the scan stops once a site is
+        // no nearer than the next stop. Only one is promoted.
+        let nearbyIdx = -1;
+        if (isCustomRouteActive && showOffRoute) {
+          const focusDistance = focusIdx === -1 ? Infinity : sorted[focusIdx].distance;
+          for (let i = routeEnd; i < sorted.length; i++) {
+            const f = sorted[i];
+            if (!(f.distance < focusDistance)) break;
+            if (!routeFacilityIdSet.has(f.id) && facilityStatusById.get(f.id)?.offRouteNeedsWork) {
+              nearbyIdx = i;
+              break;
+            }
           }
-        } else {
-          // Fallback to distance sorting if no position or route
-          sorted.sort((a, b) => a.distance - b.distance);
         }
-        break;
+        const nearby = nearbyIdx === -1 ? [] : [{ ...sorted[nearbyIdx], routeNearby: true }];
+        const tail = nearbyIdx === -1
+          ? sorted.slice(routeEnd)
+          : [...sorted.slice(routeEnd, nearbyIdx), ...sorted.slice(nearbyIdx + 1)];
+
+        if (focusIdx === -1) return [...nearby, ...sorted.slice(0, routeEnd), ...tail];
+        const remaining = sorted.slice(focusIdx, routeEnd);
+        remaining[0] = { ...remaining[0], routeFocus: true };
+        const earlier = sorted.slice(0, focusIdx).map(f => ({ ...f, routeEarlier: true }));
+        return [...nearby, ...remaining, ...earlier, ...tail];
+      }
     }
 
-    setFacilitiesWithDistance(sorted);
+    return sorted;
   }
 
+  // Cached lookups; the compute* versions run once per data change.
   function getInspectionStatus(facility: Facility): InspectionDisplayStatus {
-    const facilityInspections = inspections.filter(i => i.facility_id === facility.id);
+    return facilityStatusById.get(facility.id)?.status ?? computeInspectionStatus(facility);
+  }
+
+  function getFacilityRouteRenderModel(facility: Facility): RouteStatusRenderModel {
+    return facilityStatusById.get(facility.id)?.routeModel ?? computeFacilityRouteRenderModel(facility);
+  }
+
+  function computeInspectionStatus(facility: Facility, routeModel?: RouteStatusRenderModel): InspectionDisplayStatus {
+    const facilityInspections = inspectionsFor(facility.id);
     const newestCompleted = getNewestCompletedInspection(facilityInspections);
     let lifecycleStatus: InspectionDisplayStatus = 'incomplete';
 
@@ -763,17 +1040,22 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       }
     }
 
-    const isCurrentRouteStop = !routeFacilityIds || routeFacilityIds.includes(facility.id);
+    const isCurrentRouteStop = !routeFacilityIds || routeFacilityIdSet.has(facility.id);
     const currentRouteInspectionStop = routeStatusStopsByScope?.spcc_inspection.get(facility.id);
     const currentRouteStatus = isCurrentRouteStop && routeStatusRunInitialized?.spcc_inspection && currentRouteInspectionStop
-      ? getFacilityRouteRenderModel(facility).routeStatusByDomain.spcc_inspection
+      ? (routeModel ?? computeFacilityRouteRenderModel(facility)).routeStatusByDomain.spcc_inspection
       : undefined;
 
     return resolveInspectionDisplayStatus(lifecycleStatus, currentRouteStatus);
   }
 
-  function getFacilityRouteRenderModel(facility: Facility) {
-    const facilityInspections = inspections.filter(i => i.facility_id === facility.id);
+  /** complianceOnly: judge the site as if it were a route stop with no
+   *  initialized runs, i.e. on compliance alone. Used for off-route sites,
+   *  which have no run stop, so "done" means the same thing it does for a
+   *  route stop before a run exists. */
+  function computeFacilityRouteRenderModel(facility: Facility, opts?: { complianceOnly?: boolean }): RouteStatusRenderModel {
+    const complianceOnly = opts?.complianceOnly ?? false;
+    const facilityInspections = inspectionsFor(facility.id);
     const planStatus = getSPCCPlanStatus(facility);
     const includeLdar = viewMode === 'ldar' || canAccessLdarMode;
     const ldarCurrent = includeLdar && !facilityNeedsLdarAttention(facility);
@@ -787,10 +1069,10 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
             : 'all';
     return getRouteStatusRenderModel({
       surveyTypeKind: kind,
-      isCurrentRouteStop: !routeFacilityIds || routeFacilityIds.includes(facility.id),
-      inspectionRunInitialized: routeStatusRunInitialized?.spcc_inspection ?? false,
-      planRunInitialized: routeStatusRunInitialized?.spcc_plan ?? false,
-      ldarRunInitialized: includeLdar ? (routeStatusRunInitialized?.ldar ?? false) : false,
+      isCurrentRouteStop: complianceOnly || !routeFacilityIds || routeFacilityIdSet.has(facility.id),
+      inspectionRunInitialized: complianceOnly ? false : (routeStatusRunInitialized?.spcc_inspection ?? false),
+      planRunInitialized: complianceOnly ? false : (routeStatusRunInitialized?.spcc_plan ?? false),
+      ldarRunInitialized: includeLdar && !complianceOnly ? (routeStatusRunInitialized?.ldar ?? false) : false,
       inspectionStop: routeStatusStopsByScope?.spcc_inspection.get(facility.id),
       planStop: routeStatusStopsByScope?.spcc_plan.get(facility.id) ?? planRouteStopsByFacilityId?.get(facility.id),
       ldarStop: includeLdar ? routeStatusStopsByScope?.ldar?.get(facility.id) : undefined,
@@ -921,44 +1203,32 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
     return `${(meters / 1609.34).toFixed(1)}mi`;
   }
 
-  async function handleInspectionComplete() {
+  async function handleInspectionComplete(completedFacilityId: string) {
     await loadInspections();
-    setInspectingFacility(null);
-    setClonedResponses(undefined);
+    // The form usually closed already (onClose). If the user has since opened
+    // another site's form, leave that one alone.
+    if (openFormFacilityIdRef.current === completedFacilityId) {
+      setInspectingFacility(null);
+      setClonedResponses(undefined);
+    }
     if (onFacilitiesChange) {
       onFacilitiesChange();
     }
   }
 
-  const filteredFacilities = getFilteredFacilities();
-
-  // Calculate counts based on view mode
-  const incompleteCount = facilitiesWithDistance.filter(f => !getFacilityRouteRenderModel(f).showRouteCheck).length;
-
-  const completedCount = facilitiesWithDistance.filter(f => getFacilityRouteRenderModel(f).showRouteCheck).length;
-
-  const expiredCount = viewMode === 'plans'
-    ? facilitiesWithDistance.filter(f => { const s = getSPCCPlanStatus(f); return s === 'expired' || s === 'expiring' || s === 'overdue'; }).length
-    : viewMode === 'ldar'
-      ? facilitiesWithDistance.filter(f => { const c = getFacilityLdarCompliance(f); return c.status === 'overdue' || c.status === 'due_soon_30'; }).length
-      : facilitiesWithDistance.filter(f => getInspectionStatus(f) === 'expired').length;
-
-  const draftCount = viewMode === 'plans'
-    ? 0
-    : viewMode === 'ldar'
-      ? facilitiesWithDistance.filter(f => (f.ldar_open_leaks_count ?? 0) > 0).length
-      : facilitiesWithDistance.filter(f => getInspectionStatus(f) === 'draft').length;
-
+  openFormFacilityIdRef.current = inspectingFacility?.id ?? null;
   if (inspectingFacility) {
+    const formFacilityId = inspectingFacility.id;
     return (
       <InspectionForm
         facility={inspectingFacility}
         userId={userId}
         teamNumber={teamNumber}
         accountId={accountId}
-        initialDraft={clonedResponses ? null : pickLatestDraft(inspections, inspectingFacility.id)}
+        initialDraft={clonedResponses ? null : pickLatestDraft(inspectionsFor(inspectingFacility.id), inspectingFacility.id)}
+        completedAt={newestCompletedAt(inspectionsFor(inspectingFacility.id), inspectingFacility.id)}
         clonedResponses={clonedResponses}
-        onSaved={handleInspectionComplete}
+        onSaved={() => handleInspectionComplete(formFacilityId)}
         onInspectionCompletedWithFacility={async (facility, inspectionId) => {
           await onInspectionRouteStopCompleted?.(facility.id, 'inspection', inspectionId);
         }}
@@ -995,6 +1265,29 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
       </div>
     );
   }
+
+  // List work happens only when the list is on screen (not behind the form).
+  const filteredFacilities = getFilteredFacilities();
+
+  // Calculate counts based on view mode
+  const incompleteCount = facilitiesWithDistance.filter(f => !getFacilityRouteRenderModel(f).showRouteCheck).length;
+
+  const completedCount = facilitiesWithDistance.filter(f => getFacilityRouteRenderModel(f).showRouteCheck).length;
+
+  const expiredCount = viewMode === 'plans'
+    ? facilitiesWithDistance.filter(f => { const s = getSPCCPlanStatus(f); return s === 'expired' || s === 'expiring' || s === 'overdue'; }).length
+    : viewMode === 'ldar'
+      ? facilitiesWithDistance.filter(f => { const c = getFacilityLdarCompliance(f); return c.status === 'overdue' || c.status === 'due_soon_30'; }).length
+      : facilitiesWithDistance.filter(f => getInspectionStatus(f) === 'expired').length;
+
+  const draftCount = viewMode === 'plans'
+    ? 0
+    : viewMode === 'ldar'
+      ? facilitiesWithDistance.filter(f => (f.ldar_open_leaks_count ?? 0) > 0).length
+      : facilitiesWithDistance.filter(f => getInspectionStatus(f) === 'draft').length;
+
+  const routeFocusFacility = sortBy === 'route' ? facilitiesWithDistance.find(f => f.routeFocus) : undefined;
+  const hasRouteNearby = sortBy === 'route' && !!facilitiesWithDistance[0]?.routeNearby;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900 transition-colors duration-200">
@@ -1046,10 +1339,25 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
             </div>
           )}
 
-          {locationError && (
+          {locationError && locationErrorCode === 3 && (
+            <div className="mb-3 p-2 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-lg flex items-center gap-2">
+              <Compass className="w-4 h-4 text-gray-500 dark:text-gray-300 flex-shrink-0" />
+              <p className="text-xs text-gray-700 dark:text-gray-200">{locationError}</p>
+            </div>
+          )}
+
+          {locationError && locationErrorCode !== 3 && (
             <div className="mb-3 p-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0" />
-              <p className="text-xs text-red-800 dark:text-red-300">{locationError}</p>
+              <p className="flex-1 text-xs text-red-800 dark:text-red-300">{locationError}</p>
+              <button
+                type="button"
+                onClick={retryLocation}
+                className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 dark:text-red-200 bg-white dark:bg-red-900/40 border border-red-200 dark:border-red-700 rounded-md hover:bg-red-100 dark:hover:bg-red-900/60 flex-shrink-0"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Retry
+              </button>
             </div>
           )}
 
@@ -1149,7 +1457,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
           </div>
         )}
 
-        {sortBy === 'route' && currentPosition && filteredFacilities.length > 0 && (
+        {sortBy === 'route' && filteredFacilities.length > 0 && (
           <div className="mb-3 px-3 py-2 bg-gradient-to-r from-green-50 to-green-100 dark:from-green-900 dark:to-green-800 border border-green-200 dark:border-green-700 rounded-lg flex items-center gap-2">
             <div className="flex items-center gap-2 flex-1">
               <div className="w-8 h-8 bg-green-600 rounded-lg flex items-center justify-center">
@@ -1157,7 +1465,13 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
               </div>
               <div>
                 <p className="text-xs font-semibold text-green-900 dark:text-green-100">Sorted by Route Order</p>
-                <p className="text-[10px] text-green-700 dark:text-green-200">Sites shown in order starting from your current location</p>
+                <p className="text-[10px] text-green-700 dark:text-green-200">
+                  {routeFocusFacility?.day && routeFocusFacility.routeOrderNumber
+                    ? `${hasRouteNearby ? 'A nearer site not on the route is listed first. Next stop is' : 'Starting at'} Day ${routeFocusFacility.day}, stop ${routeFocusFacility.routeOrderNumber} (first stop not done yet). Earlier stops are listed after, dimmed.`
+                    : hasRouteNearby
+                      ? 'A nearby site not on the route is listed first, then planned day and stop order'
+                      : 'Sites shown in planned day and stop order'}
+                </p>
               </div>
             </div>
             <Target className="w-4 h-4 text-green-600" />
@@ -1232,8 +1546,14 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
               const status = getInspectionStatus(facility);
               const routeRenderModel = getFacilityRouteRenderModel(facility);
               const isExpanded = expandedFacility === facility.id;
-              const facilityInspections = inspections.filter(i => i.facility_id === facility.id);
+              const facilityInspections = inspectionsFor(facility.id);
               const latestInspection = facilityInspections[0];
+              const isEarlierRouteStop = sortBy === 'route' && !!facility.routeEarlier;
+              const isRouteNearby = sortBy === 'route' && !!facility.routeNearby;
+              // When a nearby off-route site sits above it, the route's next
+              // stop gets a ring in its day colour so it still reads as the
+              // main next step.
+              const isEmphasizedRouteFocus = hasRouteNearby && sortBy === 'route' && !!facility.routeFocus;
               const facilityPlans = plansByFacility[facility.id] || [];
               // "On route" only matters when a custom route is active. Without
               // one, treat every visible facility as on-route (no badge). With
@@ -1257,9 +1577,15 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
               //   - Otherwise: existing completion-state border.
               let cardBorderClass: string;
               let cardBgClass = 'bg-white dark:bg-gray-800';
-              if (isOffRoute) {
+              if (isRouteNearby) {
+                // Neutral, not dimmed: worth a look, but not a route stop.
+                cardBorderClass = 'border border-gray-400 dark:border-gray-500';
+                cardBgClass = 'bg-gray-50 dark:bg-gray-800/60';
+              } else if (isOffRoute) {
                 cardBorderClass = 'border border-dashed border-gray-300 dark:border-gray-600';
                 cardBgClass = 'bg-gray-50 dark:bg-gray-800/60';
+              } else if (isEmphasizedRouteFocus) {
+                cardBorderClass = 'border-2 border-green-600 dark:border-green-500';
               } else if (isOnRouteHighlighted) {
                 cardBorderClass = 'border-2 border-emerald-500';
               } else {
@@ -1276,7 +1602,10 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                   onClick={() => {
                     if (!isSelected) setSelectedFacilityId(facility.id);
                   }}
-                  className={`${cardBgClass} rounded-lg shadow-sm hover:shadow-md transition-all cursor-pointer ${cardBorderClass} ${isOffRoute ? 'opacity-90' : ''}`}
+                  className={`${cardBgClass} rounded-lg shadow-sm hover:shadow-md transition-all cursor-pointer ${cardBorderClass} ${isEarlierRouteStop ? 'opacity-60' : isOffRoute && !isRouteNearby ? 'opacity-90' : ''}`}
+                  style={isEmphasizedRouteFocus && facility.day
+                    ? { borderColor: getRouteDayColor(facility.day), boxShadow: `0 0 0 2px ${getRouteDayColor(facility.day)}33` }
+                    : undefined}
                 >
                   <div className="p-3">
                     <div className="flex items-start gap-3">
@@ -1299,7 +1628,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                         <div
                           className="w-8 h-8 rounded-lg flex items-center justify-center text-sm font-bold text-white"
                           style={{
-                            backgroundColor: facility.day ? COLORS[(facility.day - 1) % COLORS.length] : '#9CA3AF'
+                            backgroundColor: facility.day ? getRouteDayColor(facility.day) : '#9CA3AF'
                           }}
                         >
                           {sortBy === 'route' && facility.routeOrderNumber ? facility.routeOrderNumber : index + 1}
@@ -1336,7 +1665,24 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                               custom route is active. Off-route is the loud
                               one (gray "Off Route" with a MapPin) so a tech
                               never confuses it with a route member. */}
-                          {isCustomRouteActive && isOffRoute && (
+                          {sortBy === 'route' && facility.routeFocus && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-green-600 text-white">
+                              <Target className="w-2.5 h-2.5" />
+                              Next Stop
+                            </span>
+                          )}
+                          {isEarlierRouteStop && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+                              Earlier Stop
+                            </span>
+                          )}
+                          {isRouteNearby && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 border border-gray-300 dark:border-gray-600">
+                              <MapPin className="w-2.5 h-2.5" />
+                              Nearby · not on route
+                            </span>
+                          )}
+                          {isCustomRouteActive && isOffRoute && !isRouteNearby && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 border border-gray-300 dark:border-gray-600">
                               <MapPin className="w-2.5 h-2.5" />
                               Off Route
@@ -1362,7 +1708,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                                 </span>
                               )}
                               {status === 'draft' && (() => {
-                                const draft = pickLatestDraft(inspections, facility.id);
+                                const draft = pickLatestDraft(facilityInspections, facility.id);
                                 const starter = draft ? draftStarterName(draft) : null;
                                 return (
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-yellow-100 dark:bg-yellow-900 text-yellow-800 dark:text-yellow-200">
@@ -1508,7 +1854,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                               is shown alongside its label. */}
                           {(viewMode === 'inspections' || viewMode === 'all') && latestInspection && (
                             <span className="text-[10px] text-gray-500 dark:text-gray-400">
-                              Insp: {new Date(latestInspection.conducted_at).toLocaleDateString('en-US', { timeZone: APP_TIME_ZONE, month: 'short', day: 'numeric' })}
+                              Insp: {formatRowInspectionDay(latestInspection.conducted_at)}
                             </span>
                           )}
                           {(viewMode === 'plans' || viewMode === 'all') && (() => {
@@ -1910,11 +2256,12 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
 
       {navigationTarget && (
         (() => {
-          const lat = Number(navigationTarget.latitude);
-          const lng = Number(navigationTarget.longitude);
           // Guard against missing coordinates — popup would silently 404 in
           // Google/Apple Maps otherwise. Surface a clear message instead.
-          if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+          // getCoords also rejects one blank coordinate (which Number() read
+          // as 0) and out-of-range values, matching the list and map.
+          const coords = getCoords(navigationTarget);
+          if (!coords) {
             return (
               <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setNavigationTarget(null)}>
                 <div className="bg-white dark:bg-gray-800 rounded-xl p-6 max-w-sm w-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -1927,6 +2274,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
               </div>
             );
           }
+          const { lat, lng } = coords;
           return (
             <NavigationPopup
               latitude={lat}
@@ -2094,7 +2442,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
 
       {showDraftRecovery && recoveredDraftFacility && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full p-6">
+          <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl max-w-md w-full p-6 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain">
             <div className="flex items-center gap-3 mb-4">
               <div className="w-12 h-12 bg-blue-100 dark:bg-blue-900/50 rounded-full flex items-center justify-center flex-shrink-0">
                 <FileText className="w-6 h-6 text-blue-600 dark:text-blue-400" />
@@ -2118,8 +2466,13 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
             <div className="flex gap-3">
               <button
                 onClick={() => {
+                  // "Not now": keep the backup (it may be the only copy of
+                  // these answers) but stop offering it. Opening the facility
+                  // still restores it.
+                  if (recoveredDraftKey) snoozeBackup(recoveredDraftKey);
                   setShowDraftRecovery(false);
                   setRecoveredDraftFacility(null);
+                  setRecoveredDraftKey(null);
                 }}
                 className="flex-1 px-4 py-2.5 bg-gray-200 dark:bg-gray-700 text-gray-800 dark:text-white rounded-lg hover:bg-gray-300 dark:hover:bg-gray-600 font-medium transition-colors"
               >
@@ -2130,6 +2483,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                   setInspectingFacility(recoveredDraftFacility);
                   setShowDraftRecovery(false);
                   setRecoveredDraftFacility(null);
+                  setRecoveredDraftKey(null);
                 }}
                 className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium transition-colors"
               >

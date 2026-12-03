@@ -10,9 +10,82 @@ export interface DistanceMatrix {
 
 const OSRM_SERVER = 'https://router.project-osrm.org';
 const MAX_LOCATIONS_PER_REQUEST = 100;
+const MAX_ATTEMPTS = 3;
 
-async function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+// The public OSRM and Nominatim servers sometimes accept a connection and
+// then never answer. Without a limit, a phone on one bar of signal (where
+// navigator.onLine still says "online") sat on the route spinner for the
+// WebView's own 60-second-plus timeout on every retry. A request that hits
+// these limits falls back to the local road estimate instead of retrying.
+const TABLE_TIMEOUT_MS = 20000;
+const ROUTE_TIMEOUT_MS = 15000;
+const GEOCODE_TIMEOUT_MS = 15000;
+
+// Straight-line miles × this ≈ road miles; trips are clocked at 45 mph.
+// Used wherever OSRM can't give a real figure.
+const ROAD_DETOUR_FACTOR = 1.3;
+const ESTIMATED_SPEED_MPH = 45;
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal?.aborted) { resolve(); return; }
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError';
+}
+
+/**
+ * GET a JSON document, giving up after `timeoutMs` (covering the body as well
+ * as the headers). Non-2xx responses come back with `data: null` rather than
+ * throwing, so callers can tell a 429 from a broken connection.
+ */
+async function fetchJson(
+  url: string,
+  timeoutMs: number,
+  init: RequestInit = {},
+  outerSignal?: AbortSignal
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  const forwardAbort = () => controller?.abort();
+  if (outerSignal) {
+    if (outerSignal.aborted) forwardAbort();
+    else outerSignal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  try {
+    const response = await fetch(url, controller ? { ...init, signal: controller.signal } : init);
+    if (!response.ok) {
+      return { ok: false, status: response.status, data: null };
+    }
+    return { ok: true, status: response.status, data: await response.json() };
+  } finally {
+    if (timer) clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', forwardAbort);
+  }
+}
+
+/** "lng,lat;lng,lat" at ~10 cm precision, which keeps 100-stop URLs short. */
+function toCoordinatePath(locations: Location[]): string {
+  return locations
+    .map(loc => `${Number(loc.longitude).toFixed(6)},${Number(loc.latitude).toFixed(6)}`)
+    .join(';');
+}
+
+function estimateRoadMiles(from: Location, to: Location): number {
+  return haversineDistance(from, to) * ROAD_DETOUR_FACTOR;
+}
+
+function estimateDriveMinutes(roadMiles: number): number {
+  return Math.round((roadMiles / ESTIMATED_SPEED_MPH) * 60);
 }
 
 export async function calculateDistanceMatrix(
@@ -20,6 +93,11 @@ export async function calculateDistanceMatrix(
 ): Promise<DistanceMatrix> {
   if (locations.length === 0) {
     return { distances: [], durations: [] };
+  }
+
+  // Offline fast-path: compute road-estimated matrix locally without waiting on network timeouts.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return buildHaversineDistanceMatrix(locations);
   }
 
   // If under the limit, process normally
@@ -39,76 +117,109 @@ function buildHaversineDistanceMatrix(locations: Location[]): DistanceMatrix {
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
       if (i === j) continue;
-      const roadMiles = haversineDistance(locations[i], locations[j]) * 1.3;
+      const roadMiles = estimateRoadMiles(locations[i], locations[j]);
       distances[i][j] = roadMiles;
-      durations[i][j] = Math.round((roadMiles / 45) * 60);
+      durations[i][j] = estimateDriveMinutes(roadMiles);
     }
   }
+  return { distances, durations };
+}
+
+/**
+ * OSRM answers `null` for any pair it can't route between — typically a site
+ * that snaps onto a lease road the map doesn't connect to the network. That
+ * null used to become 0 (null / 1609.34), so the optimizer saw a free,
+ * zero-minute trip between that site and everything else: it got dropped into
+ * whatever day was convenient and its legs showed "0 mi · 0 min". Those pairs
+ * now get the same road estimate the offline path uses.
+ */
+function toDistanceMatrix(
+  locations: Location[],
+  rawDistances: unknown,
+  rawDurations: unknown
+): DistanceMatrix {
+  const n = locations.length;
+  const distanceRows = Array.isArray(rawDistances) ? rawDistances : [];
+  const durationRows = Array.isArray(rawDurations) ? rawDurations : [];
+  const distances: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
+  const durations: number[][] = Array.from({ length: n }, () => Array(n).fill(0));
+
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const meters = distanceRows[i]?.[j];
+      const seconds = durationRows[i]?.[j];
+      if (
+        typeof meters === 'number' && Number.isFinite(meters) &&
+        typeof seconds === 'number' && Number.isFinite(seconds)
+      ) {
+        distances[i][j] = meters / 1609.34;
+        durations[i][j] = Math.round(seconds / 60);
+      } else {
+        const roadMiles = estimateRoadMiles(locations[i], locations[j]);
+        distances[i][j] = roadMiles;
+        durations[i][j] = estimateDriveMinutes(roadMiles);
+      }
+    }
+  }
+
   return { distances, durations };
 }
 
 async function calculateDistanceMatrixBatch(
   locations: Location[]
 ): Promise<DistanceMatrix> {
+  return (await fetchDistanceTable(locations)) ?? buildHaversineDistanceMatrix(locations);
+}
+
+/** One OSRM table request; null when the server couldn't be used. */
+async function fetchDistanceTable(
+  locations: Location[]
+): Promise<DistanceMatrix | null> {
   if (locations.length === 0) {
     return { distances: [], durations: [] };
   }
 
-  // Offline fast-path: compute road-estimated matrix locally without waiting on network timeouts.
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return buildHaversineDistanceMatrix(locations);
-  }
+  const url = `${OSRM_SERVER}/table/v1/driving/${toCoordinatePath(locations)}?annotations=distance,duration`;
 
-  const coordinates = locations
-    .map(loc => `${loc.longitude},${loc.latitude}`)
-    .join(';');
-
-  const url = `${OSRM_SERVER}/table/v1/driving/${coordinates}?annotations=distance,duration`;
-
-  let retries = 3;
-  while (retries > 0) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const response = await fetch(url);
+      const { ok, status, data } = await fetchJson(url, TABLE_TIMEOUT_MS);
 
-      if (response.status === 429) {
-        if (retries > 1) {
+      if (status === 429) {
+        if (attempt < MAX_ATTEMPTS) {
           await sleep(2000);
-          retries--;
           continue;
         }
-        return buildHaversineDistanceMatrix(locations);
+        break;
       }
 
-      if (!response.ok) {
-        throw new Error(`OSRM request failed: ${response.status} ${response.statusText}`);
+      if (!ok) {
+        // A 4xx won't get better by asking again (bad coordinate, too many
+        // points); only server-side failures are worth a retry.
+        if (status >= 400 && status < 500) {
+          console.warn(`[OSRM] Distance matrix request rejected (${status}); using local road estimate.`);
+          break;
+        }
+        throw new Error(`OSRM request failed: ${status}`);
       }
 
-      const data = await response.json();
-
-      if (data.code !== 'Ok') {
-        throw new Error(`OSRM error: ${data.message || 'Unknown error'}`);
+      const body = data as { code?: string; message?: string; distances?: unknown; durations?: unknown } | null;
+      if (!body || body.code !== 'Ok') {
+        throw new Error(`OSRM error: ${body?.message || body?.code || 'Unknown error'}`);
       }
 
-      const distances = data.distances.map((row: number[]) =>
-        row.map((dist: number) => dist / 1609.34)
-      );
-
-      const durations = data.durations.map((row: number[]) =>
-        row.map((dur: number) => Math.round(dur / 60))
-      );
-
-      return { distances, durations };
+      return toDistanceMatrix(locations, body.distances, body.durations);
     } catch (error) {
-      if (retries === 1) {
+      if (isAbortError(error) || attempt === MAX_ATTEMPTS) {
         console.warn('[OSRM] Distance matrix unreachable; falling back to local road estimate:', error);
-        return buildHaversineDistanceMatrix(locations);
+        break;
       }
       await sleep(1000);
-      retries--;
     }
   }
 
-  return buildHaversineDistanceMatrix(locations);
+  return null;
 }
 
 export interface RouteGeometry {
@@ -116,8 +227,10 @@ export interface RouteGeometry {
 }
 
 export async function getRouteGeometry(
-  locations: Location[]
+  locations: Location[],
+  options: { signal?: AbortSignal } = {}
 ): Promise<RouteGeometry | null> {
+  const { signal } = options;
   if (locations.length < 2) {
     return null;
   }
@@ -125,48 +238,43 @@ export async function getRouteGeometry(
     return null;
   }
 
-  const coordinates = locations
-    .map(loc => `${loc.longitude},${loc.latitude}`)
-    .join(';');
+  const url = `${OSRM_SERVER}/route/v1/driving/${toCoordinatePath(locations)}?overview=full&geometries=geojson`;
 
-  const url = `${OSRM_SERVER}/route/v1/driving/${coordinates}?overview=full&geometries=geojson`;
-
-  let retries = 3;
-  while (retries > 0) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    if (signal?.aborted) return null;
     try {
-      const response = await fetch(url);
+      const { ok, status, data } = await fetchJson(url, ROUTE_TIMEOUT_MS, {}, signal);
 
-      if (response.status === 429) {
-        if (retries > 1) {
-          await sleep(2000);
-          retries--;
+      if (status === 429) {
+        if (attempt < MAX_ATTEMPTS) {
+          await sleep(2000, signal);
           continue;
         }
         return null;
       }
 
-      if (!response.ok) {
+      if (!ok) {
         return null;
       }
 
-      const data = await response.json();
-
-      if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) {
+      const body = data as {
+        code?: string;
+        routes?: Array<{ geometry?: { coordinates?: number[][] } }>;
+      } | null;
+      const coordinates = body?.code === 'Ok' ? body.routes?.[0]?.geometry?.coordinates : undefined;
+      if (!Array.isArray(coordinates) || coordinates.length === 0) {
         return null;
       }
-
-      const geometry = data.routes[0].geometry;
 
       return {
-        coordinates: geometry.coordinates.map((coord: number[]) => [coord[1], coord[0]] as [number, number])
+        coordinates: coordinates.map(coord => [coord[1], coord[0]] as [number, number])
       };
     } catch (error) {
-      if (retries === 1) {
-        console.error('Route geometry error:', error);
+      if (isAbortError(error) || attempt === MAX_ATTEMPTS) {
+        if (!signal?.aborted) console.warn('[OSRM] Route geometry unavailable:', error);
         return null;
       }
-      await sleep(1000);
-      retries--;
+      await sleep(1000, signal);
     }
   }
 
@@ -185,66 +293,83 @@ function haversineDistance(loc1: Location, loc2: Location): number {
   return R * c;
 }
 
-// For large sets, calculate distance matrix using batching with strategic sampling
+/**
+ * Splits `indices` into the fewest groups of at most `maxSize`, each made of
+ * stops that sit near one another: cut along the wider of the north-south /
+ * east-west spans at the point that leaves whole groups on each side, and
+ * recurse. Batching stops that are neighbours on the map is what makes the
+ * legs a day actually drives come back from the road network.
+ */
+function spatialGroups(indices: number[], locations: Location[], maxSize: number): number[][] {
+  if (indices.length <= maxSize) return [indices];
+
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const index of indices) {
+    const { latitude, longitude } = locations[index];
+    minLat = Math.min(minLat, latitude);
+    maxLat = Math.max(maxLat, latitude);
+    minLng = Math.min(minLng, longitude);
+    maxLng = Math.max(maxLng, longitude);
+  }
+  const midLatRadians = ((minLat + maxLat) / 2) * Math.PI / 180;
+  const latSpan = maxLat - minLat;
+  const lngSpan = (maxLng - minLng) * Math.cos(midLatRadians);
+  const axis: keyof Location = latSpan >= lngSpan ? 'latitude' : 'longitude';
+  const sorted = [...indices].sort((a, b) => locations[a][axis] - locations[b][axis]);
+
+  const groupCount = Math.ceil(sorted.length / maxSize);
+  const leftGroups = Math.ceil(groupCount / 2);
+  const leftSize = Math.ceil((sorted.length * leftGroups) / groupCount);
+
+  return [
+    ...spatialGroups(sorted.slice(0, leftSize), locations, maxSize),
+    ...spatialGroups(sorted.slice(leftSize), locations, maxSize),
+  ];
+}
+
+/**
+ * More points than one OSRM request takes. Every caller puts home base at
+ * index 0, so it rides along in every request: each stop's drive from and
+ * back to home base is a real road figure, and so is every leg between stops
+ * that landed in the same group of neighbours. Only pairs in different
+ * groups (far apart, so rarely consecutive stops) use the road estimate.
+ */
 async function calculateLargeDistanceMatrix(
   locations: Location[]
 ): Promise<DistanceMatrix> {
   const n = locations.length;
-  const distances: number[][] = Array(n).fill(0).map(() => Array(n).fill(0));
-  const durations: number[][] = Array(n).fill(0).map(() => Array(n).fill(0));
+  const { distances, durations } = buildHaversineDistanceMatrix(locations);
 
-  // Batch size for OSRM requests
-  const batchSize = MAX_LOCATIONS_PER_REQUEST;
+  const anchor = 0;
+  const others = Array.from({ length: n - 1 }, (_, k) => k + 1);
+  const groups = spatialGroups(others, locations, MAX_LOCATIONS_PER_REQUEST - 1);
 
-  // Process in batches - calculate exact distances for nearby locations
-  // Use haversine approximation for distant locations
-  console.log(`Calculating distance matrix for ${n} locations in batches...`);
+  console.log(`Calculating distance matrix for ${n} locations in ${groups.length} batches...`);
 
-  for (let i = 0; i < n; i += batchSize) {
-    const batchEnd = Math.min(i + batchSize, n);
-    const batch = locations.slice(i, batchEnd);
+  for (let g = 0; g < groups.length; g++) {
+    const members = [anchor, ...groups[g]];
+    const batchMatrix = await fetchDistanceTable(members.map(index => locations[index]));
 
-    console.log(`Processing batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(n / batchSize)}: locations ${i} to ${batchEnd - 1}`);
+    if (!batchMatrix) {
+      // The server is down or the connection is too poor; the remaining
+      // batches would only fail the same way, one timeout at a time.
+      console.warn(`[OSRM] Batch ${g + 1}/${groups.length} failed; using the road estimate for the rest.`);
+      break;
+    }
 
-    try {
-      // Get exact distances within this batch
-      const batchMatrix = await calculateDistanceMatrixBatch(batch);
-
-      // Fill in the batch results
-      for (let row = 0; row < batch.length; row++) {
-        for (let col = 0; col < batch.length; col++) {
-          distances[i + row][i + col] = batchMatrix.distances[row][col];
-          durations[i + row][i + col] = batchMatrix.durations[row][col];
-        }
-      }
-
-      // Add delay to avoid rate limiting
-      if (batchEnd < n) {
-        await sleep(1000);
-      }
-    } catch (error) {
-      console.error(`Error processing batch ${i}-${batchEnd}:`, error);
-      // Fall back to haversine for this batch
-      for (let row = 0; row < batch.length; row++) {
-        for (let col = 0; col < batch.length; col++) {
-          const dist = haversineDistance(locations[i + row], locations[i + col]);
-          distances[i + row][i + col] = dist;
-          durations[i + row][i + col] = Math.round(dist / 45 * 60); // Assume 45 mph average
-        }
+    for (let row = 0; row < members.length; row++) {
+      for (let col = 0; col < members.length; col++) {
+        distances[members[row]][members[col]] = batchMatrix.distances[row][col];
+        durations[members[row]][members[col]] = batchMatrix.durations[row][col];
       }
     }
-  }
 
-  // For cross-batch distances, use haversine approximation with driving factor
-  // This is reasonably accurate for route optimization purposes
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) {
-      if (distances[i][j] === 0 && i !== j) {
-        const straightLine = haversineDistance(locations[i], locations[j]);
-        // Apply a 1.3x factor to account for road routing (typical detour factor)
-        distances[i][j] = straightLine * 1.3;
-        durations[i][j] = Math.round(distances[i][j] / 45 * 60); // Assume 45 mph average
-      }
+    // Add delay to avoid rate limiting
+    if (g < groups.length - 1) {
+      await sleep(1000);
     }
   }
 
@@ -258,26 +383,23 @@ export async function geocodeAddress(address: string): Promise<Location | null> 
       address
     )}&format=json&limit=1`;
 
-    const response = await fetch(url, {
+    const { ok, data } = await fetchJson(url, GEOCODE_TIMEOUT_MS, {
       headers: {
         'User-Agent': 'Route-Optimization-App',
       },
     });
 
-    if (!response.ok) {
+    if (!ok || !Array.isArray(data) || data.length === 0) {
       return null;
     }
 
-    const data = await response.json();
-
-    if (data.length === 0) {
+    const latitude = parseFloat(data[0]?.lat);
+    const longitude = parseFloat(data[0]?.lon);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
       return null;
     }
 
-    return {
-      latitude: parseFloat(data[0].lat),
-      longitude: parseFloat(data[0].lon),
-    };
+    return { latitude, longitude };
   } catch (error) {
     console.error('Geocoding error:', error);
     return null;

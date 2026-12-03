@@ -174,10 +174,22 @@ await build({
   plugins: [{ name: 'location-test-isolation', setup(plugin) {
     plugin.onResolve({ filter: /^leaflet(?:-rotate)?$/ }, args => realLeaflet && args.path === 'leaflet-rotate' ? undefined : ({ path: args.path, namespace: 'map-mock' }));
     plugin.onLoad({ filter: /.*/, namespace: 'map-mock' }, args => ({ contents: args.path === 'leaflet' ? (realLeaflet ? realLeafletHarness : leafletMock) : '', loader: 'js', resolveDir: root }));
-    plugin.onResolve({ filter: /(?:lib\/supabase|services\/osrm|hooks\/useOnlineStatus)$/ }, args => ({ path: args.path, namespace: 'service-mock' }));
+    // Vite asset imports (pdfjs worker `?url`, `?raw`, `?worker`) and mupdf,
+    // whose top-level await cannot live in an iife bundle. The map never
+    // renders a PDF here.
+    plugin.onResolve({ filter: /\?(?:url|raw|worker)$/ }, args => ({ path: args.path, namespace: 'asset-mock' }));
+    plugin.onResolve({ filter: /^mupdf$/ }, args => ({ path: args.path, namespace: 'asset-mock' }));
+    plugin.onLoad({ filter: /.*/, namespace: 'asset-mock' }, () => ({ contents: 'export default "";', loader: 'js' }));
+    // RouteMap reads the signed-in user from AuthContext.
+    plugin.onResolve({ filter: /contexts\/AuthContext$/ }, args => ({ path: args.path, namespace: 'auth-mock' }));
+    plugin.onLoad({ filter: /.*/, namespace: 'auth-mock' }, () => ({ contents: 'export const useAuth = () => ({ user: { id: "qa-user" }, session: null }); export const AuthProvider = ({ children }) => children;', loader: 'js' }));
+    // `./supabase` catches src/lib modules that import their sibling directly.
+    plugin.onResolve({ filter: /(?:lib\/supabase|^\.\/supabase|services\/osrm|hooks\/useOnlineStatus)$/ }, args => ({ path: args.path, namespace: 'service-mock' }));
     plugin.onLoad({ filter: /.*/, namespace: 'service-mock' }, args => ({ contents:
       args.path.endsWith('useOnlineStatus') ? 'export const useOnlineStatus = () => ({ isOnline: false });'
-      : args.path.endsWith('osrm') ? 'export const getRouteGeometry = async () => { throw new Error("Unexpected routing request"); };'
+      // getRouteGeometry(locations, { signal }): the harness is offline, so a
+      // call is unexpected; record it and reject like the real abort path would.
+      : args.path.endsWith('osrm') ? 'export const getRouteGeometry = async (locations, options = {}) => { const qa = globalThis.__locationTest; if (qa) (qa.routingRequests ||= []).push(locations?.length ?? 0); if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError"); throw new Error("Unexpected routing request"); };'
       : 'export const supabase = { from() { throw new Error("Unexpected database request"); } };', loader: 'js' }));
     plugin.onResolve({ filter: /^\.\/(?:ModalPortal|SearchInput|FacilityDetailModal|SPCCPlanDetailModal|FacilityInspectionsManager|SpeedDisplay)$/ }, args => ({ path: args.path, namespace: 'child-mock' }));
     plugin.onLoad({ filter: /.*/, namespace: 'child-mock' }, args => ({ contents: args.path.endsWith('ModalPortal') ? 'export default ({ children }) => children;' : 'export default () => null;', loader: 'js' }));

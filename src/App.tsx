@@ -52,7 +52,16 @@ import { getFacilityInspectionExpiry } from './utils/inspectionUtils';
 import { facilityNeedsSPCCPlan } from './utils/spccStatus';
 import { facilityNeedsLdarAttention, canUserAccessLdarMode } from './utils/ldar';
 import { haversineDistance } from './utils/geoClustering';
-import { hasCoords } from './utils/coordinates';
+import { getCoords, hasCoords } from './utils/coordinates';
+import {
+  chooseInsertionDay,
+  findRouteStop,
+  findRouteStopsWithoutFacility,
+  normalizeRouteDayIndexes,
+  routeStopKey,
+  startingSequenceForRebuild,
+  withoutRouteStop,
+} from './utils/routePlanEdits';
 import { useActivityLogger } from './hooks/useActivityLogger';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useSurveyTypes } from './hooks/useSurveyTypes';
@@ -153,6 +162,29 @@ const getVisitDuration = (
   return facility?.visit_duration_minutes || settings.default_visit_duration_minutes;
 };
 
+// An empty placeholder day carries the team that owns it, so team-filtered
+// views can still show (and delete) it. Only meaningful while the day is empty;
+// days with stops are always filtered by their stops' teams.
+type TeamTaggedDailyRoute = DailyRoute & { teamAssignment?: number };
+
+// Shown while a route restored from the device has not been confirmed
+// against the server copy yet. Cleared as soon as it is confirmed.
+const ROUTE_UNCONFIRMED_MESSAGE = 'This route is still being checked against the latest saved copy. Try again in a moment. If this keeps happening, load the route from Saved Routes.';
+const ROUTE_UNCONFIRMED_OFFLINE_MESSAGE = "You're offline. Route changes need a connection so they don't overwrite newer edits made on another device.";
+const ROUTE_KEPT_LOCAL_NOTICE = 'Showing the copy of this route saved on this device.';
+const NO_CURRENT_ROUTE_MESSAGE = 'There is no longer a current saved route to load.';
+/** Drop confirmation-gate messages once the route is confirmed (or settled). */
+const withoutRouteConfirmationMessages = (previous: string | null) => (
+  previous && [
+    ROUTE_UNCONFIRMED_MESSAGE,
+    ROUTE_UNCONFIRMED_OFFLINE_MESSAGE,
+    ROUTE_KEPT_LOCAL_NOTICE,
+    NO_CURRENT_ROUTE_MESSAGE,
+  ].some(message => previous.includes(message))
+    ? null
+    : previous
+);
+
 // Helper function to filter optimization results by team. Keep the saved day
 // numbers intact: those numbers are persisted assignment keys, not display-only
 // positions. Renumbering a filtered Team 2 view made a click on its visible
@@ -188,6 +220,13 @@ const filterOptimizationResultByTeam = (
 
   // Filter routes to only include those with facilities assigned to this team
   const teamRoutes = result.routes.filter(route => {
+    // An empty day has no stops to infer its team from. Show it when it is
+    // tagged for this team (Add Day, a day emptied by a move) or untagged, so
+    // it can be seen and deleted instead of piling up invisibly in plan_data.
+    if (route.facilities.length === 0) {
+      const emptyDayTeam = (route as TeamTaggedDailyRoute).teamAssignment;
+      return emptyDayTeam == null || emptyDayTeam === userTeam;
+    }
     // Check if any facility in this route belongs to the user's team
     return route.facilities.some(f => (
       f.id
@@ -389,6 +428,8 @@ const canonicalizeHydratedRoute = async (
       lunchBreakMinutes,
     );
     return {
+      // Keep day-level fields the optimizer does not know about (returnBy…).
+      ...routeDay,
       ...rebuiltRoute,
       day: routeDay.day,
       facilities: rebuiltRoute.facilities.map(facility => ({
@@ -586,14 +627,42 @@ function App() {
   // stateOwnerScopeRef says which account those arrays actually belong to.
   const selectedScopeRef = useRef<string | null>(null);
   const stateOwnerScopeRef = useRef<string | null>(null);
+  // The route whose content the server confirmed during this session. A route
+  // restored from the device snapshot is not confirmed until loadData's online
+  // pass activates the server's current plan, and route writes wait for that.
+  const verifiedRouteIdRef = useRef<string | null>(null);
+  // Latest values for callbacks created on an earlier render (the edit lock,
+  // reconnect handlers). Synced every render.
+  const currentRouteIdRef = useRef<string | null>(currentRouteId);
+  currentRouteIdRef.current = currentRouteId;
+  const loadDataRef = useRef<((options?: DataLoadOptions) => Promise<void>) | null>(null);
+  // Throttle for confirmation reloads asked for by refused edits, so a
+  // route the server can't confirm never turns into a reload loop.
+  const lastRouteConfirmRequestRef = useRef(0);
+  // An online pass found the restored route unconfirmed while an inspection
+  // form or navigation was open; it re-runs once field work ends.
+  const deferredRouteConfirmationRef = useRef(false);
+  // Set to the scope key while an online load is still trying to activate the
+  // saved route and has not got an authoritative answer. While set, snapshot
+  // checkpoints keep the device's last offline route instead of writing null.
+  const unconfirmedRouteScopeRef = useRef<string | null>(null);
   const loadGenerationRef = useRef(0);
   const activeDataLoadRef = useRef<{
     generation: number;
     scopeKey: string;
   } | null>(null);
-  selectedScopeRef.current = currentAccount && user
+  const renderScopeKey = currentAccount && user
     ? getOfflineScopeKey(user.id, currentAccount.id)
     : null;
+  selectedScopeRef.current = renderScopeKey;
+  // True while the account this render belongs to is still the selected one.
+  // Async route handlers check it after every await so a result computed for
+  // account A can never land in account B's state after a switch. It compares
+  // the render's own key (not the ref read at entry) so chained calls from an
+  // older render are rejected too.
+  const isRenderScopeCurrent = () => (
+    renderScopeKey !== null && selectedScopeRef.current === renderScopeKey
+  );
   const [isFullScreenMap, setIsFullScreenMap] = useState(() => {
     const savedFullScreenMap = localStorage.getItem('isFullScreenMap');
     return savedFullScreenMap === 'true';
@@ -612,6 +681,9 @@ function App() {
   const [triggerFitBounds, setTriggerFitBounds] = useState(0);
   const [deletedFacilities, setDeletedFacilities] = useState<Array<{ name: string; day: number }>>([]);
   const [showDeletedAlert, setShowDeletedAlert] = useState(false);
+  // Last set of deleted route stops the alert was shown for, so "Keep All" or
+  // closing it does not re-open on every unrelated realtime update.
+  const deletedStopsAlertKeyRef = useRef<string | null>(null);
   const [completedVisibility, setCompletedVisibility] = useState<CompletedVisibility>(() => {
     // Load saved visibility for the default survey type ('all')
     const saved = localStorage.getItem('facilityVisibility_all');
@@ -651,6 +723,7 @@ function App() {
         facilityIds: string[];
         sourceSurveyType: string;
         persistenceMode: RoutePersistenceMode;
+        settings?: UserSettings;
       };
   const [pendingRouteAction, setPendingRouteAction] = useState<PendingRouteAction | null>(null);
   const [homeBaseModalContext, setHomeBaseModalContext] = useState<string | null>(null);
@@ -695,6 +768,70 @@ function App() {
   });
   const [routeFacilityIds, setRouteFacilityIds] = useState<string[] | null>(null);
   const [showOnlyRouteFacilities, setShowOnlyRouteFacilities] = useState(false);
+
+  // Latest committed plan and stop list for whole-plan edits. Handlers run
+  // from closures captured at click time; reading these refs when the edit
+  // actually starts keeps one edit from replaying a stale copy of the plan
+  // over another. Handlers also update them in the same step they commit.
+  const optimizationResultRef = useRef<OptimizationResult | null>(optimizationResult);
+  optimizationResultRef.current = optimizationResult;
+  const routeFacilityIdsRef = useRef<string[] | null>(routeFacilityIds);
+  routeFacilityIdsRef.current = routeFacilityIds;
+  const commitRoutePlan = (nextResult: OptimizationResult | null) => {
+    optimizationResultRef.current = nextResult;
+    setOptimizationResult(nextResult);
+  };
+  const commitRouteFacilityIds = (nextIds: string[] | null) => {
+    routeFacilityIdsRef.current = nextIds;
+    setRouteFacilityIds(nextIds);
+  };
+
+  // One non-reentrant lock for whole-plan route writes (moves, removes, adds,
+  // route-list saves, time refreshes). A second edit while one is saving is
+  // refused, not queued: a queued edit would carry day numbers and stop
+  // positions from before the first edit renumbered the plan.
+  const routeEditLockRef = useRef(false);
+  const [isRouteEditing, setIsRouteEditing] = useState(false);
+  const runRouteEdit = useCallback(async <T,>(
+    task: () => Promise<T>,
+    { requireConfirmedRoute = true }: { requireConfirmedRoute?: boolean } = {},
+  ): Promise<T | undefined> => {
+    if (routeEditLockRef.current) {
+      setError('Your last route change is still saving. Try again when it finishes.');
+      return undefined;
+    }
+    // A route restored from the device is not saved over until the server
+    // has confirmed it. Refuse up front (resolving undefined, which the route
+    // list treats as "skip and retry") and only tell the user when they
+    // tapped something: the list's passive overrun watcher also lands here.
+    const displayedRouteId = currentRouteIdRef.current;
+    if (requireConfirmedRoute && displayedRouteId && verifiedRouteIdRef.current !== displayedRouteId) {
+      requestRouteConfirmation();
+      const userTriggered = (navigator as Navigator & { userActivation?: { isActive: boolean } })
+        .userActivation?.isActive ?? true;
+      if (userTriggered) {
+        setError(navigator.onLine ? ROUTE_UNCONFIRMED_MESSAGE : ROUTE_UNCONFIRMED_OFFLINE_MESSAGE);
+      }
+      return undefined;
+    }
+    routeEditLockRef.current = true;
+    setIsRouteEditing(true);
+    try {
+      return await task();
+    } finally {
+      routeEditLockRef.current = false;
+      setIsRouteEditing(false);
+    }
+  }, []);
+
+  /** Ask loadData to confirm the displayed route, at most every 20 seconds. */
+  function requestRouteConfirmation() {
+    if (!navigator.onLine) return;
+    const now = Date.now();
+    if (now - lastRouteConfirmRequestRef.current < 20_000) return;
+    lastRouteConfirmRequestRef.current = now;
+    void loadDataRef.current?.({ mode: 'background-revalidate' });
+  }
 
   // Auto-collapse the global mode switcher whenever changing top-level views.
   useEffect(() => {
@@ -989,7 +1126,7 @@ function App() {
     const totalDriveTime = updatedRoutes.reduce((sum, r) => sum + r.totalDriveTime, 0);
     const totalVisitTime = updatedRoutes.reduce((sum, r) => sum + r.totalVisitTime, 0);
 
-    setOptimizationResult({
+    commitRoutePlan({
       ...optimizationResult,
       routes: updatedRoutes,
       totalDriveTime,
@@ -1095,18 +1232,44 @@ function App() {
         }
       : null;
 
+    let snapshotRoutePlan = routePlan;
+    let snapshotRouteFacilityIds = routeFacilityIds;
+    let snapshotShowOnlyRouteFacilities = showOnlyRouteFacilities;
+    if (
+      routePlan === null
+      && optimizationResult === null
+      && unconfirmedRouteScopeRef.current === scopeKey
+    ) {
+      // The online load has not confirmed (or failed to activate) the saved
+      // route yet. "No route in memory" is not an answer from the server, so
+      // keep the device's offline copy of the route instead of erasing it.
+      // Everything else in the snapshot is still refreshed.
+      const stored = await getAccountSnapshot(currentAccount.id, user.id);
+      if (
+        stateOwnerScopeRef.current !== scopeKey
+        || unconfirmedRouteScopeRef.current !== scopeKey
+      ) {
+        return;
+      }
+      if (stored?.routePlan) {
+        snapshotRoutePlan = stored.routePlan;
+        snapshotRouteFacilityIds = stored.routeFacilityIds;
+        snapshotShowOnlyRouteFacilities = stored.showOnlyRouteFacilities;
+      }
+    }
+
     const snapshot: OfflineAccountSnapshot = {
       accountId: currentAccount.id,
       userId: user.id,
       facilities,
       homeBases,
       inspections,
-      routePlan,
+      routePlan: snapshotRoutePlan,
       settings: lastUsedSettings,
       teamCount,
       userTeamAssignment,
-      routeFacilityIds,
-      showOnlyRouteFacilities,
+      routeFacilityIds: snapshotRouteFacilityIds,
+      showOnlyRouteFacilities: snapshotShowOnlyRouteFacilities,
       savedAt: Date.now(),
     };
 
@@ -1138,6 +1301,12 @@ function App() {
     return () => window.clearTimeout(checkpointTimer);
   }, [persistOfflineAccountSnapshot]);
 
+  // A route in memory (generated, loaded or restored) supersedes the offline
+  // copy that was being carried forward while activation was unconfirmed.
+  useEffect(() => {
+    if (optimizationResult) unconfirmedRouteScopeRef.current = null;
+  }, [optimizationResult]);
+
 
   useEffect(() => {
     if (
@@ -1160,6 +1329,9 @@ function App() {
       activeDataLoadRef.current = null;
       isLoadingDataRef.current = false;
       stateOwnerScopeRef.current = null;
+      verifiedRouteIdRef.current = null;
+      unconfirmedRouteScopeRef.current = null;
+      deletedStopsAlertKeyRef.current = null;
       loadedAccountRef.current = currentAccount.id;
       loadedUserRef.current = user.id;
       lastLoadTimeRef.current = Date.now();
@@ -1182,11 +1354,18 @@ function App() {
         setTeamCount(1);
         setUserTeamAssignment(null);
         setLastUsedSettings(null);
-        setOptimizationResult(null);
+        commitRoutePlan(null);
         setCurrentRouteId(null);
         setCurrentRouteName(null);
-        setRouteFacilityIds(null);
+        commitRouteFacilityIds(null);
         setShowOnlyRouteFacilities(false);
+        // A route operation still running for the previous account must not
+        // leave its spinner, error or deleted-stop prompt on this one.
+        setIsGenerating(false);
+        setError(null);
+        setDeletedFacilities([]);
+        setShowDeletedAlert(false);
+        setShowRefreshOptions(false);
         // Reset the global survey-type filter back to "All" on every
         // account switch. Without this, switching from Camino (where the
         // user may have been in Plans or Inspections mode) into Validus
@@ -1271,8 +1450,9 @@ function App() {
 
           if (updatedInspections && selectedScopeRef.current === subscriptionScopeKey) {
             console.log('[App] Updating inspections from real-time:', updatedInspections.length);
+            // The inspections prop carries this change to the map; remounting
+            // it would throw away the user's zoom, popups and open drawers.
             setInspections(updatedInspections);
-            setRouteVersion(prev => prev + 1);
           }
         }
       )
@@ -1284,6 +1464,29 @@ function App() {
     };
   }, [currentAccount?.id, user?.id, isInspectionFormActive, navigationMode, isOnline]);
 
+  // Field work in progress. Read through refs by the facilities channel so a
+  // change in these flags never tears down and resubscribes the channel.
+  const fieldWorkActiveRef = useRef(false);
+  fieldWorkActiveRef.current = isInspectionFormActive || navigationMode;
+  // Bumped when a remote facility change means the map should refetch its
+  // SPCC plans / LDAR data. RouteMap refetches in place (no remount), so
+  // the map keeps its view, popups and any open form.
+  const [mapDomainRefreshToken, setMapDomainRefreshToken] = useState(0);
+  // A route-relevant remote facility change that arrived during field work.
+  // The map refetches once the form closes / navigation ends.
+  const deferredMapRefreshRef = useRef(false);
+  useEffect(() => {
+    if (isInspectionFormActive || navigationMode) return;
+    if (deferredMapRefreshRef.current) {
+      deferredMapRefreshRef.current = false;
+      setMapDomainRefreshToken(prev => prev + 1);
+    }
+    if (deferredRouteConfirmationRef.current) {
+      deferredRouteConfirmationRef.current = false;
+      void loadDataRef.current?.({ mode: 'background-revalidate' });
+    }
+  }, [isInspectionFormActive, navigationMode]);
+
   // Real-time subscription for facility changes (SPCC plan uploads, status updates, new/deleted)
   useEffect(() => {
     if (!currentAccount?.id || !user || !isOnline) return;
@@ -1291,7 +1494,12 @@ function App() {
     const subscriptionAccountId = currentAccount.id;
     const subscriptionScopeKey = getOfflineScopeKey(user.id, subscriptionAccountId);
 
-    const pendingFacilityUpdates = new Map<string, Facility>();
+    // INSERT, UPDATE and DELETE are all coalesced into one state update per
+    // 750 ms window. Bulk imports and deletes used to apply (and remount the
+    // route map) once per row.
+    const pendingInserts = new Map<string, Facility>();
+    const pendingUpdates = new Map<string, Facility>();
+    const pendingDeletes = new Set<string>();
     let flushTimer: number | null = null;
     const isRouteRelevantChange = (before: Facility | undefined, after: Facility) => {
       if (!before) return true;
@@ -1306,25 +1514,56 @@ function App() {
         return true;
       });
     };
-    const flushFacilityUpdates = () => {
-      flushTimer = null;
-      if (pendingFacilityUpdates.size === 0) return;
-      const updates = new Map(pendingFacilityUpdates);
-      pendingFacilityUpdates.clear();
+    const flushFacilityChanges = () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (pendingInserts.size === 0 && pendingUpdates.size === 0 && pendingDeletes.size === 0) return;
+      const inserts = new Map(pendingInserts);
+      const updates = new Map(pendingUpdates);
+      const deletes = new Set(pendingDeletes);
+      pendingInserts.clear();
+      pendingUpdates.clear();
+      pendingDeletes.clear();
       if (selectedScopeRef.current !== subscriptionScopeKey) return;
-      console.log(`[App] Real-time facility UPDATE x${updates.size}`);
+      console.log(`[App] Real-time facility changes: +${inserts.size} ~${updates.size} -${deletes.size}`);
       const current = facilitiesStateRef.current;
       const byId = new Map(current.map(f => [f.id, f]));
+      // New and deleted facilities reach the map through the facilities prop
+      // (its length change also refetches plans and leaks), so only a change
+      // to an existing record needs the inline map rebuilt.
       const routeRelevant = Array.from(updates.values()).some(next =>
         isRouteRelevantChange(byId.get(next.id), next),
       );
-      setFacilities(prev =>
-        prev.map(f => {
-          const next = updates.get(f.id);
-          return next ? { ...f, ...next } : f;
-        })
-      );
-      if (routeRelevant) setRouteVersion(prev => prev + 1);
+      setFacilities(prev => {
+        let next = deletes.size > 0 ? prev.filter(f => !deletes.has(f.id)) : prev;
+        if (updates.size > 0 || inserts.size > 0) {
+          next = next.map(f => {
+            // An insert for an id already present (optimistic add) merges.
+            const change = updates.get(f.id) ?? inserts.get(f.id);
+            return change ? { ...f, ...change } : f;
+          });
+        }
+        if (inserts.size > 0) {
+          const present = new Set(next.map(f => f.id));
+          const added = Array.from(inserts.values()).filter(f => !present.has(f.id));
+          if (added.length > 0) next = [...next, ...added];
+        }
+        return next;
+      });
+      if (routeRelevant) {
+        if (fieldWorkActiveRef.current) {
+          // Don't refetch under an open inspection form or during
+          // navigation. Apply the data now and refresh the map afterwards.
+          deferredMapRefreshRef.current = true;
+        } else {
+          setMapDomainRefreshToken(prev => prev + 1);
+        }
+      }
+    };
+    const scheduleFlush = () => {
+      if (flushTimer === null) flushTimer = window.setTimeout(flushFacilityChanges, 750);
     };
 
     const facilitiesChannel = supabase
@@ -1340,32 +1579,39 @@ function App() {
         (payload) => {
           if (selectedScopeRef.current !== subscriptionScopeKey) return;
           if (payload.eventType === 'INSERT') {
-            console.log('[App] Real-time facility INSERT:', payload.new.id);
-            setFacilities(prev => {
-              // Guard against duplicate if optimistic update already added it
-              if (prev.some(f => f.id === payload.new.id)) {
-                return prev.map(f => f.id === payload.new.id ? { ...f, ...payload.new as Facility } : f);
-              }
-              return [...prev, payload.new as Facility];
-            });
-            setRouteVersion(prev => prev + 1);
+            const row = payload.new as Facility;
+            // A later INSERT of the same id (backup restore re-inserts) wins
+            // over an earlier DELETE in the same window.
+            pendingDeletes.delete(row.id);
+            pendingUpdates.delete(row.id);
+            pendingInserts.set(row.id, { ...(pendingInserts.get(row.id) ?? {}), ...row } as Facility);
+            scheduleFlush();
           } else if (payload.eventType === 'UPDATE') {
-            // Coalesce bursts (bulk imports, LDAR roll-ups) into one state
-            // update, and only remount the route map when something other
-            // than LDAR bookkeeping changed.
-            pendingFacilityUpdates.set(payload.new.id, payload.new as Facility);
-            if (flushTimer === null) flushTimer = window.setTimeout(flushFacilityUpdates, 750);
+            const row = payload.new as Facility;
+            pendingDeletes.delete(row.id);
+            if (pendingInserts.has(row.id)) {
+              pendingInserts.set(row.id, { ...pendingInserts.get(row.id)!, ...row });
+            } else {
+              pendingUpdates.set(row.id, row);
+            }
+            scheduleFlush();
           } else if (payload.eventType === 'DELETE') {
-            console.log('[App] Real-time facility DELETE:', payload.old.id);
-            setFacilities(prev => prev.filter(f => f.id !== payload.old.id));
-            setRouteVersion(prev => prev + 1);
+            const id = (payload.old as { id?: string } | null)?.id;
+            if (!id) return;
+            // A DELETE after an INSERT/UPDATE of the same id must win.
+            pendingInserts.delete(id);
+            pendingUpdates.delete(id);
+            pendingDeletes.add(id);
+            scheduleFlush();
           }
         }
       )
       .subscribe();
 
     return () => {
-      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      // Inserts and deletes are deferred now, so apply anything still pending
+      // (the flush re-checks the scope) instead of silently dropping it.
+      flushFacilityChanges();
       supabase.removeChannel(facilitiesChannel);
     };
   }, [currentAccount?.id, user?.id, isOnline]);
@@ -1621,16 +1867,28 @@ function App() {
     // IndexedDB checkpoint regardless of age, then revalidate only when online.
     // This replaces the old 60-second gate that failed after a 15-minute lock.
     let hydratedLocally = false;
-    let preserveActiveRoute = loadMode === 'background-revalidate'
+    // Only a route the server already confirmed this session is preserved
+    // as-is. A route restored from the device snapshot is reconciled with the
+    // server's current plan by the activation pass below.
+    const verifiedAtStart = verifiedRouteIdRef.current;
+    // The route on screen when this load started (refs: reconnect handlers
+    // may hold an older loadData closure).
+    const displayedRouteIdAtStart = currentRouteIdRef.current;
+    const preserveActiveRoute = loadMode === 'background-revalidate'
       && stateOwnerScopeRef.current === scopeKey
-      && !!optimizationResult;
+      && !!optimizationResult
+      && (!currentRouteId || verifiedRouteIdRef.current === currentRouteId);
+    // A route on screen (confirmed or not) is never blanked by a failed or
+    // empty online pass; it stays visible while edits wait for confirmation.
+    let keepDisplayedRoute = loadMode === 'background-revalidate' && !!optimizationResult;
 
-    const applySnapshot = async (snapshot: OfflineAccountSnapshot) => {
+    const applySnapshot = async (snapshot: OfflineAccountSnapshot): Promise<boolean> => {
       const [mergedSnapshotFacilities, mergedSnapshotInspections] = await Promise.all([
         mergeFacilitiesWithOfflineQueue(accountId, snapshot.facilities),
         mergeInspectionsWithOfflineQueue(accountId, snapshot.inspections),
       ]);
-      if (!requestIsCurrent()) return;
+      if (!requestIsCurrent()) return false;
+      let routeRestored = false;
 
       stateOwnerScopeRef.current = scopeKey;
       setFacilities(mergedSnapshotFacilities);
@@ -1663,7 +1921,7 @@ function App() {
               ? { ...facility, day_assignment: null }
               : facility;
           }));
-          setOptimizationResult(hydrated.result);
+          commitRoutePlan(hydrated.result);
           setCurrentRouteId(snapshotRoute.id);
           setCurrentRouteName(snapshotRoute.name ?? null);
           setDeletedFacilities(hydrated.deleted);
@@ -1673,8 +1931,12 @@ function App() {
           const savedIds = snapshot.routeFacilityIds
             ?? snapshotRoute.plan_data?._routeFacilityIds
             ?? null;
-          setRouteFacilityIds(savedIds);
+          // Drop ids whose facility no longer exists so a later edit or
+          // re-optimize does not fail on a stop deleted while offline.
+          const knownFacilityIds = new Set(mergedSnapshotFacilities.map(facility => facility.id));
+          commitRouteFacilityIds(savedIds ? savedIds.filter((id: string) => knownFacilityIds.has(id)) : null);
           setShowOnlyRouteFacilities(snapshot.showOnlyRouteFacilities);
+          routeRestored = true;
         } catch (snapshotRouteError: any) {
           setError(snapshotRouteError?.message || 'The offline saved route could not be loaded safely.');
           setFacilities(mergedSnapshotFacilities.map(facility =>
@@ -1682,17 +1944,17 @@ function App() {
               ? { ...facility, day_assignment: null }
               : facility
           ));
-          setOptimizationResult(null);
+          commitRoutePlan(null);
           setCurrentRouteId(null);
           setCurrentRouteName(null);
-          setRouteFacilityIds(null);
+          commitRouteFacilityIds(null);
           setShowOnlyRouteFacilities(false);
         }
       } else {
-        setOptimizationResult(null);
+        commitRoutePlan(null);
         setCurrentRouteId(null);
         setCurrentRouteName(null);
-        setRouteFacilityIds(null);
+        commitRouteFacilityIds(null);
         setShowOnlyRouteFacilities(false);
       }
 
@@ -1706,6 +1968,7 @@ function App() {
       setLastUsedSettings(snapshot.settings ?? snapshotRoute?.settings ?? null);
       setIsLoadingFacilities(false);
       setIsLoadingRoutes(false);
+      return routeRestored;
     };
 
     const shouldHydrateSnapshot = loadMode === 'cold-hydrate'
@@ -1720,9 +1983,11 @@ function App() {
         }
         if (snapshot) {
           console.log('[loadData] Restoring account snapshot from', new Date(snapshot.savedAt).toISOString());
-          await applySnapshot(snapshot);
+          const routeRestored = await applySnapshot(snapshot);
           hydratedLocally = true;
-          preserveActiveRoute = !!snapshot.routePlan?.plan_data;
+          // Show the restored route instantly, but do not treat it as current:
+          // the online pass below still activates the server's plan.
+          keepDisplayedRoute = routeRestored;
         }
       } catch (snapshotError) {
         console.warn('[loadData] Account snapshot restore failed:', snapshotError);
@@ -1776,7 +2041,7 @@ function App() {
     // ─────────────────────────────────────────────────────────────────────────
 
     // Show loading state if we're on route-planning view and don't have results yet
-    if (!preserveActiveRoute && currentView === 'route-planning' && !optimizationResult && homeBase) {
+    if (!preserveActiveRoute && !keepDisplayedRoute && currentView === 'route-planning' && !optimizationResult && homeBase) {
       setIsLoadingRoutes(true);
     }
 
@@ -1848,6 +2113,27 @@ function App() {
       const autoRefresh = settingsData?.auto_refresh_route ?? false;
       const currentSettings = settingsData;
 
+      // Activating replaces (and may remount) the route under an open
+      // inspection form or navigation. Confirm the restored route once field
+      // work ends instead; edits stay paused until then.
+      const deferRouteConfirmation = Boolean(lastRoutePlan)
+        && keepDisplayedRoute
+        && !preserveActiveRoute
+        && fieldWorkActiveRef.current;
+      if (deferRouteConfirmation) deferredRouteConfirmationRef.current = true;
+      const willActivateRoute = Boolean(
+        lastRoutePlan && facilitiesData && facilitiesData.length > 0 && !preserveActiveRoute && !deferRouteConfirmation,
+      );
+      // Until activation answers, "no route in memory" must not overwrite the
+      // device's offline route. Set before ownership so the first checkpoint
+      // already sees it.
+      if (willActivateRoute) {
+        unconfirmedRouteScopeRef.current = scopeKey;
+      } else if (!lastRoutePlan) {
+        // The server authoritatively has no current route.
+        unconfirmedRouteScopeRef.current = null;
+      }
+
       // From this point every setter is owned by the validated request. Mark
       // even an empty successful response as hydrated so [] can be persisted
       // as authoritative state instead of being mistaken for "not loaded".
@@ -1859,7 +2145,7 @@ function App() {
 
       if (facilitiesData && facilitiesData.length > 0) {
         setFacilities(facilitiesData);
-      } else if (!preserveActiveRoute) {
+      } else if (!preserveActiveRoute && !keepDisplayedRoute) {
         // A successful, empty online response is authoritative on a normal
         // load. Never let it erase an active route restored for field use.
         setFacilities([]);
@@ -1895,10 +2181,43 @@ function App() {
         facilityCount: facilitiesData?.length || 0
       });
 
-      if (lastRoutePlan && facilitiesData && facilitiesData.length > 0 && !preserveActiveRoute) {
+      // The server has no current route, but the device restored one. Settle
+      // it once so edits don't wait for a confirmation that never comes: if
+      // the route still exists it is confirmed as is; if it was deleted it
+      // stays on screen as an unsaved route (saving creates a new one).
+      const settleDisplayedRouteWithoutServerCurrent = async (): Promise<boolean> => {
+        const displayedId = currentRouteIdRef.current;
+        if (!keepDisplayedRoute || !displayedId || verifiedRouteIdRef.current === displayedId) return true;
+        const { data: stillSaved, error: stillSavedError } = await supabase
+          .from('route_plans')
+          .select('id')
+          .eq('account_id', accountId)
+          .eq('id', displayedId)
+          .maybeSingle();
+        if (!requestIsCurrent()) return false;
+        if (stillSavedError) {
+          console.warn('[loadData] Could not check the restored route:', stillSavedError.message);
+          return true;
+        }
+        if (currentRouteIdRef.current !== displayedId) return true;
+        unconfirmedRouteScopeRef.current = null;
+        if (stillSaved) {
+          verifiedRouteIdRef.current = displayedId;
+          setError(withoutRouteConfirmationMessages);
+        } else {
+          currentRouteIdRef.current = null;
+          setCurrentRouteId(null);
+          setError('This route was deleted from Saved Routes (perhaps on another device). It is still shown here — save it to keep it as a new route.');
+        }
+        return true;
+      };
+      if (!lastRoutePlan && !(await settleDisplayedRouteWithoutServerCurrent())) return;
+
+      if (willActivateRoute && lastRoutePlan && facilitiesData) {
         console.log('[loadData] Loading route plan:', lastRoutePlan.name);
         let routeToActivate = lastRoutePlan;
         let activatedRoute: ActivatedRoutePlan | null = null;
+        let serverHasNoCurrentRoute = false;
 
         for (let activationAttempt = 0; activationAttempt < 2; activationAttempt += 1) {
           const { data: activationData, error: activationError } = await supabase.rpc(
@@ -1937,7 +2256,10 @@ function App() {
               break;
             }
             if (!refreshedCurrentRoute) {
-              setError('There is no longer a current saved route to load.');
+              // Authoritative: nothing to carry forward offline.
+              unconfirmedRouteScopeRef.current = null;
+              serverHasNoCurrentRoute = true;
+              setError(NO_CURRENT_ROUTE_MESSAGE);
               break;
             }
             routeToActivate = refreshedCurrentRoute;
@@ -1948,11 +2270,26 @@ function App() {
           break;
         }
 
+        const keepUnconfirmedRoute = () => {
+          setError(previous => `${previous ? `${previous}\n` : ''}${ROUTE_KEPT_LOCAL_NOTICE} Route changes are paused until it reloads — load it from Saved Routes or generate a new one if this keeps happening.`);
+          setIsLoadingRoutes(false);
+          setIsLoadingFacilities(false);
+        };
         if (!activatedRoute) {
-          setOptimizationResult(null);
+          if (keepDisplayedRoute && serverHasNoCurrentRoute) {
+            if (!(await settleDisplayedRouteWithoutServerCurrent())) return;
+            setIsLoadingRoutes(false);
+            setIsLoadingFacilities(false);
+            return;
+          }
+          if (keepDisplayedRoute) {
+            keepUnconfirmedRoute();
+            return;
+          }
+          commitRoutePlan(null);
           setCurrentRouteId(null);
           setCurrentRouteName(null);
-          setRouteFacilityIds(null);
+          commitRouteFacilityIds(null);
           setShowOnlyRouteFacilities(false);
           setIsLoadingRoutes(false);
           setIsLoadingFacilities(false);
@@ -1978,10 +2315,14 @@ function App() {
           );
         } catch (routeHydrationError: any) {
           setError(routeHydrationError?.message || 'The saved route could not be loaded safely.');
-          setOptimizationResult(null);
+          if (keepDisplayedRoute) {
+            keepUnconfirmedRoute();
+            return;
+          }
+          commitRoutePlan(null);
           setCurrentRouteId(null);
           setCurrentRouteName(null);
-          setRouteFacilityIds(null);
+          commitRouteFacilityIds(null);
           setShowOnlyRouteFacilities(false);
           setIsLoadingRoutes(false);
           setIsLoadingFacilities(false);
@@ -1995,6 +2336,13 @@ function App() {
           currentSettings?.lunch_break_minutes || 0,
         );
         if (!requestIsCurrent()) return;
+        if (verifiedRouteIdRef.current !== verifiedAtStart) {
+          // A load, generate or save landed while this activation was in
+          // flight. Its route is newer than this answer; keep it.
+          setIsLoadingRoutes(false);
+          setIsLoadingFacilities(false);
+          return;
+        }
         let loadedResult = canonicalizedRoute.result;
         const deletedRouteStops = mergeDeletedRouteStops(
           hydratedSavedRoute.deleted,
@@ -2053,23 +2401,29 @@ function App() {
           totalDays: loadedResult?.totalDays,
           totalFacilities: loadedResult?.totalFacilities
         });
-        setOptimizationResult(loadedResult);
+        // Confirming the route already on screen updates it in place; only a
+        // different route remounts the map (to re-fit it).
+        const sameRouteOnScreen = keepDisplayedRoute && displayedRouteIdAtStart === activatedRoute.id;
+        commitRoutePlan(loadedResult);
         setCurrentRouteId(activatedRoute.id);
         setCurrentRouteName(activatedRoute.name);
+        verifiedRouteIdRef.current = activatedRoute.id;
+        unconfirmedRouteScopeRef.current = null;
+        setError(withoutRouteConfirmationMessages);
         setDeletedFacilities(deletedRouteStops);
         setShowDeletedAlert(deletedRouteStops.length > 0);
-        setRouteVersion(prev => prev + 1);
+        if (!sameRouteOnScreen) setRouteVersion(prev => prev + 1);
 
         // Restore custom facility selection if saved with the route
         const savedFacilityIds = loadedResult._routeFacilityIds;
         if (Array.isArray(savedFacilityIds)) {
-          setRouteFacilityIds(savedFacilityIds);
+          commitRouteFacilityIds(savedFacilityIds);
           setShowOnlyRouteFacilities(true);
         } else {
           // Marker scope and route membership are separate. A legacy/full route
           // can open focused on its stops without being frozen into an explicit
           // subset when it is later updated.
-          setRouteFacilityIds(null);
+          commitRouteFacilityIds(null);
           setShowOnlyRouteFacilities(true);
         }
 
@@ -2290,23 +2644,41 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOnline, currentAccount?.id, user?.id]);
 
-  const handleUpdateVisitDuration = async (newDuration: number) => {
-    if (!currentAccount) return;
+  // Applies the account's default visit duration to every facility. Called
+  // once from Route Planning Settings' Apply, which awaits it: it throws on
+  // any failure so the settings panel can say the facilities weren't updated
+  // and let the user retry.
+  loadDataRef.current = loadData;
+
+  const handleUpdateVisitDuration = async (newDuration: number): Promise<void> => {
+    if (!currentAccount) throw new Error('Select an account before changing visit durations.');
+    if (!Number.isInteger(newDuration) || newDuration < 5 || newDuration > 480) {
+      throw new Error('Visit duration must be a whole number of minutes from 5 to 480.');
+    }
+    const accountId = currentAccount.id;
 
     try {
       const { error } = await supabase
         .from('facilities')
         .update({ visit_duration_minutes: newDuration })
-        .eq('account_id', currentAccount.id);
+        .eq('account_id', accountId);
 
       if (error) throw error;
+      if (!isRenderScopeCurrent()) return;
 
+      // Update the ref synchronously so an Apply that runs right after this
+      // resolves (from an older render's closure) computes with the new value.
+      const nextFacilities = facilitiesStateRef.current.map(f => ({ ...f, visit_duration_minutes: newDuration }));
+      facilitiesStateRef.current = nextFacilities;
       setFacilities(prevFacilities =>
         prevFacilities.map(f => ({ ...f, visit_duration_minutes: newDuration }))
       );
+      cacheOfflineFacilitiesForAccount(accountId, nextFacilities).catch(() => {});
     } catch (err) {
       console.error('Error updating visit durations:', err);
-      setError('Failed to update visit durations');
+      throw err instanceof Error
+        ? err
+        : new Error((err as { message?: string } | null)?.message || 'Failed to update visit durations');
     }
   };
 
@@ -2477,7 +2849,7 @@ function App() {
         facilities: route.facilities.map(routeFacility => {
           let facilityId = routeFacility.id;
           if (!facilityId) {
-            const nameMatches = facilities.filter(facility => facility.name === routeFacility.name);
+            const nameMatches = facilitiesStateRef.current.filter(facility => facility.name === routeFacility.name);
             if (nameMatches.length === 1) facilityId = nameMatches[0].id;
           }
           const assignment = facilityId ? assignmentByFacilityId.get(facilityId) : undefined;
@@ -2511,7 +2883,8 @@ function App() {
     if (!currentAccount || !homeBase) {
       throw new Error('Account and home base are required to save this route.');
     }
-    const uploadBatchId = facilities.find(facility => facility.upload_batch_id)?.upload_batch_id;
+    assertRouteBaseVerified(routePlanId);
+    const uploadBatchId = facilitiesStateRef.current.find(facility => facility.upload_batch_id)?.upload_batch_id;
     if (!routePlanId && !uploadBatchId) {
       throw new Error('The route cannot be saved because its upload batch is missing.');
     }
@@ -2535,14 +2908,29 @@ function App() {
       },
     );
     if (persistenceError) throw persistenceError;
-    return data as { id: string; name: string | null; assignment_count: number };
+    const saved = data as { id: string; name: string | null; assignment_count: number };
+    if (saved?.id && isRenderScopeCurrent()) verifiedRouteIdRef.current = saved.id;
+    return saved;
+  };
+
+  // A route restored from the device snapshot may be older than the server's
+  // copy (another device or the office edited it). Saving it would silently
+  // overwrite that newer plan, so route writes wait until loadData's online
+  // pass has confirmed (activated) the route this session.
+  const assertRouteBaseVerified = (routePlanId: string | null) => {
+    if (!routePlanId || verifiedRouteIdRef.current === routePlanId) return;
+    if (isOnline) {
+      requestRouteConfirmation();
+      throw new Error(ROUTE_UNCONFIRMED_MESSAGE);
+    }
+    throw new Error(ROUTE_UNCONFIRMED_OFFLINE_MESSAGE);
   };
 
   const applyRouteAssignmentsLocally = (assignments: RouteAssignment[]) => {
     const assignmentsByFacilityId = new Map(
       assignments.map(assignment => [assignment.facility_id, assignment]),
     );
-    setFacilities(current => current.map(facility => {
+    const applyAssignments = (current: Facility[]) => current.map(facility => {
       const assignment = assignmentsByFacilityId.get(facility.id);
       return assignment
         ? {
@@ -2553,7 +2941,11 @@ function App() {
         : facility.day_assignment != null && facility.day_assignment > 0
           ? { ...facility, day_assignment: null }
           : facility;
-    }));
+    });
+    // The next route edit reads team assignments from the ref before React
+    // re-renders, so keep it in step with the state update.
+    facilitiesStateRef.current = applyAssignments(facilitiesStateRef.current);
+    setFacilities(applyAssignments);
   };
 
   const buildRouteAssignments = ({
@@ -2676,7 +3068,7 @@ function App() {
   const inferRouteTeamAssignment = (route: DailyRoute, fallback = 1): number => {
     const counts = new Map<number, number>();
     for (const routeFacility of route.facilities) {
-      const record = facilities.find(facility =>
+      const record = facilitiesStateRef.current.find(facility =>
         (routeFacility.id && facility.id === routeFacility.id)
         || (!routeFacility.id && facility.name === routeFacility.name)
       );
@@ -2695,16 +3087,15 @@ function App() {
     const routeHomeBase = homeBases.find(base => base.team_number === teamAssignment) ?? homeBase;
     if (!routeHomeBase) throw new Error(`Home base for Team ${teamAssignment} is missing.`);
 
-    const oldToNewIndex = new Map<number, number>();
+    const facilityRecords = facilitiesStateRef.current;
     const localToStableIndex = new Map<number, number>();
     const normalizedFacilities: FacilityWithIndex[] = route.facilities.map((routeFacility, index) => {
       const normalizedIndex = index + 1;
-      oldToNewIndex.set(routeFacility.index, normalizedIndex);
-      const recordIndex = facilities.findIndex(facility =>
+      const recordIndex = facilityRecords.findIndex(facility =>
         (routeFacility.id && facility.id === routeFacility.id)
         || (!routeFacility.id && facility.name === routeFacility.name)
       );
-      const record = recordIndex >= 0 ? facilities[recordIndex] : null;
+      const record = recordIndex >= 0 ? facilityRecords[recordIndex] : null;
       if (!record) {
         throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
       }
@@ -2713,21 +3104,29 @@ function App() {
       // this remap, two rebuilt days both produced index 1 and Leaflet popup
       // controls could target the wrong stop.
       localToStableIndex.set(normalizedIndex, recordIndex + 1);
+      // Route from the facility's current pin, not the copy stored in the
+      // route when it was built (a pin fixed this session would otherwise be
+      // ignored). getCoords rejects null and 0,0, so a cleared pin falls back
+      // to the route copy instead of routing to 0,0.
+      const currentPin = getCoords(record);
       return {
         ...routeFacility,
         id: record.id,
         name: record.name,
+        ...(currentPin ? { latitude: currentPin.lat, longitude: currentPin.lng } : {}),
         index: normalizedIndex,
         visitDuration: routeFacility.visitDuration
           ?? getVisitDuration(record, settings, surveyType, dbSurveyTypes),
       };
     });
-    const remappedSequence = route.sequence
-      .map(index => oldToNewIndex.get(index))
-      .filter((index): index is number => Boolean(index));
-    const completeSequence = remappedSequence.length === normalizedFacilities.length
-      ? remappedSequence
-      : normalizedFacilities.map(facility => facility.index);
+    // Saved stop numbers are not unique across numbering schemes (generation,
+    // rebuilds and the route list each number stops differently), so never use
+    // them as lookup keys here. Positions are: facilities[] and sequence[] are
+    // kept in lockstep by every producer.
+    const completeSequence = startingSequenceForRebuild(
+      route.facilities.map(routeFacility => routeFacility.index),
+      route.sequence,
+    );
     const distanceMatrix = await calculateDistanceMatrix([
       {
         latitude: Number(routeHomeBase.latitude),
@@ -2747,6 +3146,8 @@ function App() {
       settings.lunch_break_minutes || 0,
     );
     return {
+      // Keep day-level fields the optimizer does not produce (returnBy…).
+      ...route,
       ...rebuilt,
       day: route.day,
       facilities: rebuilt.facilities.map(facility => ({
@@ -2757,11 +3158,48 @@ function App() {
     };
   };
 
-  const handleGenerateRoutes = async (
+  const countPlanStops = (plan: OptimizationResult) =>
+    plan.routes.reduce((sum, route) => sum + route.facilities.length, 0);
+
+  const countDuplicateStops = (plan: OptimizationResult) => {
+    const seen = new Set<string>();
+    let duplicates = 0;
+    for (const route of plan.routes) {
+      for (const stop of route.facilities) {
+        const key = routeStopKey(stop);
+        if (seen.has(key)) duplicates += 1;
+        seen.add(key);
+      }
+    }
+    return duplicates;
+  };
+
+  /**
+   * Stop-count and no-new-duplicates check before a whole-plan save, so a
+   * numbering mix-up can never silently drop or duplicate a stop.
+   * `stopDelta` is how many stops the edit adds (negative for removals).
+   * Duplicates already in the saved plan are tolerated, so an old plan never
+   * becomes uneditable; the edit just may not add more.
+   */
+  const assertPlanStopsIntact = (
+    nextResult: OptimizationResult,
+    basePlan: OptimizationResult,
+    stopDelta = 0,
+  ) => {
+    if (countDuplicateStops(nextResult) > countDuplicateStops(basePlan)) {
+      throw new Error('This change would put a stop on the route twice. Nothing was saved; reload the route and try again.');
+    }
+    if (countPlanStops(nextResult) !== countPlanStops(basePlan) + stopDelta) {
+      throw new Error('This change would lose a stop from the route. Nothing was saved; reload the route and try again.');
+    }
+  };
+
+  const generateRoutesUnlocked = async (
     settings: UserSettings,
     persistenceMode: RoutePersistenceMode = 'new',
     facilitiesOverride?: Facility[],
   ) => {
+    if (!isRenderScopeCurrent()) return false;
     if (!homeBase) {
       promptForHomeBase(
         { kind: 'generate', settings, persistenceMode },
@@ -2782,7 +3220,9 @@ function App() {
       // In specific survey modes (SPCC Plans/Inspections/Custom), include all non-sold facilities
       // since day_assignment=-1 exclusions are for general routing, not targeted survey routing.
       // Only manually removed (-2) and sold facilities remain excluded.
-      const routeSourceFacilities = facilitiesOverride ?? facilities;
+      // Read the latest facilities: Settings' Apply may have just rewritten
+      // every visit duration from an older render's closure.
+      const routeSourceFacilities = facilitiesOverride ?? facilitiesStateRef.current;
       let activeFacilities = (
         surveyTypeKind === 'spcc_plan' ||
         surveyTypeKind === 'spcc_inspection' ||
@@ -2929,6 +3369,9 @@ function App() {
             : null,
         routeName: generatedRouteName,
       });
+      // The save went to the account this generate started in. If the user
+      // has since switched accounts, it must not land in the new one's state.
+      if (!isRenderScopeCurrent()) return false;
       applyRouteAssignmentsLocally(routeAssignments);
       setCurrentRouteId(persistedRoute.id);
       setCurrentRouteName(persistedRoute.name ?? generatedRouteName);
@@ -2937,9 +3380,9 @@ function App() {
       // generated and persisted successfully. Clearing it up front could leave
       // the old selected route on screen with the wrong label after an error,
       // and could make autosave drop its saved subset metadata.
-      setOptimizationResult(result);
+      commitRoutePlan(result);
       setLastUsedSettings(settings);
-      setRouteFacilityIds(null);
+      commitRouteFacilityIds(null);
       setShowOnlyRouteFacilities(false);
       setRouteVersion(prev => prev + 1);
       localStorage.setItem('currentView', 'route-planning');
@@ -2947,21 +3390,25 @@ function App() {
       return true;
     } catch (err: any) {
       console.error('Error generating routes:', err);
-      setError(err.message || 'Failed to generate routes');
+      if (isRenderScopeCurrent()) setError(err.message || 'Failed to generate routes');
       return false;
     } finally {
       setIsGenerating(false);
     }
   };
 
-  const handleCreateRouteFromSelection = async (
+  const createRouteFromSelectionUnlocked = async (
     facilityIds: string[],
     sourceSurveyType: string,
     persistenceMode: RoutePersistenceMode = 'new',
+    // Settings just applied by the caller (Re-optimize, Settings → Apply).
+    // Without this the rebuild silently used the previous lastUsedSettings.
+    settingsOverride?: UserSettings,
   ) => {
+    if (!isRenderScopeCurrent()) return false;
     if (!homeBase) {
       promptForHomeBase(
-        { kind: 'fromSelection', facilityIds, sourceSurveyType, persistenceMode },
+        { kind: 'fromSelection', facilityIds, sourceSurveyType, persistenceMode, settings: settingsOverride },
         `Routes start and end at your home base, so we need one first. Set it below and we'll build the route for your ${facilityIds.length} selected ${facilityIds.length === 1 ? 'facility' : 'facilities'} straight after — your selection is safe.`
       );
       return false;
@@ -2976,13 +3423,14 @@ function App() {
     setSurveyType(sourceSurveyType);
 
     // Get current settings
-    let settings = lastUsedSettings;
+    let settings = settingsOverride ?? lastUsedSettings;
     if (!settings && currentAccount) {
       const { data: dbSettings } = await supabase
         .from('user_settings')
         .select('*')
         .eq('account_id', currentAccount.id)
         .maybeSingle();
+      if (!isRenderScopeCurrent()) return false;
       if (dbSettings) {
         settings = dbSettings;
         setLastUsedSettings(dbSettings);
@@ -2999,20 +3447,35 @@ function App() {
     localStorage.setItem('currentView', 'route-planning');
 
     try {
-      // Filter to only selected facilities with valid coordinates
-      const selectedFacilities = facilities.filter(
-        f => facilityIds.includes(f.id) && hasCoords(f)
-      );
+      // Filter to only selected facilities with valid coordinates. Read the
+      // latest facilities (Settings' Apply may have just rewritten durations).
+      // A selected id with no facility record was deleted: leave it out and
+      // say so. A real facility without coordinates still blocks the build,
+      // so no selected stop is ever silently dropped.
+      const facilityRecords = facilitiesStateRef.current;
+      const requestedIds = new Set(facilityIds);
+      const knownIds = new Set(facilityRecords.map(facility => facility.id));
+      const deletedSelectionCount = Array.from(requestedIds).filter(id => !knownIds.has(id)).length;
+      const selectedRecords = facilityRecords.filter(f => requestedIds.has(f.id));
+      const selectedFacilities = selectedRecords.filter(f => hasCoords(f));
       const routableFacilityIds = selectedFacilities.map(facility => facility.id);
-      const excludedSelectionCount = facilityIds.length - routableFacilityIds.length;
+      const excludedSelectionCount = selectedRecords.length - routableFacilityIds.length;
 
+      if (selectedRecords.length === 0) {
+        setError(
+          deletedSelectionCount > 0
+            ? 'None of the selected facilities still exist.'
+            : 'Selected facilities have no valid coordinates',
+        );
+        return false;
+      }
       if (selectedFacilities.length === 0) {
         setError('Selected facilities have no valid coordinates');
         return false;
       }
       if (excludedSelectionCount > 0) {
         setError(
-          `${excludedSelectionCount} selected ${excludedSelectionCount === 1 ? 'facility is' : 'facilities are'} missing or have invalid coordinates. Add coordinates before building this route so no selected stop is silently left out.`
+          `${excludedSelectionCount} selected ${excludedSelectionCount === 1 ? 'facility has' : 'facilities have'} no valid coordinates. Add coordinates before building this route so no selected stop is silently left out.`
         );
         return false;
       }
@@ -3090,6 +3553,7 @@ function App() {
             : null,
         routeName,
       });
+      if (!isRenderScopeCurrent()) return false;
       applyRouteAssignmentsLocally(routeAssignments);
       setCurrentRouteId(persistedRoute.id);
       setCurrentRouteName(persistedRoute.name ?? routeName);
@@ -3097,14 +3561,20 @@ function App() {
       // Do not change membership or marker scope until the selected route has
       // generated and persisted. On any failure, the prior route remains fully
       // intact instead of being relabeled with an uncommitted selection.
-      setOptimizationResult(result);
-      setRouteFacilityIds(routableFacilityIds);
+      commitRoutePlan(result);
+      // The route was built with these settings; later moves, reopening the
+      // Update route dialog and the offline snapshot must use them too.
+      setLastUsedSettings(settings);
+      commitRouteFacilityIds(routableFacilityIds);
       setShowOnlyRouteFacilities(true);
       setRouteVersion(prev => prev + 1);
+      if (deletedSelectionCount > 0) {
+        setError(`${deletedSelectionCount} selected ${deletedSelectionCount === 1 ? 'facility no longer exists and was' : 'facilities no longer exist and were'} left out.`);
+      }
       return true;
     } catch (err: any) {
       console.error('Error creating route from selection:', err);
-      setError(err.message || 'Failed to create route from selected facilities');
+      if (isRenderScopeCurrent()) setError(err.message || 'Failed to create route from selected facilities');
       return false;
     } finally {
       setIsGenerating(false);
@@ -3127,137 +3597,202 @@ function App() {
         action.facilityIds,
         action.sourceSurveyType,
         action.persistenceMode,
+        action.settings,
       );
     }
   }, [homeBase, pendingRouteAction]);
 
 
   const handleApplyWithTimeRefresh = async () => {
-    if (!optimizationResult || !lastUsedSettings || !currentRouteId || !currentAccount) {
-      console.log('No existing route to refresh');
+    if (!isRenderScopeCurrent()) return;
+    if (optimizationResultRef.current && (!lastUsedSettings || !currentRouteId || !currentAccount)) {
       setError('Save or reload this route before refreshing its times.');
       return;
     }
-
-    // Switch to route planning view and show loading
-    setCurrentView('route-planning');
-    localStorage.setItem('currentView', 'route-planning');
-    setShowRefreshOptions(false);
-    setIsGenerating(true);
-
-    try {
-      // Reload settings from database to get latest values
+    if (!optimizationResultRef.current || !lastUsedSettings || !currentRouteId || !currentAccount) {
+      setShowRefreshOptions(false);
+      if (!currentAccount) return;
+      // No saved route to re-time. The settings themselves were saved; load
+      // them so the next generated route uses them instead of showing an error.
+      const accountId = currentAccount.id;
       const { data: latestSettings, error: settingsError } = await supabase
         .from('user_settings')
         .select('*')
-        .eq('account_id', currentAccount.id)
+        .eq('account_id', accountId)
         .maybeSingle();
-
-      if (settingsError) throw settingsError;
-      if (!latestSettings) {
-        console.error('Settings not found');
+      if (!isRenderScopeCurrent()) return;
+      if (settingsError) {
+        console.warn('[RefreshTimes] Settings could not be reloaded:', settingsError.message);
         return;
       }
+      if (latestSettings) setLastUsedSettings(latestSettings);
+      return;
+    }
 
-      console.log('Refreshing route times with settings:', {
-        startTime: latestSettings.start_time,
-        defaultVisitDuration: latestSettings.default_visit_duration_minutes
-      });
+    await runRouteEdit(async () => {
+      // Switch to route planning view and show loading
+      setCurrentView('route-planning');
+      localStorage.setItem('currentView', 'route-planning');
+      setShowRefreshOptions(false);
+      setIsGenerating(true);
 
-      // Recalculate times for each route without reassigning facilities
-      const updatedRoutes = optimizationResult.routes.map(route => {
-        // Update start time and visit durations if changed
-        const routeWithNewStartTime = {
-          ...route,
-          startTime: latestSettings.start_time || route.startTime,
-          facilities: route.facilities.map(f => {
-            const facilityRecord = f.id
-              ? facilities.find(facility => facility.id === f.id)
-              : facilities.find(facility => facility.name === f.name);
-            return {
-              ...f,
-              visitDuration: getVisitDuration(facilityRecord, latestSettings as UserSettings, surveyType, dbSurveyTypes)
-            };
-          })
+      try {
+        // Reload settings from database to get latest values
+        const { data: latestSettings, error: settingsError } = await supabase
+          .from('user_settings')
+          .select('*')
+          .eq('account_id', currentAccount.id)
+          .maybeSingle();
+
+        if (settingsError) throw settingsError;
+        if (!isRenderScopeCurrent()) return;
+        if (!latestSettings) {
+          console.error('Settings not found');
+          return;
+        }
+
+        // Read the plan as it is now, not as it was when this handler was
+        // created: an earlier move may have finished while settings loaded.
+        const basePlan = optimizationResultRef.current;
+        if (!basePlan) return;
+        const facilityRecords = facilitiesStateRef.current;
+        const savedRouteFacilityIds = routeFacilityIdsRef.current;
+
+        console.log('Refreshing route times with settings:', {
+          startTime: latestSettings.start_time,
+          defaultVisitDuration: latestSettings.default_visit_duration_minutes
+        });
+
+        // Recalculate times for each route without reassigning facilities.
+        // Spreading the route keeps team tags and other saved day fields.
+        const updatedRoutes = basePlan.routes.map(route => {
+          // Update start time and visit durations if changed
+          const routeWithNewStartTime = {
+            ...route,
+            startTime: latestSettings.start_time || route.startTime,
+            facilities: route.facilities.map(f => {
+              const facilityRecord = f.id
+                ? facilityRecords.find(facility => facility.id === f.id)
+                : facilityRecords.find(facility => facility.name === f.name);
+              return {
+                ...f,
+                visitDuration: getVisitDuration(facilityRecord, latestSettings as UserSettings, surveyType, dbSurveyTypes)
+              };
+            })
+          };
+
+          // Recalculate all times
+          return recalculateRouteTimes(routeWithNewStartTime, latestSettings.lunch_break_minutes || 0);
+        });
+
+        // Update totals
+        const totalMiles = updatedRoutes.reduce((sum, r) => sum + r.totalMiles, 0);
+        const totalDriveTime = updatedRoutes.reduce((sum, r) => sum + r.totalDriveTime, 0);
+        const totalVisitTime = updatedRoutes.reduce((sum, r) => sum + r.totalVisitTime, 0);
+        const totalTime = totalDriveTime + totalVisitTime;
+
+        const refreshedResult: OptimizationResult = {
+          routes: updatedRoutes,
+          totalDays: updatedRoutes.length,
+          totalMiles,
+          totalFacilities: basePlan.totalFacilities,
+          totalDriveTime,
+          totalVisitTime,
+          totalTime,
         };
 
-        // Recalculate all times
-        return recalculateRouteTimes(routeWithNewStartTime, latestSettings.lunch_break_minutes || 0);
-      });
+        const routeAssignments: RouteAssignment[] = refreshedResult.routes.flatMap(route =>
+          route.facilities.map(routeFacility => {
+            const facilityRecord = routeFacility.id
+              ? facilityRecords.find(facility => facility.id === routeFacility.id)
+              : facilityRecords.find(facility => facility.name === routeFacility.name);
+            if (!facilityRecord) {
+              throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
+            }
+            return {
+              facility_id: facilityRecord.id,
+              day_assignment: route.day,
+              team_assignment: facilityRecord.team_assignment || 1,
+            };
+          }),
+        );
+        const planData = savedRouteFacilityIds !== null
+          ? { ...refreshedResult, _routeFacilityIds: savedRouteFacilityIds }
+          : refreshedResult;
 
-      // Update totals
-      const totalMiles = updatedRoutes.reduce((sum, r) => sum + r.totalMiles, 0);
-      const totalDriveTime = updatedRoutes.reduce((sum, r) => sum + r.totalDriveTime, 0);
-      const totalVisitTime = updatedRoutes.reduce((sum, r) => sum + r.totalVisitTime, 0);
-      const totalTime = totalDriveTime + totalVisitTime;
+        await persistRoutePlanWithAssignments({
+          result: refreshedResult,
+          planData,
+          settings: latestSettings as UserSettings,
+          assignments: routeAssignments,
+          routePlanId: currentRouteId,
+          routeName: currentRouteName || 'Route',
+        });
+        if (!isRenderScopeCurrent()) return;
 
-      const refreshedResult: OptimizationResult = {
-        routes: updatedRoutes,
-        totalDays: updatedRoutes.length,
-        totalMiles,
-        totalFacilities: optimizationResult.totalFacilities,
-        totalDriveTime,
-        totalVisitTime,
-        totalTime,
-      };
+        applyRouteAssignmentsLocally(routeAssignments);
+        commitRoutePlan(refreshedResult);
+        setLastUsedSettings(latestSettings);
 
-      const routeAssignments: RouteAssignment[] = refreshedResult.routes.flatMap(route =>
-        route.facilities.map(routeFacility => {
-          const facilityRecord = routeFacility.id
-            ? facilities.find(facility => facility.id === routeFacility.id)
-            : facilities.find(facility => facility.name === routeFacility.name);
-          if (!facilityRecord) {
-            throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
-          }
-          return {
-            facility_id: facilityRecord.id,
-            day_assignment: route.day,
-            team_assignment: facilityRecord.team_assignment || 1,
-          };
-        }),
-      );
-      const planData = routeFacilityIds !== null
-        ? { ...refreshedResult, _routeFacilityIds: routeFacilityIds }
-        : refreshedResult;
-
-      await persistRoutePlanWithAssignments({
-        result: refreshedResult,
-        planData,
-        settings: latestSettings as UserSettings,
-        assignments: routeAssignments,
-        routePlanId: currentRouteId,
-        routeName: currentRouteName || 'Route',
-      });
-
-      applyRouteAssignmentsLocally(routeAssignments);
-      setOptimizationResult(refreshedResult);
-      setLastUsedSettings(latestSettings);
-      setRouteVersion(prev => prev + 1);
-
-      console.log('Route times refreshed successfully:', {
-        oldTotalVisitTime: optimizationResult.totalVisitTime,
-        newTotalVisitTime: totalVisitTime,
-        oldTotalTime: optimizationResult.totalTime,
-        newTotalTime: totalTime
-      });
-    } catch (err) {
-      console.error('Error refreshing route times:', err);
-      alert('Failed to refresh route times');
-    } finally {
-      setIsGenerating(false);
-    }
+        console.log('Route times refreshed successfully:', {
+          oldTotalVisitTime: basePlan.totalVisitTime,
+          newTotalVisitTime: totalVisitTime,
+          oldTotalTime: basePlan.totalTime,
+          newTotalTime: totalTime
+        });
+      } catch (err: any) {
+        console.error('Error refreshing route times:', err);
+        if (isRenderScopeCurrent()) {
+          alert(err?.message ? `Failed to refresh route times: ${err.message}` : 'Failed to refresh route times');
+        }
+      } finally {
+        setIsGenerating(false);
+      }
+    });
   };
 
+  // Generate and re-optimize write the whole plan too, so they take the same
+  // route-edit lock as moves and adds: a move can no longer land in the
+  // middle of a re-plan and be overwritten by it (or the other way round).
+  // Replacing the current route needs it confirmed by the server first; a
+  // brand-new route does not.
+  const handleGenerateRoutes = async (
+    settings: UserSettings,
+    persistenceMode: RoutePersistenceMode = 'new',
+    facilitiesOverride?: Facility[],
+  ): Promise<boolean> => (
+    (await runRouteEdit(
+      () => generateRoutesUnlocked(settings, persistenceMode, facilitiesOverride),
+      { requireConfirmedRoute: persistenceMode === 'update-current' },
+    )) ?? false
+  );
+
+  const handleCreateRouteFromSelection = async (
+    facilityIds: string[],
+    sourceSurveyType: string,
+    persistenceMode: RoutePersistenceMode = 'new',
+    settingsOverride?: UserSettings,
+  ): Promise<boolean> => (
+    (await runRouteEdit(
+      () => createRouteFromSelectionUnlocked(facilityIds, sourceSurveyType, persistenceMode, settingsOverride),
+      { requireConfirmedRoute: persistenceMode === 'update-current' },
+    )) ?? false
+  );
+
   const regenerateCurrentRouteScope = async (settings: UserSettings): Promise<boolean> => {
-    if (routeFacilityIds !== null) {
-      if (routeFacilityIds.length === 0) {
+    // Callers reach here after awaiting a settings read; use the stop list as
+    // it is now, not as it was when the caller's render ran.
+    const currentRouteFacilityIds = routeFacilityIdsRef.current;
+    if (currentRouteFacilityIds !== null) {
+      if (currentRouteFacilityIds.length === 0) {
         setError('This route has no stops. Add facilities or choose Use all eligible facilities.');
         return false;
       }
       return handleCreateRouteFromSelection(
-        routeFacilityIds,
+        currentRouteFacilityIds,
         surveyType,
         'update-current',
+        settings,
       );
     }
     return handleGenerateRoutes(settings, 'update-current');
@@ -3277,6 +3812,7 @@ function App() {
       .eq('account_id', currentAccount.id)
       .maybeSingle();
 
+    if (!isRenderScopeCurrent()) return;
     if (error) {
       console.error('Error loading settings:', error);
       alert('Failed to load settings');
@@ -3288,11 +3824,18 @@ function App() {
     }
   };
 
-  const handleLoadRoute = async (route: RoutePlan): Promise<boolean> => {
+  // Loading replaces the whole plan, so it waits its turn behind a route
+  // change that is still saving (otherwise that save would land on top).
+  const handleLoadRoute = async (route: RoutePlan): Promise<boolean> => (
+    (await runRouteEdit(() => loadRouteUnlocked(route), { requireConfirmedRoute: false })) === true
+  );
+
+  const loadRouteUnlocked = async (route: RoutePlan): Promise<boolean> => {
     if (!currentAccount) {
       setError('Select an account before loading a saved route.');
       return false;
     }
+    if (!isRenderScopeCurrent()) return false;
     try {
       const { data: activationData, error: activationError } = await supabase.rpc(
         'activate_route_plan_with_assignments',
@@ -3308,9 +3851,10 @@ function App() {
       );
       if (activationError) throw activationError;
       const activatedRoute = parseActivatedRoutePlan(activationData);
+      if (!isRenderScopeCurrent()) return false;
       const hydrated = hydrateSavedRoutePlan(
         activatedRoute.plan_data,
-        facilities,
+        facilitiesStateRef.current,
         homeBases,
       );
       const canonicalizedRoute = await canonicalizeHydratedRoute(
@@ -3320,6 +3864,7 @@ function App() {
         activatedRoute.home_base_data,
         lastUsedSettings?.lunch_break_minutes || 0,
       );
+      if (!isRenderScopeCurrent()) return false;
       const updatedResult = canonicalizedRoute.result;
       const deletedRouteStops = mergeDeletedRouteStops(
         hydrated.deleted,
@@ -3339,12 +3884,15 @@ function App() {
       }]).catch(() => {});
 
       applyRouteAssignmentsLocally(activatedRoute.assignments);
-      setOptimizationResult(updatedResult);
+      commitRoutePlan(updatedResult);
       setCurrentRouteId(activatedRoute.id);
       setCurrentRouteName(activatedRoute.name);
+      // Freshly activated from the server: edits may save against it.
+      verifiedRouteIdRef.current = activatedRoute.id;
+      unconfirmedRouteScopeRef.current = null;
 
       const savedFacilityIds = updatedResult._routeFacilityIds;
-      setRouteFacilityIds(Array.isArray(savedFacilityIds) ? savedFacilityIds : null);
+      commitRouteFacilityIds(Array.isArray(savedFacilityIds) ? savedFacilityIds : null);
       setShowOnlyRouteFacilities(true);
 
       const { data: currentSettings, error: settingsError } = await supabase
@@ -3352,6 +3900,7 @@ function App() {
         .select('*')
         .eq('account_id', currentAccount.id)
         .maybeSingle();
+      if (!isRenderScopeCurrent()) return false;
       if (settingsError) {
         console.warn('[LoadRoute] Current settings could not be refreshed:', settingsError.message);
       } else if (currentSettings) {
@@ -3372,7 +3921,7 @@ function App() {
       return true;
     } catch (loadError: any) {
       console.error('[LoadRoute] Failed to activate saved route:', loadError);
-      setError(loadError?.message || 'Failed to load the saved route.');
+      if (isRenderScopeCurrent()) setError(loadError?.message || 'Failed to load the saved route.');
       return false;
     }
   };
@@ -3428,78 +3977,258 @@ function App() {
   }, [optimizationResult, routeFacilityIds, facilities]);
 
   /**
-   * Bulk version of handleAddFacilityToRoute, called from the facilities
-   * multi-select action bar. Unions the selected facility IDs with whatever
-   * the current route already covers and rebuilds via
-   * handleCreateRouteFromSelection. Forces "show only route facilities" mode
-   * on after the add so the additions are visible immediately and the user
-   * isn't surprised by a sudden route widening.
+   * Facility ids the loaded plan already covers: the saved stop list (subset
+   * routes) plus every stop in the plan, legacy stops matched by name.
    */
-  const handleAddFacilitiesToCurrentRoute = async (facilityIds: string[]) => {
-    if (facilityIds.length === 0) return;
-    if (!optimizationResult || !homeBase) {
-      setError('No current route to add to — generate a route first.');
-      return;
+  const facilityIdsInPlan = (plan: OptimizationResult): string[] => {
+    const idsInRoute = new Set<string>();
+    const legacyNamesInRoute = new Set<string>();
+    for (const route of plan.routes ?? []) {
+      for (const rf of route.facilities ?? []) {
+        if (rf?.id) idsInRoute.add(rf.id);
+        else if (rf?.name) legacyNamesInRoute.add(rf.name);
+      }
     }
+    return facilitiesStateRef.current
+      .filter((facility) => idsInRoute.has(facility.id) || legacyNamesInRoute.has(facility.name))
+      .map((facility) => facility.id);
+  };
 
-    // Where the existing route's facility IDs live: routeFacilityIds when
-    // we're in subset mode, otherwise derive from optimizationResult by
-    // name-matching back to the facilities list.
-    let baseIds: string[];
-    if (routeFacilityIds !== null) {
-      baseIds = routeFacilityIds;
-    } else {
-      const idsInRoute = new Set<string>();
-      const legacyNamesInRoute = new Set<string>();
-      for (const route of optimizationResult.routes ?? []) {
-        for (const rf of (route as any).facilities ?? []) {
-          if (rf?.id) idsInRoute.add(rf.id);
-          else if (rf?.name) legacyNamesInRoute.add(rf.name);
+  // Above this many new stops, offer a full re-plan instead of slotting each
+  // stop into its nearest day.
+  const ADD_STOPS_REPLAN_PROMPT_THRESHOLD = 5;
+
+  /**
+   * Slot new stops into the saved plan without re-planning it: each stop
+   * joins the nearest day of its team that has room (a new day when none
+   * does), and only the days that changed are re-sequenced. Days the crew
+   * arranged by hand stay as they are. Must run inside runRouteEdit.
+   */
+  const insertFacilitiesIntoPlanUnlocked = async (
+    newRecords: Facility[],
+    basePlan: OptimizationResult,
+    settings: UserSettings,
+  ): Promise<boolean> => {
+    if (!currentRouteId || !currentAccount) {
+      throw new Error('Save this route before adding stops to it.');
+    }
+    const teamCount = settings.team_count || 1;
+    const teamHomeBases = homeBases.filter(base => base.team_number <= teamCount);
+    const usePerTeamHomeBases = teamCount > 1 && teamHomeBases.length >= teamCount;
+    const teamForRecord = (record: Facility): number => {
+      if (effectiveUserTeam != null) return effectiveUserTeam;
+      if (!usePerTeamHomeBases) return 1;
+      let nearestTeam = 1;
+      let nearestDistance = Infinity;
+      for (const base of teamHomeBases) {
+        const distance = haversineDistance(
+          Number(record.latitude), Number(record.longitude),
+          base.latitude, base.longitude,
+        );
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearestTeam = base.team_number;
         }
       }
-      baseIds = facilities
-        .filter((facility) => idsInRoute.has(facility.id) || legacyNamesInRoute.has(facility.name))
-        .map((facility) => facility.id);
+      return nearestTeam;
+    };
+    const maxStopsPerDay = settings.use_facilities_constraint && settings.max_facilities_per_day > 0
+      ? settings.max_facilities_per_day
+      : Infinity;
+
+    const updatedRoutes: DailyRoute[] = basePlan.routes.map(route => ({
+      ...route,
+      facilities: [...route.facilities],
+      sequence: [...route.sequence],
+    }));
+    // Each day's crew, captured before any stop is added.
+    const teamByDay = new Map<number, number | null>(updatedRoutes.map(route => {
+      const tag = (route as TeamTaggedDailyRoute).teamAssignment;
+      return [
+        route.day,
+        route.facilities.length === 0 ? tag ?? null : inferRouteTeamAssignment(route, tag ?? 1),
+      ];
+    }));
+    // Temporary indexes unique across the whole plan; the day rebuild
+    // renumbers them. Reusing a number already on the day would merge stops.
+    let nextTempIndex = Math.max(0, ...updatedRoutes.flatMap(route => route.facilities.map(stop => stop.index))) + 1;
+    const changedDayTeams = new Map<number, number>();
+    const newTeams = new Map<string, number>();
+
+    for (const record of newRecords) {
+      const pin = getCoords(record);
+      if (!pin) throw new Error(`${record.name} has no valid coordinates.`);
+      const team = teamForRecord(record);
+      const candidates = updatedRoutes
+        .filter(route => {
+          if (teamCount <= 1) return true;
+          const dayTeam = teamByDay.get(route.day);
+          return dayTeam == null || dayTeam === team;
+        })
+        .map(route => ({
+          day: route.day,
+          stops: route.facilities,
+          full: route.facilities.length >= maxStopsPerDay,
+        }));
+      let day = chooseInsertionDay(candidates, { latitude: pin.lat, longitude: pin.lng });
+      if (day === null) {
+        day = Math.max(0, ...updatedRoutes.map(route => route.day)) + 1;
+        updatedRoutes.push(emptyRouteDay({ day }, team, settings));
+      }
+      teamByDay.set(day, team);
+      const target = updatedRoutes.find(route => route.day === day)!;
+      const index = nextTempIndex++;
+      target.facilities.push({
+        id: record.id,
+        name: record.name,
+        latitude: pin.lat,
+        longitude: pin.lng,
+        index,
+        visitDuration: getVisitDuration(record, settings, surveyType, dbSurveyTypes),
+      });
+      target.sequence.push(index);
+      changedDayTeams.set(day, team);
+      newTeams.set(record.id, team);
     }
 
-    const merged = Array.from(new Set([...baseIds, ...facilityIds]));
-    await handleCreateRouteFromSelection(merged, surveyType, 'update-current');
+    const overLimitDays: number[] = [];
+    for (const [day, team] of changedDayTeams) {
+      const position = updatedRoutes.findIndex(route => route.day === day);
+      const rebuilt = await rebuildRouteDayForTeam(updatedRoutes[position], team, settings);
+      updatedRoutes[position] = rebuilt;
+      if (settings.use_hours_constraint && settings.max_hours_per_day > 0
+        && rebuilt.totalTime > settings.max_hours_per_day * 60) {
+        overLimitDays.push(day);
+      }
+    }
+    updatedRoutes.sort((a, b) => a.day - b.day);
+
+    const newResult = summarizeRoutePlan(updatedRoutes);
+    assertPlanStopsIntact(newResult, basePlan, newRecords.length);
+    const routeAssignments = buildPlanAssignments(newResult, newTeams);
+    // Keep the stop list frozen (subset mode) so an eligibility-policy route
+    // cannot filter the stops the user just picked back out.
+    const nextIds = Array.from(new Set([
+      ...(routeFacilityIdsRef.current ?? facilityIdsInPlan(basePlan)),
+      ...newRecords.map(record => record.id),
+    ]));
+    await persistRoutePlanWithAssignments({
+      result: newResult,
+      planData: planDataWithStopList(newResult, nextIds),
+      settings,
+      assignments: routeAssignments,
+      routePlanId: currentRouteId,
+      routeName: currentRouteName || 'Route',
+    });
+    if (!isRenderScopeCurrent()) return false;
+
+    applyRouteAssignmentsLocally(routeAssignments);
+    commitRoutePlan(newResult);
+    commitRouteFacilityIds(nextIds);
+    setShowOnlyRouteFacilities(true);
+    if (overLimitDays.length > 0) {
+      setError(`Added. Day ${overLimitDays.join(', ')} now runs past your ${settings.max_hours_per_day}-hour limit — move a stop or Re-optimize if that's too long.`);
+    }
+    return true;
+  };
+
+  /**
+   * Shared add path for the map, the facilities action bar, the route list's
+   * Restore and the assistant. Runs under the route-edit lock, ignores ids
+   * already on the route, and resolves true only when the route was saved.
+   */
+  const addFacilitiesToRouteUnlocked = async (
+    facilityIds: string[],
+    allowFreshRoute: boolean,
+  ): Promise<boolean> => {
+    const basePlan = optimizationResultRef.current;
+    if (!basePlan) {
+      if (!allowFreshRoute) {
+        setError('No current route to add to — generate a route first.');
+        return false;
+      }
+      return createRouteFromSelectionUnlocked(Array.from(new Set(facilityIds)), surveyType, 'update-current');
+    }
+
+    // A stop whose facility was deleted can't be matched when the plan is
+    // saved, so the add would fail. Offer the existing "remove deleted
+    // stops" prompt first instead of a confusing "Could not match" error.
+    const stopsWithoutFacility = findRouteStopsWithoutFacility(basePlan.routes, facilitiesStateRef.current);
+    if (stopsWithoutFacility.length > 0) {
+      setDeletedFacilities(stopsWithoutFacility);
+      setShowDeletedAlert(true);
+      setError(`${stopsWithoutFacility.length === 1 ? 'A stop on this route belongs' : `${stopsWithoutFacility.length} stops on this route belong`} to a deleted facility. Remove ${stopsWithoutFacility.length === 1 ? 'it' : 'them'} from the route first, then add again.`);
+      return false;
+    }
+
+    const stopList = routeFacilityIdsRef.current;
+    const alreadyRouted = new Set([...(stopList ?? []), ...facilityIdsInPlan(basePlan)]);
+    const knownIds = new Set(facilitiesStateRef.current.map(facility => facility.id));
+    const newIds = Array.from(new Set(facilityIds)).filter(id => !alreadyRouted.has(id) && knownIds.has(id));
+    if (newIds.length === 0) {
+      const anyRouted = facilityIds.some(id => alreadyRouted.has(id));
+      setError(anyRouted
+        ? 'Those facilities are already on this route.'
+        : 'Those facilities no longer exist.');
+      return false;
+    }
+    const baseIds = stopList ?? facilityIdsInPlan(basePlan);
+    const mergedIds = Array.from(new Set([...baseIds, ...newIds]));
+
+    const settings = lastUsedSettings;
+    const canInsert = !!settings && !!homeBase && !!currentRouteId && basePlan.routes.length > 0;
+    const replanEverything = !canInsert || (
+      newIds.length > ADD_STOPS_REPLAN_PROMPT_THRESHOLD
+      && window.confirm(
+        `Adding ${newIds.length} stops. Re-plan the whole route? This replaces days you arranged by hand.\n\nOK = re-plan everything. Cancel = add each stop to its nearest day and keep the rest as is.`,
+      )
+    );
+    if (replanEverything || !settings) {
+      return createRouteFromSelectionUnlocked(mergedIds, surveyType, 'update-current');
+    }
+
+    const newRecords = facilitiesStateRef.current.filter(facility => newIds.includes(facility.id));
+    if (newRecords.some(record => !hasCoords(record))) {
+      setError('Selected facilities have no valid coordinates');
+      return false;
+    }
+    try {
+      return await insertFacilitiesIntoPlanUnlocked(newRecords, basePlan, settings);
+    } catch (err: any) {
+      console.error('[AddToRoute] Failed:', err);
+      if (isRenderScopeCurrent()) setError(err?.message || 'Failed to add facilities to the route');
+      return false;
+    }
+  };
+
+  /**
+   * Bulk add, called from the facilities multi-select action bar, the map's
+   * "Add Filtered to Route", the route list's Restore and the assistant.
+   */
+  const handleAddFacilitiesToCurrentRoute = async (facilityIds: string[]): Promise<boolean> => {
+    if (facilityIds.length === 0) return false;
+    if (!optimizationResultRef.current || !homeBase) {
+      setError('No current route to add to — generate a route first.');
+      return false;
+    }
+    const outcome = await runRouteEdit(() => addFacilitiesToRouteUnlocked(facilityIds, false));
+    return outcome === true;
   };
 
   const handleAddFacilityToRoute = async (facilityId: string): Promise<boolean> => {
-    try {
-      const settings = lastUsedSettings;
-      if (!settings) {
-        console.warn('[handleAddFacilityToRoute] No lastUsedSettings; cannot regenerate route');
-        return false;
-      }
-
-      if (routeFacilityIds !== null) {
-        // "Show only route facilities" mode — extend the selection and rebuild.
-        if (!routeFacilityIds.includes(facilityId)) {
-          const newIds = [...routeFacilityIds, facilityId];
-          return handleCreateRouteFromSelection(newIds, surveyType, 'update-current');
-        }
-        return true;
-      } else {
-        // Adding a specifically clicked marker is an explicit membership
-        // choice, even when the current route was built from an eligibility
-        // policy. Freeze the displayed stops plus this facility into a subset
-        // so the clicked facility cannot be filtered back out as ineligible.
-        const currentIds = optimizationResult?.routes.flatMap(route =>
-          route.facilities.map(routeFacility =>
-            routeFacility.id
-            ?? facilities.find(facility => facility.name === routeFacility.name)?.id
-            ?? ''
-          )
-        ).filter(Boolean) ?? [];
-        const nextIds = Array.from(new Set([...currentIds, facilityId]));
-        return handleCreateRouteFromSelection(nextIds, surveyType, 'update-current');
-      }
-    } catch (err) {
-      console.error('[handleAddFacilityToRoute] Failed:', err);
+    const plan = optimizationResultRef.current;
+    if (plan) {
+      const alreadyRouted = (routeFacilityIdsRef.current ?? []).includes(facilityId)
+        || facilityIdsInPlan(plan).includes(facilityId);
+      if (alreadyRouted) return true;
+    }
+    if (!lastUsedSettings) {
+      console.warn('[handleAddFacilityToRoute] No lastUsedSettings; cannot add to route');
+      setError('Generate a route before adding stops to it.');
       return false;
     }
+    const outcome = await runRouteEdit(() => addFacilitiesToRouteUnlocked([facilityId], true));
+    return outcome === true;
   };
 
   // Silent, optimistic facility patch — updates a single facility in local state
@@ -3517,6 +4246,55 @@ function App() {
     facilities: filteredFacilities,
     onFacilityPatch: handleFacilityPatch,
   });
+
+  // Stable props for the map, route list and Survey Mode: fresh objects or
+  // arrays on every App render re-ran their marker and list effects.
+  const routeStatusRunInitialized = useMemo(() => ({
+    spcc_inspection: routeStatusRuns.authoritativeByScope.spcc_inspection,
+    spcc_plan: routeStatusRuns.authoritativeByScope.spcc_plan,
+    ldar: routeStatusRuns.authoritativeByScope.ldar,
+  }), [
+    routeStatusRuns.authoritativeByScope.spcc_inspection,
+    routeStatusRuns.authoritativeByScope.spcc_plan,
+    routeStatusRuns.authoritativeByScope.ldar,
+  ]);
+  const unsoldFilteredFacilities = useMemo(
+    () => filteredFacilities.filter(f => f.status !== 'sold'),
+    [filteredFacilities],
+  );
+
+  // Visit length for a facility under the active survey type, the same rule
+  // route generation uses. The route list uses it when it re-times days.
+  const visitDurationFor = useCallback((facility: Facility): number => (
+    lastUsedSettings
+      ? getVisitDuration(facility, lastUsedSettings, surveyType, dbSurveyTypes)
+      : facility.visit_duration_minutes || 30
+  ), [lastUsedSettings, surveyType, dbSurveyTypes]);
+
+  // A facility on the loaded route was deleted mid-session (here, on another
+  // device or by the office). Say so once per change instead of leaving a
+  // stop that can no longer be saved; nothing is changed until the user picks
+  // Remove from route. Waits for an open form or navigation to finish.
+  useEffect(() => {
+    if (!optimizationResult || !currentRouteId) return;
+    if (isLoadingFacilities || facilities.length === 0) return;
+    if (isInspectionFormActive || navigationMode) return;
+    if (stateOwnerScopeRef.current !== selectedScopeRef.current) return;
+    const missing = findRouteStopsWithoutFacility(optimizationResult.routes, facilities);
+    if (missing.length === 0) {
+      deletedStopsAlertKeyRef.current = null;
+      return;
+    }
+    const alertKey = [
+      selectedScopeRef.current,
+      currentRouteId,
+      ...missing.map(stop => `${stop.day}:${stop.name}`).sort(),
+    ].join('|');
+    if (deletedStopsAlertKeyRef.current === alertKey) return;
+    deletedStopsAlertKeyRef.current = alertKey;
+    setDeletedFacilities(missing);
+    setShowDeletedAlert(true);
+  }, [facilities, optimizationResult, currentRouteId, isInspectionFormActive, navigationMode, isLoadingFacilities]);
 
   const planActiveStops = routeStatusRuns.stopsByScope.spcc_plan.filter(stop =>
     Boolean(stop.facility_id) && !stop.removed_at && stop.status !== 'removed'
@@ -3577,384 +4355,345 @@ function App() {
     routeStatusRuns.recordManualInspectionCompletion,
   ]);
 
-  const handleReassignFacility = async (facilityIndex: number, fromDay: number, toDay: number) => {
-    if (!optimizationResult || !homeBase || !lastUsedSettings) return false;
+  // ---- Whole-plan route edits ---------------------------------------------
+  // Every edit below runs under runRouteEdit, reads the plan, stop list and
+  // facilities from refs at run time (an earlier edit may have finished since
+  // the user tapped), identifies stops by facility id, and changes local state
+  // only after the save succeeds and the account is still the one on screen.
 
-    try {
-      // Clone the routes and move the facility
-      const updatedRoutes = optimizationResult.routes.map(route => ({
-        ...route,
-        facilities: [...route.facilities],
-        sequence: [...route.sequence]
-      }));
+  const findFacilityRecordForStop = (stop: { id?: string; name: string }) =>
+    facilitiesStateRef.current.find(facility =>
+      (stop.id && facility.id === stop.id)
+      || (!stop.id && facility.name === stop.name)
+    );
 
-      // Find the facility in the from day
-      const fromRoute = updatedRoutes.find(r => r.day === fromDay);
-      let toRoute = updatedRoutes.find(r => r.day === toDay);
+  const summarizeRoutePlan = (routes: DailyRoute[]): OptimizationResult => ({
+    routes,
+    totalDays: routes.length,
+    totalMiles: routes.reduce((sum, route) => sum + route.totalMiles, 0),
+    totalFacilities: routes.reduce((sum, route) => sum + route.facilities.length, 0),
+    totalDriveTime: routes.reduce((sum, route) => sum + route.totalDriveTime, 0),
+    totalVisitTime: routes.reduce((sum, route) => sum + route.totalVisitTime, 0),
+    totalTime: routes.reduce((sum, route) => sum + route.totalTime, 0),
+  });
 
-      if (!fromRoute) {
-        throw new Error(`Route day ${fromDay} was not found.`);
+  /** Assignments for every stop in the plan; `teamFor` overrides a stop's team. */
+  const buildPlanAssignments = (
+    result: OptimizationResult,
+    teamFor: Map<string, number> = new Map(),
+  ): RouteAssignment[] => result.routes.flatMap(route =>
+    route.facilities.map(routeFacility => {
+      const record = findFacilityRecordForStop(routeFacility);
+      if (!record) {
+        throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
       }
-      if (!toRoute) {
-        const nextDayNumber = Math.max(0, ...updatedRoutes.map(route => route.day)) + 1;
-        if (toDay !== nextDayNumber) {
-          throw new Error(`Route day ${toDay} was not found.`);
-        }
-        toRoute = {
-          day: toDay,
-          facilities: [],
-          sequence: [],
-          totalMiles: 0,
-          totalDriveTime: 0,
-          totalVisitTime: 0,
-          totalTime: 0,
-          startTime: lastUsedSettings.start_time || '08:00',
-          endTime: lastUsedSettings.start_time || '08:00',
-          lastFacilityDepartureTime: lastUsedSettings.start_time || '08:00',
-          segments: [],
-        };
-        updatedRoutes.push(toRoute);
-      }
-
-      // A multi-team route may use a different home base for every day. Capture
-      // each day's team before moving the stop so both rebuilt loops continue
-      // to start and end at the home base the crew actually uses.
-      const fromTeamAssignment = inferRouteTeamAssignment(
-        fromRoute,
-        effectiveUserTeam ?? 1,
-      );
-      const toTeamAssignment = inferRouteTeamAssignment(
-        toRoute,
-        fromTeamAssignment,
-      );
-
-      const facilityToMove = fromRoute.facilities.find(f => f.index === facilityIndex);
-      if (!facilityToMove) {
-        console.error('[Reassign] ERROR: Could not find facility with index', facilityIndex);
-        return false;
-      }
-
-      console.log(`[Reassign] Moving facility "${facilityToMove.name}" (index: ${facilityIndex}) from Day ${fromDay} to Day ${toDay}`);
-
-      // Remove from old day
-      fromRoute.facilities = fromRoute.facilities.filter(f => f.index !== facilityIndex);
-      fromRoute.sequence = fromRoute.sequence.filter(idx => idx !== facilityIndex);
-
-      // Add to new day
-      toRoute.facilities.push(facilityToMove);
-      toRoute.sequence.push(facilityIndex);
-
-      // Re-optimize both affected routes using the correct team home base.
-      if (fromRoute.sequence.length > 0) {
-        const newFromRoute = await rebuildRouteDayForTeam(
-          fromRoute,
-          fromTeamAssignment,
-          lastUsedSettings,
-        );
-
-        const fromIndex = updatedRoutes.findIndex(r => r.day === fromDay);
-        updatedRoutes[fromIndex] = newFromRoute;
-      } else {
-        // Keep empty route to preserve day numbering
-        const emptyRoute: DailyRoute = {
-          day: fromDay,
-          facilities: [],
-          sequence: [],
-          totalMiles: 0,
-          totalDriveTime: 0,
-          totalVisitTime: 0,
-          totalTime: 0,
-          startTime: lastUsedSettings.start_time || '08:00',
-          endTime: lastUsedSettings.start_time || '08:00',
-          lastFacilityDepartureTime: lastUsedSettings.start_time || '08:00',
-          segments: []
-        };
-
-        const fromIndex = updatedRoutes.findIndex(r => r.day === fromDay);
-        updatedRoutes[fromIndex] = emptyRoute;
-      }
-
-      const newToRoute = await rebuildRouteDayForTeam(
-        toRoute,
-        toTeamAssignment,
-        lastUsedSettings,
-      );
-
-      const toIndex = updatedRoutes.findIndex(r => r.day === toDay);
-      updatedRoutes[toIndex] = newToRoute;
-
-      // Ensure routes are sorted by day number
-      updatedRoutes.sort((a, b) => a.day - b.day);
-
-      // Recalculate totals
-      const totalMiles = updatedRoutes.reduce((sum, route) => sum + route.totalMiles, 0);
-      const totalDriveTime = updatedRoutes.reduce((sum, route) => sum + route.totalDriveTime, 0);
-      const totalVisitTime = updatedRoutes.reduce((sum, route) => sum + route.totalVisitTime, 0);
-      const totalTime = updatedRoutes.reduce((sum, route) => sum + route.totalTime, 0);
-      // Count facilities from the route's actual days, NOT from the
-      // account-wide active list. The previous `facilities.filter(...)`
-      // form pulled in the entire account (e.g. 148) and stomped over the
-      // custom-route count (e.g. 15) on every reassign — which then
-      // persisted to the saved route on Save.
-      const totalFacilities = updatedRoutes.reduce((sum, r) => sum + r.facilities.length, 0);
-
-      const newResult: OptimizationResult = {
-        routes: updatedRoutes,
-        totalDays: updatedRoutes.length,
-        totalMiles,
-        totalFacilities,
-        totalDriveTime,
-        totalVisitTime,
-        totalTime,
+      return {
+        facility_id: record.id,
+        day_assignment: route.day,
+        team_assignment: teamFor.get(record.id) ?? (record.team_assignment || 1),
       };
+    }),
+  );
 
-      if (!currentRouteId || !currentAccount) {
-        throw new Error('Save this route before reassigning its stops.');
-      }
-
-      const movedFacilityRecord = facilities.find(f =>
-        (facilityToMove.id && f.id === facilityToMove.id)
-        || (!facilityToMove.id && f.name === facilityToMove.name)
-      );
-      if (!movedFacilityRecord) {
-        throw new Error(`Could not match ${facilityToMove.name} to its facility record.`);
-      }
-      const routeAssignments: RouteAssignment[] = newResult.routes.flatMap(route =>
-        route.facilities.map(routeFacility => {
-          const record = facilities.find(facility =>
-            (routeFacility.id && facility.id === routeFacility.id)
-            || (!routeFacility.id && facility.name === routeFacility.name)
-          );
-          if (!record) {
-            throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
-          }
-          return {
-            facility_id: record.id,
-            day_assignment: route.day,
-            team_assignment:
-              record.id === movedFacilityRecord.id
-                ? toTeamAssignment
-                : record.team_assignment || 1,
-          };
-        })
-      );
-      const planData = routeFacilityIds !== null
-        ? { ...newResult, _routeFacilityIds: routeFacilityIds }
-        : newResult;
-      await persistRoutePlanWithAssignments({
-        result: newResult,
-        planData,
-        settings: lastUsedSettings,
-        assignments: routeAssignments,
-        routePlanId: currentRouteId,
-        routeName: currentRouteName || 'Route',
-      });
-
-      applyRouteAssignmentsLocally(routeAssignments);
-      setOptimizationResult(newResult);
-      setRouteVersion(prev => prev + 1);
-
-      console.log('Route reassignment complete:', {
-        totalDays: newResult.totalDays,
-        affectedDays: [fromDay, toDay],
-        persisted: !!currentRouteId
-      });
-      return true;
-    } catch (err: any) {
-      console.error('Error reassigning facility:', err);
-      setError(err?.message || 'Failed to reassign facility');
-      return false;
-    }
+  /** A day with no stops. Keeps its start time and saved fields, tagged with its team. */
+  const emptyRouteDay = (
+    route: Pick<DailyRoute, 'day'> & Partial<DailyRoute>,
+    teamAssignment: number,
+    settings: UserSettings,
+  ): TeamTaggedDailyRoute => {
+    const startTime = route.startTime || settings.start_time || '08:00';
+    return {
+      ...route,
+      day: route.day,
+      facilities: [],
+      sequence: [],
+      totalMiles: 0,
+      totalDriveTime: 0,
+      totalVisitTime: 0,
+      totalTime: 0,
+      startTime,
+      endTime: startTime,
+      lastFacilityDepartureTime: startTime,
+      segments: [],
+      teamAssignment,
+    };
   };
 
-  const handleBulkReassignFacilities = async (facilityKeys: string[], toDay: number) => {
-    if (!optimizationResult || !homeBase || !lastUsedSettings || facilityKeys.length === 0) return false;
+  /** The route-list's stop list after an edit, saved alongside the plan. */
+  const planDataWithStopList = (result: OptimizationResult, stopList: string[] | null) => (
+    stopList !== null ? { ...result, _routeFacilityIds: stopList } : result
+  );
 
-    try {
-      const selectedFacilityKeys = new Set(facilityKeys);
-      const originalTargetRoute = optimizationResult.routes.find(route => route.day === toDay);
-      const targetTeamAssignment = originalTargetRoute
-        ? inferRouteTeamAssignment(originalTargetRoute, effectiveUserTeam ?? 1)
-        : effectiveUserTeam ?? 1;
-      const teamByOriginalDay = new Map(
-        optimizationResult.routes.map(route => [
-          route.day,
-          inferRouteTeamAssignment(route, targetTeamAssignment),
-        ]),
-      );
+  const handleReassignFacility = async (
+    facilityIndex: number,
+    fromDay: number,
+    toDay: number,
+    facilityId?: string,
+  ): Promise<boolean> => {
+    const outcome = await runRouteEdit(async () => {
+      const basePlan = optimizationResultRef.current;
+      const settings = lastUsedSettings;
+      if (!basePlan || !homeBase || !settings) return false;
 
-      // Clone the routes
-      const updatedRoutes = optimizationResult.routes.map(route => ({
-        ...route,
-        facilities: [...route.facilities],
-        sequence: [...route.sequence]
-      }));
-
-      // Track facilities to move and their original days
-      const facilitiesToMove: Array<{ facility: FacilityWithIndex; fromDay: number }> = [];
-
-      // Remove facilities from their original days
-      updatedRoutes.forEach(route => {
-        const movingFromRoute = route.facilities.filter(facility =>
-          selectedFacilityKeys.has(
-            facility.id ? `id:${facility.id}` : `name:${facility.name}`,
-          )
-        );
-        if (movingFromRoute.length === 0) return;
-
-        const movingIndexes = new Set(movingFromRoute.map(facility => facility.index));
-        movingFromRoute.forEach(facility => {
-          console.log(`[BulkReassign] Found facility "${facility.name}" on Day ${route.day}, will move to Day ${toDay}`);
-          facilitiesToMove.push({ facility, fromDay: route.day });
+      try {
+        if (!currentRouteId || !currentAccount) {
+          throw new Error('Save this route before reassigning its stops.');
+        }
+        // Resolve the stop by facility id (index only as a fallback): an
+        // earlier edit may have renumbered or moved it since the user tapped.
+        const legacyRecord = facilityId
+          ? facilitiesStateRef.current.find(facility => facility.id === facilityId)
+          : undefined;
+        const located = findRouteStop(basePlan.routes, {
+          facilityId,
+          legacyName: legacyRecord?.name,
+          index: facilityIndex,
+          preferDay: fromDay,
         });
-        route.facilities = route.facilities.filter(facility => !movingIndexes.has(facility.index));
-        route.sequence = route.sequence.filter(index => !movingIndexes.has(index));
-      });
-
-      if (facilitiesToMove.length === 0) {
-        throw new Error('None of the selected facilities could be found in this route.');
-      }
-
-      console.log(`[BulkReassign] Moving ${facilitiesToMove.length} facilities to Day ${toDay}:`, facilitiesToMove.map(f => f.facility.name));
-
-      // Add all facilities to the target day
-      let toRoute = updatedRoutes.find(r => r.day === toDay);
-      if (!toRoute) {
-        const nextDayNumber = Math.max(0, ...updatedRoutes.map(route => route.day)) + 1;
-        if (toDay !== nextDayNumber) {
-          throw new Error(`Route day ${toDay} was not found.`);
+        if (!located) {
+          throw new Error('That stop is no longer on this route day. The route list has been refreshed; try again.');
         }
-        toRoute = {
-          day: toDay,
-          facilities: [],
-          sequence: [],
-          totalMiles: 0,
-          totalDriveTime: 0,
-          totalVisitTime: 0,
-          totalTime: 0,
-          startTime: lastUsedSettings.start_time || '08:00',
-          endTime: lastUsedSettings.start_time || '08:00',
-          lastFacilityDepartureTime: lastUsedSettings.start_time || '08:00',
-          segments: [],
+        const actualFromDay = located.route.day;
+        if (actualFromDay === toDay) return true;
+
+        // Clone the routes and move the facility
+        const updatedRoutes: DailyRoute[] = basePlan.routes.map(route => ({
+          ...route,
+          facilities: [...route.facilities],
+          sequence: [...route.sequence],
+        }));
+        const fromPosition = updatedRoutes.findIndex(route => route.day === actualFromDay);
+        const fromRoute = updatedRoutes[fromPosition];
+        let toRoute = updatedRoutes.find(route => route.day === toDay);
+
+        // A multi-team route may use a different home base for every day. Capture
+        // each day's team before moving the stop so both rebuilt loops continue
+        // to start and end at the home base the crew actually uses.
+        const fromTeamAssignment = inferRouteTeamAssignment(
+          located.route,
+          effectiveUserTeam ?? 1,
+        );
+        if (!toRoute) {
+          const nextDayNumber = Math.max(0, ...updatedRoutes.map(route => route.day)) + 1;
+          if (toDay !== nextDayNumber) {
+            throw new Error(`Route day ${toDay} was not found.`);
+          }
+          toRoute = emptyRouteDay({ day: toDay }, fromTeamAssignment, settings);
+          updatedRoutes.push(toRoute);
+        }
+        const toTeamAssignment = toRoute.facilities.length === 0
+          ? (toRoute as TeamTaggedDailyRoute).teamAssignment ?? fromTeamAssignment
+          : inferRouteTeamAssignment(toRoute, fromTeamAssignment);
+
+        const facilityToMove = located.stop;
+        console.log(`[Reassign] Moving facility "${facilityToMove.name}" from Day ${actualFromDay} to Day ${toDay}`);
+
+        // Remove from old day, add to new day (by identity, not index).
+        updatedRoutes[fromPosition] = withoutRouteStop(fromRoute, facilityToMove);
+        toRoute.facilities.push(facilityToMove);
+        toRoute.sequence.push(facilityToMove.index);
+
+        // Re-optimize both affected routes using the correct team home base.
+        const emptiedFrom = updatedRoutes[fromPosition];
+        updatedRoutes[fromPosition] = emptiedFrom.facilities.length > 0
+          ? await rebuildRouteDayForTeam(emptiedFrom, fromTeamAssignment, settings)
+          // Keep the empty day (so day numbers don't shift) and tag it with
+          // its team so that team's view still shows it and can delete it.
+          : emptyRouteDay(emptiedFrom, fromTeamAssignment, settings);
+
+        const toPosition = updatedRoutes.findIndex(route => route.day === toDay);
+        updatedRoutes[toPosition] = await rebuildRouteDayForTeam(
+          updatedRoutes[toPosition],
+          toTeamAssignment,
+          settings,
+        );
+
+        // Ensure routes are sorted by day number
+        updatedRoutes.sort((a, b) => a.day - b.day);
+
+        // Count facilities from the route's actual days, NOT from the
+        // account-wide active list (that once stomped a 15-stop custom route
+        // with the whole account's 148).
+        const newResult = summarizeRoutePlan(updatedRoutes);
+        assertPlanStopsIntact(newResult, basePlan);
+
+        const movedFacilityRecord = findFacilityRecordForStop(facilityToMove);
+        if (!movedFacilityRecord) {
+          throw new Error(`Could not match ${facilityToMove.name} to its facility record.`);
+        }
+        const routeAssignments = buildPlanAssignments(
+          newResult,
+          new Map([[movedFacilityRecord.id, toTeamAssignment]]),
+        );
+        await persistRoutePlanWithAssignments({
+          result: newResult,
+          planData: planDataWithStopList(newResult, routeFacilityIdsRef.current),
+          settings,
+          assignments: routeAssignments,
+          routePlanId: currentRouteId,
+          routeName: currentRouteName || 'Route',
+        });
+        if (!isRenderScopeCurrent()) return false;
+
+        applyRouteAssignmentsLocally(routeAssignments);
+        commitRoutePlan(newResult);
+
+        console.log('Route reassignment complete:', {
+          totalDays: newResult.totalDays,
+          affectedDays: [actualFromDay, toDay],
+        });
+        return true;
+      } catch (err: any) {
+        console.error('Error reassigning facility:', err);
+        if (isRenderScopeCurrent()) setError(err?.message || 'Failed to reassign facility');
+        return false;
+      }
+    });
+    return outcome === true;
+  };
+
+  const handleBulkReassignFacilities = async (facilityKeys: string[], toDay: number): Promise<boolean> => {
+    if (facilityKeys.length === 0) return false;
+    const outcome = await runRouteEdit(async () => {
+      const basePlan = optimizationResultRef.current;
+      const settings = lastUsedSettings;
+      if (!basePlan || !homeBase || !settings) return false;
+
+      try {
+        if (!currentRouteId || !currentAccount) {
+          throw new Error('Save this route before reassigning its stops.');
+        }
+        const selectedFacilityKeys = new Set(facilityKeys);
+        const originalTargetRoute = basePlan.routes.find(route => route.day === toDay) as TeamTaggedDailyRoute | undefined;
+        const targetTeamAssignment = originalTargetRoute
+          ? (originalTargetRoute.facilities.length === 0 && originalTargetRoute.teamAssignment != null
+              ? originalTargetRoute.teamAssignment
+              : inferRouteTeamAssignment(originalTargetRoute, effectiveUserTeam ?? 1))
+          : effectiveUserTeam ?? 1;
+        const teamByOriginalDay = new Map(
+          basePlan.routes.map(route => [
+            route.day,
+            inferRouteTeamAssignment(route, targetTeamAssignment),
+          ]),
+        );
+
+        // Clone the routes
+        const updatedRoutes: DailyRoute[] = basePlan.routes.map(route => ({
+          ...route,
+          facilities: [...route.facilities],
+          sequence: [...route.sequence],
+        }));
+
+        // Track facilities to move and their original days
+        const facilitiesToMove: Array<{ facility: FacilityWithIndex; fromDay: number }> = [];
+
+        // Remove facilities from their original days, by identity (stop
+        // indexes are not unique, so removing by index could take a neighbour).
+        updatedRoutes.forEach((route, position) => {
+          if (route.day === toDay) return;
+          const movingFromRoute = route.facilities.filter(facility =>
+            selectedFacilityKeys.has(routeStopKey(facility)),
+          );
+          if (movingFromRoute.length === 0) return;
+          let remaining = route;
+          movingFromRoute.forEach(facility => {
+            facilitiesToMove.push({ facility, fromDay: route.day });
+            remaining = withoutRouteStop(remaining, facility);
+          });
+          updatedRoutes[position] = remaining;
+        });
+
+        if (facilitiesToMove.length === 0) {
+          const alreadyThere = originalTargetRoute?.facilities.some(facility =>
+            selectedFacilityKeys.has(routeStopKey(facility)),
+          );
+          if (alreadyThere) return true;
+          throw new Error('None of the selected facilities could be found in this route.');
+        }
+
+        console.log(`[BulkReassign] Moving ${facilitiesToMove.length} facilities to Day ${toDay}:`, facilitiesToMove.map(f => f.facility.name));
+
+        // Add all facilities to the target day
+        let toPosition = updatedRoutes.findIndex(route => route.day === toDay);
+        if (toPosition < 0) {
+          const nextDayNumber = Math.max(0, ...updatedRoutes.map(route => route.day)) + 1;
+          if (toDay !== nextDayNumber) {
+            throw new Error(`Route day ${toDay} was not found.`);
+          }
+          updatedRoutes.push(emptyRouteDay({ day: toDay }, targetTeamAssignment, settings));
+          toPosition = updatedRoutes.length - 1;
+        }
+        const toRoute = updatedRoutes[toPosition];
+        updatedRoutes[toPosition] = {
+          ...toRoute,
+          facilities: [...toRoute.facilities, ...facilitiesToMove.map(({ facility }) => facility)],
+          sequence: [...toRoute.sequence, ...facilitiesToMove.map(({ facility }) => facility.index)],
         };
-        updatedRoutes.push(toRoute);
-      }
 
-      facilitiesToMove.forEach(({ facility }) => {
-        toRoute.facilities.push(facility);
-        toRoute.sequence.push(facility.index);
-      });
+        const affectedDays = new Set([toDay, ...facilitiesToMove.map(f => f.fromDay)]);
 
-      const affectedDays = new Set([toDay, ...facilitiesToMove.map(f => f.fromDay)]);
-
-      // Re-optimize all affected routes
-      const routesToKeep: DailyRoute[] = [];
-      for (const route of updatedRoutes) {
-        if (route.sequence.length === 0) {
-          // Skip empty routes
-          continue;
-        }
-
-        if (affectedDays.has(route.day)) {
+        // Re-optimize all affected routes. Days this move emptied are dropped
+        // (as before); other empty days (team placeholders) are kept.
+        const routesToKeep: DailyRoute[] = [];
+        for (const route of updatedRoutes) {
+          if (!affectedDays.has(route.day)) {
+            routesToKeep.push(route);
+            continue;
+          }
+          if (route.facilities.length === 0) continue;
           const routeTeamAssignment = route.day === toDay
             ? targetTeamAssignment
             : teamByOriginalDay.get(route.day) ?? targetTeamAssignment;
-          const newRoute = await rebuildRouteDayForTeam(
+          routesToKeep.push(await rebuildRouteDayForTeam(
             route,
             routeTeamAssignment,
-            lastUsedSettings,
-          );
-          routesToKeep.push(newRoute);
-        } else {
-          routesToKeep.push(route);
+            settings,
+          ));
         }
-      }
 
-      // Renumber days if needed
-      routesToKeep.sort((a, b) => a.day - b.day);
-      routesToKeep.forEach((route, idx) => {
-        route.day = idx + 1;
-      });
+        // Renumber days if needed (spread so day-level fields survive).
+        const renumberedRoutes = routesToKeep
+          .sort((a, b) => a.day - b.day)
+          .map((route, idx) => ({ ...route, day: idx + 1 }));
 
-      // Recalculate totals
-      const totalMiles = routesToKeep.reduce((sum, route) => sum + route.totalMiles, 0);
-      const totalDriveTime = routesToKeep.reduce((sum, route) => sum + route.totalDriveTime, 0);
-      const totalVisitTime = routesToKeep.reduce((sum, route) => sum + route.totalVisitTime, 0);
-      const totalTime = routesToKeep.reduce((sum, route) => sum + route.totalTime, 0);
-      // Count facilities from the route's actual days, not from the
-      // account-wide list (see same fix applied in handleReassignFacility).
-      const totalFacilities = routesToKeep.reduce((sum, r) => sum + r.facilities.length, 0);
+        const newResult = summarizeRoutePlan(renumberedRoutes);
+        assertPlanStopsIntact(newResult, basePlan);
 
-      const newResult: OptimizationResult = {
-        routes: routesToKeep,
-        totalDays: routesToKeep.length,
-        totalMiles,
-        totalFacilities,
-        totalDriveTime,
-        totalVisitTime,
-        totalTime,
-      };
-
-      if (!currentRouteId || !currentAccount) {
-        throw new Error('Save this route before reassigning its stops.');
-      }
-
-      const movedFacilityIds = new Set(facilitiesToMove.map(({ facility: routeFacility }) => {
-        const record = facilities.find(facility =>
-          (routeFacility.id && facility.id === routeFacility.id)
-          || (!routeFacility.id && facility.name === routeFacility.name)
-        );
-        if (!record) {
-          throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
-        }
-        return record.id;
-      }));
-      const routeAssignments: RouteAssignment[] = newResult.routes.flatMap(route =>
-        route.facilities.map(routeFacility => {
-          const record = facilities.find(facility =>
-            (routeFacility.id && facility.id === routeFacility.id)
-            || (!routeFacility.id && facility.name === routeFacility.name)
-          );
+        const movedTeams = new Map<string, number>();
+        facilitiesToMove.forEach(({ facility: routeFacility }) => {
+          const record = findFacilityRecordForStop(routeFacility);
           if (!record) {
             throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
           }
-          return {
-            facility_id: record.id,
-            day_assignment: route.day,
-            team_assignment: movedFacilityIds.has(record.id)
-              ? targetTeamAssignment
-              : record.team_assignment || 1,
-          };
-        })
-      );
-      const planData = routeFacilityIds !== null
-        ? { ...newResult, _routeFacilityIds: routeFacilityIds }
-        : newResult;
-      await persistRoutePlanWithAssignments({
-        result: newResult,
-        planData,
-        settings: lastUsedSettings,
-        assignments: routeAssignments,
-        routePlanId: currentRouteId,
-        routeName: currentRouteName || 'Route',
-      });
+          movedTeams.set(record.id, targetTeamAssignment);
+        });
+        const routeAssignments = buildPlanAssignments(newResult, movedTeams);
+        await persistRoutePlanWithAssignments({
+          result: newResult,
+          planData: planDataWithStopList(newResult, routeFacilityIdsRef.current),
+          settings,
+          assignments: routeAssignments,
+          routePlanId: currentRouteId,
+          routeName: currentRouteName || 'Route',
+        });
+        if (!isRenderScopeCurrent()) return false;
 
-      applyRouteAssignmentsLocally(routeAssignments);
-      setOptimizationResult(newResult);
-      setRouteVersion(prev => prev + 1);
+        applyRouteAssignmentsLocally(routeAssignments);
+        commitRoutePlan(newResult);
 
-      console.log('Bulk reassignment complete:', {
-        totalDays: newResult.totalDays,
-        facilitiesMoved: facilitiesToMove.length,
-        affectedDays: Array.from(affectedDays),
-        persisted: !!currentRouteId
-      });
-      return true;
-    } catch (err: any) {
-      console.error('Error bulk reassigning facilities:', err);
-      setError(err?.message || 'Failed to bulk reassign facilities');
-      return false;
-    }
+        console.log('Bulk reassignment complete:', {
+          totalDays: newResult.totalDays,
+          facilitiesMoved: facilitiesToMove.length,
+          affectedDays: Array.from(affectedDays),
+        });
+        return true;
+      } catch (err: any) {
+        console.error('Error bulk reassigning facilities:', err);
+        if (isRenderScopeCurrent()) setError(err?.message || 'Failed to bulk reassign facilities');
+        return false;
+      }
+    });
+    return outcome === true;
   };
 
   const handleRouteListMoveFacility = async (
@@ -3962,142 +4701,117 @@ function App() {
     fromDay: number,
     toDay: number,
   ): Promise<boolean> => {
-    const route = optimizationResult?.routes.find(candidate => candidate.day === fromDay);
-    const facilityRecord = facilities.find(facility => facility.id === facilityId);
-    const routeFacility = route?.facilities.find(facility =>
-      facility.id
-        ? facility.id === facilityId
-        : facilityRecord?.name === facility.name
-    );
-    if (!routeFacility) {
+    const plan = optimizationResultRef.current;
+    const facilityRecord = facilitiesStateRef.current.find(facility => facility.id === facilityId);
+    const located = plan
+      ? findRouteStop(plan.routes, { facilityId, legacyName: facilityRecord?.name, preferDay: fromDay })
+      : null;
+    if (!located) {
       setError('The selected facility is no longer present on that route day.');
       return false;
     }
-    return handleReassignFacility(routeFacility.index, fromDay, toDay);
+    // handleReassignFacility takes the route-edit lock and re-resolves the
+    // stop by id when it runs.
+    return handleReassignFacility(located.stop.index, located.route.day, toDay, facilityId);
   };
 
-  const handleRemoveFacilityFromRoute = async (facilityIndex: number, fromDay: number) => {
-    if (!optimizationResult || !homeBase || !lastUsedSettings) return false;
+  const handleRemoveFacilityFromRoute = async (
+    facilityIndex: number,
+    fromDay: number,
+    facilityId?: string,
+  ): Promise<boolean> => {
+    const outcome = await runRouteEdit(async () => {
+      const basePlan = optimizationResultRef.current;
+      const settings = lastUsedSettings;
+      if (!basePlan || !homeBase || !settings) return false;
 
-    console.log(`Removing facility ${facilityIndex} from Day ${fromDay} and re-optimizing`);
+      try {
+        const legacyRecord = facilityId
+          ? facilitiesStateRef.current.find(facility => facility.id === facilityId)
+          : undefined;
+        const located = findRouteStop(basePlan.routes, {
+          facilityId,
+          legacyName: legacyRecord?.name,
+          index: facilityIndex,
+          preferDay: fromDay,
+        });
+        if (!located) {
+          throw new Error('The selected facility was not found in this route.');
+        }
+        const routeToUpdate = located.route;
+        const actualDay = routeToUpdate.day;
+        const facilityToRemove = located.stop;
+        console.log(`Removing "${facilityToRemove.name}" from Day ${actualDay} and re-optimizing`);
 
-    try {
-      const routeToUpdate = optimizationResult.routes.find(r => r.day === fromDay);
-      if (!routeToUpdate) {
-        throw new Error(`Route day ${fromDay} was not found.`);
-      }
-      const routeTeamAssignment = inferRouteTeamAssignment(
-        routeToUpdate,
-        effectiveUserTeam ?? 1,
-      );
-
-      const facilityToRemove = routeToUpdate.facilities.find(f => f.index === facilityIndex);
-      if (!facilityToRemove) {
-        throw new Error('The selected facility was not found in this route.');
-      }
-
-      const facilityRecord = facilities.find(f =>
-        (facilityToRemove.id && f.id === facilityToRemove.id)
-        || (!facilityToRemove.id && f.name === facilityToRemove.name)
-      );
-      if (!facilityRecord || !currentAccount || !currentRouteId) {
-        throw new Error('This saved route could not be matched to the facility record.');
-      }
-
-      const updatedFacilities = routeToUpdate.facilities.filter(f => f.index !== facilityIndex);
-      const updatedSequence = routeToUpdate.sequence.filter(idx => idx !== facilityIndex);
-      let updatedRoutes: OptimizationResult['routes'];
-
-      if (updatedFacilities.length === 0) {
-        updatedRoutes = optimizationResult.routes
-          .filter(route => route.day !== fromDay)
-          .sort((a, b) => a.day - b.day)
-          .map((route, index) => ({ ...route, day: index + 1 }));
-      } else {
-        const newRoute = await rebuildRouteDayForTeam(
-          {
-            ...routeToUpdate,
-            facilities: updatedFacilities,
-            sequence: updatedSequence,
-          },
-          routeTeamAssignment,
-          lastUsedSettings,
+        const routeTeamAssignment = inferRouteTeamAssignment(
+          routeToUpdate,
+          effectiveUserTeam ?? 1,
         );
-        updatedRoutes = optimizationResult.routes.map(route =>
-          route.day === fromDay ? newRoute : route
-        );
-      }
+        const facilityRecord = findFacilityRecordForStop(facilityToRemove);
+        if (!facilityRecord || !currentAccount || !currentRouteId) {
+          throw new Error('This saved route could not be matched to the facility record.');
+        }
 
-      const totalMiles = updatedRoutes.reduce((sum, r) => sum + r.totalMiles, 0);
-      const totalDriveTime = updatedRoutes.reduce((sum, r) => sum + r.totalDriveTime, 0);
-      const totalVisitTime = updatedRoutes.reduce((sum, r) => sum + r.totalVisitTime, 0);
-      const totalTime = updatedRoutes.reduce((sum, r) => sum + r.totalTime, 0);
-      const totalFacilities = updatedRoutes.reduce((sum, r) => sum + r.facilities.length, 0);
+        const remainingDay = withoutRouteStop(routeToUpdate, facilityToRemove);
+        let updatedRoutes: DailyRoute[];
 
-      const newResult: OptimizationResult = {
-        routes: updatedRoutes,
-        totalDays: updatedRoutes.length,
-        totalMiles,
-        totalFacilities,
-        totalDriveTime,
-        totalVisitTime,
-        totalTime,
-      };
-
-      const nextRouteFacilityIds = routeFacilityIds !== null
-        ? routeFacilityIds.filter(id => id !== facilityRecord.id)
-        : null;
-      const planData = nextRouteFacilityIds !== null
-        ? { ...newResult, _routeFacilityIds: nextRouteFacilityIds }
-        : newResult;
-      const routeAssignments: RouteAssignment[] = newResult.routes.flatMap(route =>
-        route.facilities.map(routeFacility => {
-          const record = facilities.find(facility =>
-            (routeFacility.id && facility.id === routeFacility.id)
-            || (!routeFacility.id && facility.name === routeFacility.name)
+        if (remainingDay.facilities.length === 0) {
+          updatedRoutes = basePlan.routes
+            .filter(route => route.day !== actualDay)
+            .sort((a, b) => a.day - b.day)
+            .map((route, index) => ({ ...route, day: index + 1 }));
+        } else {
+          const newRoute = await rebuildRouteDayForTeam(
+            remainingDay,
+            routeTeamAssignment,
+            settings,
           );
-          if (!record) {
-            throw new Error(`Could not match ${routeFacility.name} to its facility record.`);
-          }
-          return {
-            facility_id: record.id,
-            day_assignment: route.day,
-            team_assignment: record.team_assignment || 1,
-          };
-        })
-      );
-      routeAssignments.push({
-        facility_id: facilityRecord.id,
-        day_assignment: -2,
-        team_assignment: facilityRecord.team_assignment || 1,
-      });
+          updatedRoutes = basePlan.routes.map(route =>
+            route.day === actualDay ? newRoute : route
+          );
+        }
 
-      await persistRoutePlanWithAssignments({
-        result: newResult,
-        planData,
-        settings: lastUsedSettings,
-        assignments: routeAssignments,
-        routePlanId: currentRouteId,
-        routeName: currentRouteName || 'Route',
-      });
+        const newResult = summarizeRoutePlan(updatedRoutes);
+        assertPlanStopsIntact(newResult, basePlan, -1);
 
-      applyRouteAssignmentsLocally(routeAssignments);
-      setOptimizationResult(newResult);
-      setRouteFacilityIds(nextRouteFacilityIds);
-      setRouteVersion(prev => prev + 1);
+        const currentStopList = routeFacilityIdsRef.current;
+        const nextRouteFacilityIds = currentStopList !== null
+          ? currentStopList.filter(id => id !== facilityRecord.id)
+          : null;
+        const routeAssignments = buildPlanAssignments(newResult);
+        routeAssignments.push({
+          facility_id: facilityRecord.id,
+          day_assignment: -2,
+          team_assignment: facilityRecord.team_assignment || 1,
+        });
 
-      console.log('Facility removed and route re-optimized:', {
-        facilityIndex,
-        day: fromDay,
-        newFacilityCount: updatedFacilities.length,
-        newTotalMiles: newResult.totalMiles
-      });
-      return true;
-    } catch (err: any) {
-      console.error('Error removing facility and re-optimizing:', err);
-      setError(err?.message || 'Failed to remove facility from route');
-      return false;
-    }
+        await persistRoutePlanWithAssignments({
+          result: newResult,
+          planData: planDataWithStopList(newResult, nextRouteFacilityIds),
+          settings,
+          assignments: routeAssignments,
+          routePlanId: currentRouteId,
+          routeName: currentRouteName || 'Route',
+        });
+        if (!isRenderScopeCurrent()) return false;
+
+        applyRouteAssignmentsLocally(routeAssignments);
+        commitRoutePlan(newResult);
+        commitRouteFacilityIds(nextRouteFacilityIds);
+
+        console.log('Facility removed and route re-optimized:', {
+          day: actualDay,
+          newFacilityCount: remainingDay.facilities.length,
+          newTotalMiles: newResult.totalMiles
+        });
+        return true;
+      } catch (err: any) {
+        console.error('Error removing facility and re-optimizing:', err);
+        if (isRenderScopeCurrent()) setError(err?.message || 'Failed to remove facility from route');
+        return false;
+      }
+    });
+    return outcome === true;
   };
 
   /**
@@ -4115,7 +4829,18 @@ function App() {
    * Name-collision handling: if a DIFFERENT row already has this name,
    * confirm overwrite once and replace it.
    */
-  const handleSaveCurrentRoute = async (name: string, mode: 'update' | 'new' = 'update') => {
+  // Saving writes the whole plan, so it waits behind a route change that is
+  // still saving instead of writing the pre-change copy over it.
+  const handleSaveCurrentRoute = async (name: string, mode: 'update' | 'new' = 'update'): Promise<boolean> => (
+    // Not gated up front: "Save as new" needs no confirmed base, and an
+    // update still checks inside (assertRouteBaseVerified).
+    (await runRouteEdit(() => saveCurrentRouteUnlocked(name, mode), { requireConfirmedRoute: false })) === true
+  );
+
+  const saveCurrentRouteUnlocked = async (name: string, mode: 'update' | 'new'): Promise<boolean> => {
+    const optimizationResult = optimizationResultRef.current;
+    const facilities = facilitiesStateRef.current;
+    const routeFacilityIds = routeFacilityIdsRef.current;
     if (!optimizationResult || !currentAccount || !lastUsedSettings || !homeBase) return false;
 
     // No row loaded yet — fall back to inserting a new row even if the
@@ -4125,6 +4850,8 @@ function App() {
       mode === 'update' && currentRouteId ? 'update' : 'new';
 
     try {
+      // Overwriting the loaded row needs the same freshness check as edits.
+      if (effectiveMode === 'update') assertRouteBaseVerified(currentRouteId);
       // Detect name collisions with OTHER rows. In update mode we
       // exclude the currently-loaded id so renaming a route to itself
       // doesn't trip the confirm. In new mode we don't have a current
@@ -4139,6 +4866,7 @@ function App() {
       }
       const { data: existingRoutes, error: checkError } = await collisionQuery;
       if (checkError) throw checkError;
+      if (!isRenderScopeCurrent()) return false;
 
       if (existingRoutes && existingRoutes.length > 1) {
         throw new Error('More than one saved route uses this name. Rename the duplicates before replacing one.');
@@ -4199,6 +4927,9 @@ function App() {
       );
       if (saveError) throw saveError;
       if (!savedRoute?.id) throw new Error('The route save did not return a route ID.');
+      if (!isRenderScopeCurrent()) return false;
+      // The server now holds exactly this plan under this id.
+      verifiedRouteIdRef.current = savedRoute.id;
 
       applyRouteAssignmentsLocally(routeAssignments);
       setCurrentRouteId(savedRoute.id);
@@ -4207,12 +4938,18 @@ function App() {
       return true;
     } catch (err: any) {
       console.error('Error saving route:', err);
-      setError(err?.message || 'Failed to save the route.');
+      if (isRenderScopeCurrent()) setError(err?.message || 'Failed to save the route.');
       return false;
     }
   };
 
   const handleRemoveDeletedFacilities = async () => {
+    await runRouteEdit(removeDeletedFacilitiesUnlocked);
+  };
+
+  const removeDeletedFacilitiesUnlocked = async () => {
+    const optimizationResult = optimizationResultRef.current;
+    const facilities = facilitiesStateRef.current;
     if (!optimizationResult || !currentRouteId || !currentAccount || !lastUsedSettings || !homeBase) {
       setError('The current saved route is not ready to update. Reload it and try again.');
       return;
@@ -4235,24 +4972,24 @@ function App() {
           }
           return Boolean(currentFacility);
         });
-        if (retainedFacilities.length === 0) continue;
-
         if (retainedFacilities.length === route.facilities.length) {
+          // Untouched days (including empty team placeholder days) stay as is.
           rebuiltRoutes.push(route);
           continue;
         }
+        if (retainedFacilities.length === 0) continue;
 
-        const retainedIndexes = new Set(retainedFacilities.map(facility => facility.index));
         const routeTeamAssignment = inferRouteTeamAssignment(
           { ...route, facilities: retainedFacilities },
           effectiveUserTeam ?? 1,
         );
+        // Remove the deleted stops by identity; stop indexes are not unique.
+        let retainedRoute: DailyRoute = route;
+        for (const stop of route.facilities) {
+          if (!retainedFacilities.includes(stop)) retainedRoute = withoutRouteStop(retainedRoute, stop);
+        }
         rebuiltRoutes.push(await rebuildRouteDayForTeam(
-          {
-            ...route,
-            facilities: retainedFacilities,
-            sequence: route.sequence.filter(index => retainedIndexes.has(index)),
-          },
+          retainedRoute,
           routeTeamAssignment,
           lastUsedSettings,
         ));
@@ -4289,8 +5026,9 @@ function App() {
       const remainingFacilityIds = new Set(
         routeAssignments.map(assignment => assignment.facility_id),
       );
-      const nextRouteFacilityIds = routeFacilityIds !== null
-        ? routeFacilityIds.filter(id => remainingFacilityIds.has(id))
+      const currentStopList = routeFacilityIdsRef.current;
+      const nextRouteFacilityIds = currentStopList !== null
+        ? currentStopList.filter(id => remainingFacilityIds.has(id))
         : null;
       const planData = nextRouteFacilityIds !== null
         ? { ...newResult, _routeFacilityIds: nextRouteFacilityIds }
@@ -4304,22 +5042,28 @@ function App() {
         routePlanId: currentRouteId,
         routeName: currentRouteName || 'Route',
       });
+      if (!isRenderScopeCurrent()) return;
 
       applyRouteAssignmentsLocally(routeAssignments);
-      setOptimizationResult(newResult);
-      setRouteFacilityIds(nextRouteFacilityIds);
-      setRouteVersion(prev => prev + 1);
+      commitRoutePlan(newResult);
+      commitRouteFacilityIds(nextRouteFacilityIds);
       setShowDeletedAlert(false);
       setDeletedFacilities([]);
     } catch (err: any) {
       console.error('[RemoveDeleted] Route update failed:', err);
-      setError(err?.message || 'Failed to remove deleted facilities from the route.');
+      if (isRenderScopeCurrent()) setError(err?.message || 'Failed to remove deleted facilities from the route.');
     } finally {
       setIsGenerating(false);
     }
   };
 
+  // Not locked itself: RouteResults calls it inside runRouteEdit.
   const persistRouteListResult = async (editedResult: OptimizationResult): Promise<boolean> => {
+    // Read the latest plan: the list may call this after an earlier save
+    // (or a realtime refresh) has replaced the plan it rendered from.
+    const optimizationResult = optimizationResultRef.current;
+    const facilities = facilitiesStateRef.current;
+    const routeFacilityIds = routeFacilityIdsRef.current;
     if (!optimizationResult || !currentRouteId || !currentAccount || !lastUsedSettings || !homeBase) {
       setError('The current saved route is not ready to update. Reload it and try again.');
       return false;
@@ -4330,9 +5074,12 @@ function App() {
       // numbered days back into the full account plan so a Team 2 edit never
       // drops Team 1's routes from plan_data.
       let nextRoutes = editedResult.routes;
-      if (effectiveUserTeam !== null && filteredOptimizationResult) {
+      const visibleTeamPlan = effectiveUserTeam !== null
+        ? filterOptimizationResultByTeam(optimizationResult, facilities, effectiveUserTeam)
+        : null;
+      if (visibleTeamPlan) {
         const previouslyVisibleDays = new Set(
-          filteredOptimizationResult.routes.map(route => route.day),
+          visibleTeamPlan.routes.map(route => route.day),
         );
         nextRoutes = [
           ...optimizationResult.routes.filter(route => !previouslyVisibleDays.has(route.day)),
@@ -4342,9 +5089,21 @@ function App() {
       // Day numbers are account-wide assignment keys. Compact them only after
       // the edited team view has been merged with every other team, then save
       // every affected facility in the same transaction.
-      nextRoutes = nextRoutes
+      // Stop indexes are renumbered here as well (account position + 1, the
+      // scheme day rebuilds use), with each day's sequence rewritten to match,
+      // so the saved plan never mixes the list's numbering with the map's.
+      nextRoutes = [...nextRoutes]
         .sort((a, b) => a.day - b.day)
-        .map((route, index) => ({ ...route, day: index + 1 }));
+        .map((route, index) => normalizeRouteDayIndexes(
+          { ...route, day: index + 1 },
+          stop => {
+            const recordIndex = facilities.findIndex(facility =>
+              (stop.id && facility.id === stop.id)
+              || (!stop.id && facility.name === stop.name)
+            );
+            return recordIndex >= 0 ? recordIndex + 1 : stop.index;
+          },
+        ));
 
       const nextResult: OptimizationResult = {
         routes: nextRoutes,
@@ -4383,13 +5142,13 @@ function App() {
         routePlanId: currentRouteId,
         routeName: currentRouteName || 'Route',
       });
+      if (!isRenderScopeCurrent()) return false;
       applyRouteAssignmentsLocally(routeAssignments);
-      setOptimizationResult(nextResult);
-      setRouteVersion(previous => previous + 1);
+      commitRoutePlan(nextResult);
       return true;
     } catch (err: any) {
       console.error('[RouteList] Atomic route update failed:', err);
-      setError(err?.message || 'Failed to update the route.');
+      if (isRenderScopeCurrent()) setError(err?.message || 'Failed to update the route.');
       return false;
     }
   };
@@ -4980,7 +5739,6 @@ function App() {
                   <RoutePlanningControls
                     userId={currentAccount.id}
                     onGenerate={handleGenerateRoutes}
-                    onVisitDurationChange={handleUpdateVisitDuration}
                     isGenerating={isGenerating}
                     disabled={!homeBase || facilities.length === 0}
                     lastUsedSettings={lastUsedSettings}
@@ -5187,10 +5945,10 @@ function App() {
                       onMoveFacility={handleRouteListMoveFacility}
                       onMoveFacilities={handleBulkReassignFacilities}
                       onAddFacilitiesToRoute={handleAddFacilitiesToCurrentRoute}
-                      onUpdateResult={(newResult) => {
-                        setOptimizationResult(newResult);
-                        setRouteVersion(prev => prev + 1);
-                      }}
+                      onUpdateResult={commitRoutePlan}
+                      isRouteEditing={isRouteEditing}
+                      runRouteEdit={runRouteEdit}
+                      visitDurationFor={visitDurationFor}
                       onRefresh={async () => {
                         console.log('RouteResults onRefresh called (settings panel)');
                         setTriggerFitBounds(prev => prev + 1);
@@ -5200,6 +5958,7 @@ function App() {
                           .select('*')
                           .eq('account_id', currentAccount.id)
                           .maybeSingle();
+                        if (!isRenderScopeCurrent()) return;
 
                         if (error) {
                           console.error('Error loading settings for refresh:', error);
@@ -5312,6 +6071,8 @@ function App() {
                         onReassignFacility={handleReassignFacility}
                         onBulkReassignFacilities={handleBulkReassignFacilities}
                         onRemoveFacilityFromRoute={handleRemoveFacilityFromRoute}
+                        isRouteEditing={isRouteEditing}
+                        domainRefreshToken={mapDomainRefreshToken}
                         onUpdateRoute={() => setShowRefreshOptions(true)}
                         accountId={currentAccount?.id}
                         settings={lastUsedSettings}
@@ -5338,11 +6099,7 @@ function App() {
                         onEnterFullscreen={() => setIsFullScreenMap(true)}
                         planRouteStopsByFacilityId={planRouteRun.stopsByFacilityId}
                         routeStatusStopsByScope={routeStatusRuns.stopsMapByScope}
-                        routeStatusRunInitialized={{
-                          spcc_inspection: routeStatusRuns.authoritativeByScope.spcc_inspection,
-                          spcc_plan: routeStatusRuns.authoritativeByScope.spcc_plan,
-                          ldar: routeStatusRuns.authoritativeByScope.ldar,
-                        }}
+                        routeStatusRunInitialized={routeStatusRunInitialized}
                         onPlanRouteStopChange={planRouteRun.setFacilityCompleted}
                         planRouteSavingFacilityId={planRouteRun.savingFacilityId}
                       />
@@ -5352,7 +6109,7 @@ function App() {
                     <RouteResults
                       result={filteredOptimizationResult || optimizationResult}
                       settings={lastUsedSettings}
-                      facilities={filteredFacilities.filter(f => f.status !== 'sold')}
+                      facilities={unsoldFilteredFacilities}
                       userId={currentAccount.id}
                       teamNumber={effectiveUserTeam ?? 1}
                       accountId={currentAccount.id}
@@ -5372,10 +6129,10 @@ function App() {
                       onMoveFacility={handleRouteListMoveFacility}
                       onMoveFacilities={handleBulkReassignFacilities}
                       onAddFacilitiesToRoute={handleAddFacilitiesToCurrentRoute}
-                      onUpdateResult={(newResult) => {
-                        setOptimizationResult(newResult);
-                        setRouteVersion(prev => prev + 1);
-                      }}
+                      onUpdateResult={commitRoutePlan}
+                      isRouteEditing={isRouteEditing}
+                      runRouteEdit={runRouteEdit}
+                      visitDurationFor={visitDurationFor}
                       completedVisibility={completedVisibility}
                       onRefresh={async () => {
                         console.log('RouteResults onRefresh called');
@@ -5386,6 +6143,7 @@ function App() {
                           .select('*')
                           .eq('account_id', currentAccount.id)
                           .maybeSingle();
+                        if (!isRenderScopeCurrent()) return;
 
                         if (error) {
                           console.error('Error loading settings for refresh:', error);
@@ -5421,7 +6179,7 @@ function App() {
               )}
                   {isFullScreenMap && (
                     <>
-                      <div className="fixed inset-0 z-[90] overflow-hidden overscroll-none bg-white dark:bg-gray-900">
+                      <div className="fixed inset-0 z-[90] overflow-hidden overscroll-none bg-white dark:bg-gray-900 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
                         {filteredOptimizationResult && (
                           <div className="absolute bottom-0 left-0 right-0 z-[60] pb-[env(safe-area-inset-bottom)]">
                             <div className="bg-white/95 dark:bg-gray-800/95 backdrop-blur-sm border-t border-gray-200 dark:border-gray-700 shadow-lg transition-colors duration-200">
@@ -5473,6 +6231,8 @@ function App() {
                             onReassignFacility={handleReassignFacility}
                             onBulkReassignFacilities={handleBulkReassignFacilities}
                             onRemoveFacilityFromRoute={handleRemoveFacilityFromRoute}
+                            isRouteEditing={isRouteEditing}
+                            domainRefreshToken={mapDomainRefreshToken}
                             onUpdateRoute={() => {
                               exitFullScreenMap();
                               setShowRefreshOptions(true);
@@ -5482,7 +6242,7 @@ function App() {
                             settings={lastUsedSettings}
                             inspections={inspections}
                             completedVisibility={completedVisibility}
-                            facilities={filteredFacilities.filter(f => f.status !== 'sold')}
+                            facilities={unsoldFilteredFacilities}
                             userId={DEMO_USER_ID}
                             teamNumber={effectiveUserTeam ?? 1}
                             onFacilitiesChange={loadData}
@@ -5516,11 +6276,7 @@ function App() {
                             onToggleMarkerScope={() => setShowOnlyRouteFacilities(current => !current)}
                             planRouteStopsByFacilityId={planRouteRun.stopsByFacilityId}
                             routeStatusStopsByScope={routeStatusRuns.stopsMapByScope}
-                            routeStatusRunInitialized={{
-                              spcc_inspection: routeStatusRuns.authoritativeByScope.spcc_inspection,
-                              spcc_plan: routeStatusRuns.authoritativeByScope.spcc_plan,
-                              ldar: routeStatusRuns.authoritativeByScope.ldar,
-                            }}
+                            routeStatusRunInitialized={routeStatusRunInitialized}
                             onPlanRouteStopChange={planRouteRun.setFacilityCompleted}
                             planRouteSavingFacilityId={planRouteRun.savingFacilityId}
                           />
@@ -5537,13 +6293,11 @@ function App() {
             <SurveyMode
               key={`survey-${currentAccount.id}`}
               result={filteredOptimizationResult}
-              facilities={(() => {
-                // We pass the FULL eligible facility list (account-wide, minus
-                // sold) so SurveyMode can render off-route facilities when the
-                // user toggles "Show off-route". The component itself decides
-                // whether to filter to routeFacilityIds based on its toggle.
-                return filteredFacilities.filter(f => f.status !== 'sold');
-              })()}
+              /* We pass the FULL eligible facility list (account-wide, minus
+                 sold) so SurveyMode can render off-route facilities when the
+                 user toggles "Show off-route". The component itself decides
+                 whether to filter to routeFacilityIds based on its toggle. */
+              facilities={unsoldFilteredFacilities}
               routeFacilityIds={
                 routeFacilityIds !== null
                   ? routeFacilityIds
@@ -5564,11 +6318,7 @@ function App() {
               onInspectionRouteStopCompleted={routeStatusRuns.completeInspectionStop}
               onLdarRouteStopCompleted={routeStatusRuns.completeLdarStop}
               routeStatusStopsByScope={routeStatusRuns.stopsMapByScope}
-              routeStatusRunInitialized={{
-                spcc_inspection: routeStatusRuns.authoritativeByScope.spcc_inspection,
-                spcc_plan: routeStatusRuns.authoritativeByScope.spcc_plan,
-                ldar: routeStatusRuns.authoritativeByScope.ldar,
-              }}
+              routeStatusRunInitialized={routeStatusRunInitialized}
               onFacilitiesChange={async () => {
                 const { data: updatedFacilities } = await supabase
                   .from('facilities')
@@ -5583,6 +6333,27 @@ function App() {
               }}
               onShowOnMap={showFacilityOnMap}
             />
+          </div>
+        )}
+
+        {currentView === 'survey' && !filteredOptimizationResult && !isGenerating && (
+          <div className="flex min-h-[60vh] w-full items-center justify-center px-6 py-12">
+            <div className="max-w-sm text-center">
+              <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">No route loaded</h2>
+              <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+                Survey Mode follows a route. Generate one or load a saved route in Route Planning.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.setItem('currentView', 'route-planning');
+                  setCurrentView('route-planning');
+                }}
+                className="mt-5 inline-flex items-center justify-center rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:focus:ring-offset-gray-900"
+              >
+                Go to Route Planning
+              </button>
+            </div>
           </div>
         )}
 
@@ -5615,6 +6386,7 @@ function App() {
                       icon: getSettingsIcon('route-planning'),
                       content: (
                         <RoutePlanningSettings
+                          key={currentAccount.id}
                           accountId={currentAccount.id}
                           authUserId={user?.id || ''}
                           onVisitDurationChange={handleUpdateVisitDuration}
