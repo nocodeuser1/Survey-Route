@@ -264,7 +264,12 @@ export function calculateDayRoute(
   let totalDriveTime = 0;
   let totalVisitTime = 0;
   let currentTime = startTime;
-  const lunchAfterFacility = lunchBreakMinutes > 0 ? Math.floor(sequence.length / 2) : -1;
+  // Lunch goes in after the stop that finishes the first half of the day —
+  // after stop 1 of 2, 2 of 3, 2 of 4, 3 of 5. (It used to be floor(n/2)
+  // here, which put it after stop 3 of 4 and never fit a 2-stop day at all,
+  // so those days quietly left the break out of their hours.) A one-stop day
+  // has no between-stops drive to put it before, so it never gets one.
+  const lunchAfterFacility = lunchBreakMinutes > 0 ? Math.ceil(sequence.length / 2) - 1 : -1;
   let lunchAdded = false;
 
   const driveToFirst = distanceMatrix.distances[homeIndex][sequence[0]] || 0;
@@ -285,7 +290,7 @@ export function calculateDayRoute(
     distance: driveToFirst,
     duration: driveTimeToFirst,
     arrivalTime: currentTime,
-    departureTime: addMinutesToTime(currentTime, firstFacility.visitDuration),
+    departureTime: addMinutesToTime(currentTime, firstFacility.visitDuration || 0),
   });
 
   totalVisitTime += firstFacility.visitDuration || 0;
@@ -320,7 +325,7 @@ export function calculateDayRoute(
       distance,
       duration,
       arrivalTime: currentTime,
-      departureTime: addMinutesToTime(currentTime, toFacility.visitDuration),
+      departureTime: addMinutesToTime(currentTime, toFacility.visitDuration || 0),
     });
 
     totalVisitTime += toFacility.visitDuration || 0;
@@ -405,10 +410,10 @@ export function recalculateRouteTimes(
   // segments[0] is home→first, segments[1..n-1] are between facilities,
   // segments[n] is last→home; facilities[i] is the destination of
   // segments[i]. Lunch placement mirrors calculateDayRoute: before the
-  // between-facility drive at index floor(n/2)+1 (and, like there, a
+  // between-facility drive that leaves stop ceil(n/2) (and, like there, a
   // single-stop day never gets one).
   const facilityCount = route.segments.length - 1;
-  const lunchAfterFacility = lunchBreakMinutes > 0 ? Math.floor(facilityCount / 2) : -1;
+  const lunchAfterFacility = lunchBreakMinutes > 0 ? Math.ceil(facilityCount / 2) - 1 : -1;
   let lunchAdded = false;
   let lastFacilityDepartureTime = route.startTime;
 
