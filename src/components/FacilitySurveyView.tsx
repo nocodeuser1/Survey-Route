@@ -2,11 +2,14 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { Save, CheckCircle, X, Camera, MapPin, Star, Loader2, Trash2, ChevronDown, ClipboardList, Mic } from 'lucide-react';
 import { supabase, Facility, SurveyType, SurveyField, FacilitySurveyData } from '../lib/supabase';
 import HandsFreeMode from './HandsFreeMode';
+import SurveyFieldPhotos from './SurveyFieldPhotos';
 import {
   enqueueFacilitySurveyData,
   isOfflineNow,
   isOfflineOrNetworkError,
+  mergeSurveyDataWithOfflineQueue,
 } from '../lib/offlineSyncEngine';
+import type { SurveyPhotoEntry } from '../lib/surveyDataMerge';
 
 interface FacilitySurveyViewProps {
   facility: Facility;
@@ -42,6 +45,46 @@ export default function FacilitySurveyView({
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const [activeSignatureField, setActiveSignatureField] = useState<string | null>(null);
+
+  // Photos saved on each field (Hands-Free captures). The survey-type list
+  // query leaves photos out to stay small, so they are read here for just
+  // this facility, plus anything still queued offline.
+  const [photosByField, setPhotosByField] = useState<Record<string, SurveyPhotoEntry[]>>({});
+  const [photosReloadKey, setPhotosReloadKey] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    const accountId = facility.account_id || surveyType.account_id || '';
+    void (async () => {
+      let rows: FacilitySurveyData[] = [];
+      if (!isOfflineNow()) {
+        const { data, error: loadError } = await supabase
+          .from('facility_survey_data')
+          .select('id, facility_id, survey_type_id, field_id, photos')
+          .eq('facility_id', facility.id)
+          .eq('survey_type_id', surveyType.id);
+        if (loadError) {
+          console.warn('[FacilitySurveyView] Could not load survey photos:', loadError.message);
+        } else {
+          rows = (data || []) as FacilitySurveyData[];
+        }
+      }
+      try {
+        rows = (await mergeSurveyDataWithOfflineQueue(accountId, rows))
+          .filter(row => row.facility_id === facility.id && row.survey_type_id === surveyType.id);
+      } catch {
+        // offline queue unreadable: show what the server returned
+      }
+      if (cancelled) return;
+      const next: Record<string, SurveyPhotoEntry[]> = {};
+      for (const row of rows) {
+        const photos = Array.isArray(row.photos) ? (row.photos as SurveyPhotoEntry[]) : [];
+        const usable = photos.filter(photo => photo && (photo.path || photo.url));
+        if (usable.length > 0) next[row.field_id] = usable;
+      }
+      setPhotosByField(next);
+    })();
+    return () => { cancelled = true; };
+  }, [facility.id, facility.account_id, surveyType.id, surveyType.account_id, photosReloadKey]);
 
   // Initialize values from existing data
   useEffect(() => {
@@ -589,6 +632,7 @@ export default function FacilitySurveyView({
                   <p className="text-xs text-gray-400 dark:text-gray-500">{field.description}</p>
                 )}
                 {renderField(field)}
+                {photosByField[field.id] && <SurveyFieldPhotos photos={photosByField[field.id]} />}
               </div>
             ))
           )}
@@ -641,9 +685,13 @@ export default function FacilitySurveyView({
           fields={fields}
           existingData={existingData}
           userId={userId}
-          onClose={() => setShowHandsFree(false)}
+          onClose={() => {
+            setShowHandsFree(false);
+            setPhotosReloadKey(key => key + 1);
+          }}
           onSaved={() => {
             setShowHandsFree(false);
+            setPhotosReloadKey(key => key + 1);
             if (onSaved) onSaved();
           }}
         />
