@@ -1046,6 +1046,8 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
 
   const [internalNavigationMode, setInternalNavigationMode] = useState(false);
   const navigationMode = externalNavigationMode !== undefined ? externalNavigationMode : internalNavigationMode;
+  const navigationModeRef = useRef(navigationMode);
+  navigationModeRef.current = navigationMode;
   const [gpsHeading, setGpsHeading] = useState<number | null>(null);
   const [gpsSpeed, setGpsSpeed] = useState<number | null>(null);
   const [estimatedSpeedLimit] = useState<number | null>(null);
@@ -3229,13 +3231,75 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     } | null;
 
     if (closest !== null) {
+      const includeLdar = effectiveKind === 'ldar' || canAccessLdarMode;
+      const isRouteStopCompleted = (rf: { id?: string; name: string; latitude: number; longitude: number }) => {
+        const stopFacility = findCurrentFacilityForRouteStop(rf, facilitiesById, facilities);
+        if (!stopFacility) return false;
+        const facInspections = inspectionsByFacilityId.get(stopFacility.id) || [];
+        const hasCompletedInspection = isFacilityInspectionCurrent(stopFacility, facInspections);
+        const planResult = getSPCCPlanStatus(stopFacility);
+        const hasValidSPCCPlan = planResult.status === 'valid' || planResult.status === 'recertified';
+        const hasCurrentLdar = Boolean(includeLdar && !facilityNeedsLdarAttention(stopFacility));
+        return getRouteStatusRenderModel({
+          surveyTypeKind: effectiveKind,
+          isCurrentRouteStop: true,
+          inspectionRunInitialized: routeStatusRunInitialized?.spcc_inspection ?? false,
+          planRunInitialized: routeStatusRunInitialized?.spcc_plan ?? false,
+          ldarRunInitialized: includeLdar ? (routeStatusRunInitialized?.ldar ?? false) : false,
+          inspectionStop: routeStatusStopsByScope?.spcc_inspection.get(stopFacility.id),
+          planStop:
+            routeStatusStopsByScope?.spcc_plan.get(stopFacility.id) ??
+            planRouteStopsByFacilityId?.get(stopFacility.id),
+          ldarStop: includeLdar ? routeStatusStopsByScope?.ldar?.get(stopFacility.id) : undefined,
+          inspectionComplianceCurrent: hasCompletedInspection,
+          planComplianceCurrent: hasValidSPCCPlan,
+          ldarComplianceCurrent: hasCurrentLdar,
+        }).showRouteCheck;
+      };
+
       const currentDayRoute = result.routes[closest.routeIndex];
+      // Pick the first uncompleted stop on the active day starting from the
+      // closest stop (so starting at Home Base targets Stop 1 rather than
+      // skipping to Stop 2). If all stops from closest onward are completed,
+      // check earlier stops on the active day, then any uncompleted stop on
+      // another day; if everything is completed and the user is parked at
+      // closest (< 150 m), advance to closest + 1.
+      let targetRouteIdx = closest.routeIndex;
+      let targetFacIdx = -1;
 
-      // Get the next facility in the route (skip current, get next one)
-      const nextIndex = closest.facilityIndex + 1;
+      for (let i = closest.facilityIndex; i < currentDayRoute.facilities.length; i++) {
+        if (!isRouteStopCompleted(currentDayRoute.facilities[i])) {
+          targetFacIdx = i;
+          break;
+        }
+      }
+      if (targetFacIdx === -1) {
+        for (let i = 0; i < closest.facilityIndex; i++) {
+          if (!isRouteStopCompleted(currentDayRoute.facilities[i])) {
+            targetFacIdx = i;
+            break;
+          }
+        }
+      }
+      if (targetFacIdx === -1) {
+        for (let rIdx = 0; rIdx < result.routes.length; rIdx++) {
+          const r = result.routes[rIdx];
+          const fIdx = r.facilities.findIndex(rf => !isRouteStopCompleted(rf));
+          if (fIdx !== -1) {
+            targetRouteIdx = rIdx;
+            targetFacIdx = fIdx;
+            break;
+          }
+        }
+      }
+      if (targetFacIdx === -1) {
+        targetRouteIdx = closest.routeIndex;
+        targetFacIdx = closest.distance > 150 ? closest.facilityIndex : closest.facilityIndex + 1;
+      }
 
-      if (nextIndex < currentDayRoute.facilities.length) {
-        const nextRouteFacility = currentDayRoute.facilities[nextIndex];
+      const targetDayRoute = result.routes[targetRouteIdx];
+      if (targetDayRoute && targetFacIdx >= 0 && targetFacIdx < targetDayRoute.facilities.length) {
+        const nextRouteFacility = targetDayRoute.facilities[targetFacIdx];
         const currentNextFacility = findCurrentFacilityForRouteStop(nextRouteFacility, facilitiesById, facilities);
         const currentNextCoords = currentNextFacility ? getCoords(currentNextFacility) : null;
         const distanceToNext = calculateDistance(
@@ -3248,11 +3312,10 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         setNextFacility({
           facility: nextRouteFacility,
           distance: distanceToNext,
-          routeIndex: closest.routeIndex,
-          facilityIndex: nextIndex
+          routeIndex: targetRouteIdx,
+          facilityIndex: targetFacIdx
         });
       } else {
-        // At the last facility of the day
         setNextFacility(null);
       }
     } else {
@@ -3260,14 +3323,14 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     }
   };
 
-  // Update next facility when location changes in navigation mode
+  // Update next facility when location or completion status changes in navigation mode
   useEffect(() => {
     if (navigationMode && userLocation) {
       findNextFacility(userLocation.lat, userLocation.lng);
     } else {
       setNextFacility(null);
     }
-  }, [navigationMode, userLocation, result, facilities]);
+  }, [navigationMode, userLocation, result, facilities, inspections, routeStatusStopsByScope, planRouteStopsByFacilityId, effectiveKind]);
 
   // Apply map rotation based on GPS heading in navigation mode with smooth easing
   useEffect(() => {
@@ -3291,7 +3354,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     const targetBearing = -gpsHeading; // Negative for correct orientation
 
     // Calculate shortest rotation direction
-    let diff = ((targetBearing - currentBearing + 540) % 360) - 180;
+    const diff = ((targetBearing - currentBearing + 540) % 360) - 180;
 
     // Don't animate if change is very small
     if (Math.abs(diff) < 1) return;
@@ -3484,10 +3547,8 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
             const progress = Math.min(elapsed / duration, 1);
             const easedProgress = easeInOutCubic(progress);
 
-            // Calculate shortest path to 0 (north)
-            let diff = -currentBearing;
-            if (diff > 180) diff -= 360;
-            if (diff < -180) diff += 360;
+            // Calculate shortest angular path to 0 (north), safe for any unnormalized bearing
+            const diff = ((((0 - startBearing) % 360) + 540) % 360) - 180;
 
             const newBearing = startBearing + (diff * easedProgress);
             map.setBearing(newBearing);
@@ -3515,9 +3576,9 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
         }
       }
 
-      // Additional safety: Force bearing to 0 after a delay to ensure it sticks
+      // Additional safety: Force bearing to 0 after a delay if still not in navigation mode
       setTimeout(() => {
-        if (mapRef.current && !navigationMode) {
+        if (mapRef.current && !navigationModeRef.current) {
           const m = mapRef.current as any;
           if (m.setBearing) {
             console.log('[Drive Mode] Safety fallback - forcing bearing to 0');

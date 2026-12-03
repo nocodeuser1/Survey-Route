@@ -23,7 +23,7 @@ import {
   formatRecertificationDate,
   buildLocationString,
 } from '../utils/recertificationPDF';
-import { getBermShortLabel } from '../utils/spccPlans';
+import { extractStoragePathFromPublicUrl, getBermShortLabel } from '../utils/spccPlans';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
@@ -252,7 +252,7 @@ export default function RecertificationPagePickerModal({
       //    into the URL won't change to reflect "Renewal" — the
       //    Standardize Plan Filenames tool in account settings handles
       //    one-time naming; recerts just update file content.
-      const storagePath = plan.plan_url.replace(/^.*\/spcc-plans\//, '');
+      const storagePath = extractStoragePathFromPublicUrl(plan.plan_url, 'spcc-plans');
       const { error: uploadErr } = await supabase.storage
         .from('spcc-plans')
         .upload(storagePath, new Blob([merged as BlobPart], { type: 'application/pdf' }), {
@@ -284,6 +284,7 @@ export default function RecertificationPagePickerModal({
             recertification_decision_notes: null,
             recertification_decision_at: null,
             recertification_pdf_generated_at: generatedAt,
+            management_signature_applied_at: null,
             // Advance the workflow off "Awaiting PE Stamp" now that a stamped
             // recertification page is baked in (the original regression this
             // fixed). Capped at 'pe_stamped' — NOT completed_uploaded — because
@@ -302,7 +303,10 @@ export default function RecertificationPagePickerModal({
         // the recertification cycle.
         const { error: planUpdErr } = await supabase
           .from('spcc_plans')
-          .update({ recertification_pdf_generated_at: generatedAt })
+          .update({
+            recertification_pdf_generated_at: generatedAt,
+            management_signature_applied_at: null,
+          })
           .eq('id', plan.id);
         if (planUpdErr) throw planUpdErr;
       }

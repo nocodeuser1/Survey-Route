@@ -36,9 +36,11 @@ export default function SPCCStatusBadge({ facility, showMessage = false, classNa
         <span>{config.label}</span>
         {showMessage && result.daysUntilDue !== null && result.status !== 'valid' && result.status !== 'recertified' && result.status !== 'no_ip_date' && (
           <span className="opacity-75">
-            {result.status === 'no_plan'
+            {result.daysUntilDue === 0
+              ? '(Due today)'
+              : result.daysUntilDue > 0
               ? `(Due in ${formatDayCount(result.daysUntilDue)})`
-              : `(${result.daysUntilDue > 0 ? formatDayCount(result.daysUntilDue) : `${formatDayCount(Math.abs(result.daysUntilDue))} ago`})`
+              : `(${formatDayCount(Math.abs(result.daysUntilDue))} ago)`
             }
           </span>
         )}

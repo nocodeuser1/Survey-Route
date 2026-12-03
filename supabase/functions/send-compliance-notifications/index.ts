@@ -25,10 +25,32 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  if (req.method !== "POST") {
+    return new Response(
+      JSON.stringify({ error: "Method not allowed" }),
+      {
+        status: 405,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      }
+    );
+  }
+
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
+
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader) {
+      return new Response(
+        JSON.stringify({ error: "Missing Authorization header" }),
+        {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        }
+      );
+    }
+    const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
 
     const body: NotificationRequest = await req.json();
 
@@ -42,6 +64,60 @@ Deno.serve(async (req: Request) => {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         }
       );
+    }
+
+    if (bearerToken !== supabaseServiceKey) {
+      const { data: { user: caller }, error: callerErr } = await supabase.auth.getUser(bearerToken);
+      if (callerErr || !caller) {
+        return new Response(
+          JSON.stringify({ error: "Unauthorized" }),
+          {
+            status: 401,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
+      }
+
+      const { data: callerProfile } = await supabase
+        .from("users")
+        .select("id, email, account_users!account_users_user_id_fkey(account_id)")
+        .eq("auth_user_id", caller.id)
+        .maybeSingle();
+
+      let authorized = false;
+      if (callerProfile) {
+        const memberships = (callerProfile.account_users ?? []) as Array<{ account_id: string }>;
+        authorized = memberships.some((m) => m.account_id === accountId);
+        if (!authorized) {
+          const { data: acct } = await supabase
+            .from("accounts")
+            .select("agency_id, agencies!inner(owner_email)")
+            .eq("id", accountId)
+            .maybeSingle();
+          const ownerEmail = (acct?.agencies as { owner_email?: string } | null)?.owner_email;
+          if (ownerEmail && callerProfile.email && ownerEmail.toLowerCase() === callerProfile.email.toLowerCase()) {
+            authorized = true;
+          } else if (acct?.agency_id) {
+            const { data: coOwner } = await supabase
+              .from("agency_co_owners")
+              .select("id")
+              .eq("agency_id", acct.agency_id)
+              .eq("user_id", callerProfile.id)
+              .maybeSingle();
+            authorized = Boolean(coOwner);
+          }
+        }
+      }
+
+      if (!authorized) {
+        return new Response(
+          JSON.stringify({ error: "Forbidden" }),
+          {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          }
+        );
+      }
     }
 
     const { data: preferences, error: prefsError } = await supabase

@@ -421,6 +421,42 @@ Deno.serve(async (req: Request) => {
         continue;
       }
 
+      // Pre-resolve team assignments for team-scoped users once per account.
+      // Note: notification_preferences.user_id references auth.users(id), whereas
+      // account_users.user_id references public.users(id).
+      const teamAuthUserIds = Array.from(
+        new Set(preferences.filter((p) => p.notify_for_team_only && p.user_id).map((p) => String(p.user_id)))
+      );
+      const userTeamMap = new Map<string, string | null>();
+      if (teamAuthUserIds.length > 0) {
+        const { data: profileRows } = await supabase
+          .from("users")
+          .select("id, auth_user_id")
+          .in("auth_user_id", teamAuthUserIds);
+
+        const profileIdToAuthId = new Map<string, string>();
+        for (const pr of profileRows || []) {
+          if (pr.id && pr.auth_user_id) {
+            profileIdToAuthId.set(pr.id, pr.auth_user_id);
+          }
+        }
+
+        if (profileIdToAuthId.size > 0) {
+          const { data: teamRows } = await supabase
+            .from("account_users")
+            .select("user_id, team_assignment")
+            .eq("account_id", account.id)
+            .in("user_id", Array.from(profileIdToAuthId.keys()));
+
+          for (const tr of teamRows || []) {
+            const authId = profileIdToAuthId.get(tr.user_id);
+            if (authId) {
+              userTeamMap.set(authId, tr.team_assignment != null ? String(tr.team_assignment) : null);
+            }
+          }
+        }
+      }
+
       // Fetch Company Notification Settings
       const { data: companySettings } = await supabase
         .from("company_notification_settings")
@@ -458,14 +494,18 @@ Deno.serve(async (req: Request) => {
           let reminderDays: number[] = [];
           if (facility.notification_type === "spcc") {
             if (facility.status === "initial_due") reminderDays = spccCreationReminders;
-            else if (facility.status === "renewal_due") reminderDays = spccRenewalReminders;
             else if (facility.status === "overdue") reminderDays = [1, 7, 14, 30];
+            else reminderDays = spccRenewalReminders;
           } else {
-            reminderDays = inspectionReminders;
+            reminderDays = facility.status === "overdue" ? [1, 7, 14, 30] : inspectionReminders;
           }
 
-          const shouldSendReminder = reminderDays.includes(facility.days_until_due);
+          const effectiveDays =
+            facility.status === "overdue" ? Math.abs(facility.days_until_due) : facility.days_until_due;
+          const shouldSendReminder = reminderDays.includes(effectiveDays);
           if (!shouldSendReminder) continue;
+
+          let cachedFacilityTeam: string | null | undefined = undefined;
 
           for (const pref of preferences) {
             const shouldNotify =
@@ -475,20 +515,17 @@ Deno.serve(async (req: Request) => {
             if (!shouldNotify) continue;
 
             if (pref.notify_for_team_only) {
-              const { data: userTeam } = await supabase
-                .from("account_users")
-                .select("team_assignment")
-                .eq("user_id", pref.user_id)
-                .eq("account_id", account.id)
-                .maybeSingle();
-
-              const { data: facilityData } = await supabase
-                .from("facilities")
-                .select("team_assignment")
-                .eq("id", facility.facility_id)
-                .maybeSingle();
-
-              if (userTeam?.team_assignment !== facilityData?.team_assignment) {
+              if (cachedFacilityTeam === undefined) {
+                const { data: facilityData } = await supabase
+                  .from("facilities")
+                  .select("team_assignment")
+                  .eq("id", facility.facility_id)
+                  .maybeSingle();
+                cachedFacilityTeam =
+                  facilityData?.team_assignment != null ? String(facilityData.team_assignment) : null;
+              }
+              const userTeam = userTeamMap.get(String(pref.user_id)) ?? null;
+              if (userTeam !== cachedFacilityTeam) {
                 continue;
               }
             }
@@ -496,20 +533,56 @@ Deno.serve(async (req: Request) => {
             let subject = "";
             let message = "";
 
-            const daysText = facility.days_until_due === 1 ? "1 day" : `${facility.days_until_due} days`;
-            const dueDateStr = new Date(facility.due_date).toLocaleDateString();
+            const isOverdue = facility.status === "overdue" || facility.days_until_due < 0;
+            const absDays = Math.abs(facility.days_until_due);
+            const daysText = isOverdue
+              ? absDays === 1
+                ? "1 day overdue"
+                : `${absDays} days overdue`
+              : facility.days_until_due === 0
+                ? "Due today"
+                : absDays === 1
+                  ? "1 day"
+                  : `${absDays} days`;
+            const dueDateStr = new Date(`${String(facility.due_date).slice(0, 10)}T12:00:00Z`).toLocaleDateString();
 
             if (facility.notification_type === "spcc") {
-              if (facility.status === "initial_due") {
-                subject = `Action Required: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
-                message = `The initial SPCC plan for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
-              } else if (facility.status === "renewal_due") {
-                subject = `Renewal Reminder: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
-                message = `The SPCC plan renewal for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+              if (isOverdue) {
+                subject = `Overdue Alert: SPCC Plan (${daysText}) - ${facility.facility_name}`;
+                message = `The SPCC plan for ${facility.facility_name} is ${daysText} (due date was ${dueDateStr}).`;
+              } else if (facility.status === "initial_due") {
+                subject =
+                  facility.days_until_due === 0
+                    ? `Action Required: SPCC Plan Due Today - ${facility.facility_name}`
+                    : `Action Required: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
+                message =
+                  facility.days_until_due === 0
+                    ? `The initial SPCC plan for ${facility.facility_name} is due today (${dueDateStr}).`
+                    : `The initial SPCC plan for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+              } else {
+                subject =
+                  facility.days_until_due === 0
+                    ? `Renewal Reminder: SPCC Plan Due Today - ${facility.facility_name}`
+                    : `Renewal Reminder: SPCC Plan Due in ${daysText} - ${facility.facility_name}`;
+                message =
+                  facility.days_until_due === 0
+                    ? `The SPCC plan renewal for ${facility.facility_name} is due today (${dueDateStr}).`
+                    : `The SPCC plan renewal for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
               }
-            } else if (facility.notification_type === "inspection") {
-              subject = `Inspection Reminder: Due in ${daysText} - ${facility.facility_name}`;
-              message = `An annual inspection for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+            } else {
+              if (isOverdue) {
+                subject = `Overdue Alert: Annual Inspection (${daysText}) - ${facility.facility_name}`;
+                message = `An annual inspection for ${facility.facility_name} is ${daysText} (due date was ${dueDateStr}).`;
+              } else {
+                subject =
+                  facility.days_until_due === 0
+                    ? `Inspection Reminder: Due Today - ${facility.facility_name}`
+                    : `Inspection Reminder: Due in ${daysText} - ${facility.facility_name}`;
+                message =
+                  facility.days_until_due === 0
+                    ? `An annual inspection for ${facility.facility_name} is due today (${dueDateStr}).`
+                    : `An annual inspection for ${facility.facility_name} is due in ${daysText} (${dueDateStr}).`;
+              }
             }
 
             const emailHtml = `
@@ -676,20 +749,6 @@ Deno.serve(async (req: Request) => {
           }
         }
 
-        // Pre-fetch team assignments for team-scoped users
-        const teamUsersNeeded = preferences.filter(p => p.notify_for_team_only).map(p => p.user_id);
-        const userTeamMap = new Map<string, string | null>();
-        if (teamUsersNeeded.length > 0) {
-          const { data: teamRows } = await supabase
-            .from("account_users")
-            .select("user_id, team_assignment")
-            .eq("account_id", account.id)
-            .in("user_id", teamUsersNeeded);
-          for (const tr of teamRows || []) {
-            userTeamMap.set(tr.user_id, tr.team_assignment ?? null);
-          }
-        }
-
         // Cache user email lookups per account
         const userEmailCache = new Map<string, string | null>();
 
@@ -701,8 +760,9 @@ Deno.serve(async (req: Request) => {
               continue;
             }
             if (pref.notify_for_team_only && alert.facilityId) {
-              const userTeam = userTeamMap.get(pref.user_id) ?? null;
-              if (userTeam !== alert.teamAssignment) {
+              const userTeam = userTeamMap.get(String(pref.user_id)) ?? null;
+              const alertTeam = alert.teamAssignment != null ? String(alert.teamAssignment) : null;
+              if (userTeam !== alertTeam) {
                 continue;
               }
             }

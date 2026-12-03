@@ -92,19 +92,35 @@ async function verifyFacilityAccess(authUserId: string, facilityId: string): Pro
     .maybeSingle();
   if (!profile) return false;
 
-  if (profile.is_agency_owner) {
-    const { data: acct } = await supabase
-      .from('accounts')
-      .select('agency_id, agencies!inner(owner_email)')
-      .eq('id', accountId)
-      .maybeSingle();
-    if (!acct) return false;
-    // @ts-expect-error nested join shape
-    return profile.email === acct.agencies?.owner_email;
+  const memberships = (profile.account_users ?? []) as Array<{ account_id: string }>;
+  if (memberships.some((m) => m.account_id === accountId)) {
+    return true;
   }
 
-  const memberships = (profile.account_users ?? []) as Array<{ account_id: string }>;
-  return memberships.some((m) => m.account_id === accountId);
+  const { data: acct } = await supabase
+    .from('accounts')
+    .select('agency_id, agencies!inner(owner_email)')
+    .eq('id', accountId)
+    .maybeSingle();
+  if (!acct) return false;
+
+  // @ts-expect-error nested join shape
+  const ownerEmail: string | undefined = acct.agencies?.owner_email;
+  if (ownerEmail && profile.email && ownerEmail.toLowerCase() === profile.email.toLowerCase()) {
+    return true;
+  }
+
+  if (acct.agency_id) {
+    const { data: coOwner } = await supabase
+      .from('agency_co_owners')
+      .select('id')
+      .eq('agency_id', acct.agency_id)
+      .eq('user_id', profile.id)
+      .maybeSingle();
+    if (coOwner) return true;
+  }
+
+  return false;
 }
 
 /**
@@ -469,8 +485,12 @@ Deno.serve(async (req) => {
     });
 
     const candidate = geminiJson?.candidates?.[0];
-    const parts: Array<{ text?: string }> = candidate?.content?.parts ?? [];
-    const fullText = parts.map((p) => p.text ?? '').join('').trim();
+    const parts: Array<{ text?: string; thought?: boolean }> = candidate?.content?.parts ?? [];
+    const fullText = parts
+      .filter((p) => !p.thought)
+      .map((p) => p.text ?? '')
+      .join('')
+      .trim();
     const finishReason: string | undefined = candidate?.finishReason;
     const promptFeedback = geminiJson?.promptFeedback;
 

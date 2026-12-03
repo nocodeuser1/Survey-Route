@@ -6,6 +6,7 @@ import { useState, useEffect } from 'react';
 import { isInspectionValid } from '../utils/inspectionUtils';
 import { getDisplayTimestamp, hasManualTimestamp, validateTimestamp } from '../utils/inspectionTimestamp';
 import { formatInspectionTimestamp } from '../utils/timestampFormatter';
+import { instantToZonedParts, zonedPartsToInstant } from '../utils/dateUtils';
 import { useAuth } from '../contexts/AuthContext';
 import { useAccount } from '../contexts/AccountContext';
 import { readCachedInspectionTemplate } from '../utils/inspectionTemplateCache';
@@ -327,12 +328,9 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
   };
 
   const handleOpenTimestampEditor = () => {
-    const displayDate = new Date(getDisplayTimestamp(localInspection));
-    const dateStr = displayDate.toISOString().split('T')[0];
-    const timeStr = displayDate.toTimeString().slice(0, 5);
-
-    setEditedDate(dateStr);
-    setEditedTime(timeStr);
+    const zoned = instantToZonedParts(getDisplayTimestamp(localInspection));
+    setEditedDate(zoned.date);
+    setEditedTime(zoned.time);
     setShowTimestampEditor(true);
   };
 
@@ -342,7 +340,12 @@ export default function InspectionViewer({ inspection, facility, onClose, onClon
       return;
     }
 
-    const newTimestamp = `${editedDate}T${editedTime}:00`;
+    const instant = zonedPartsToInstant(editedDate, editedTime);
+    if (isNaN(instant.getTime())) {
+      alert('Invalid date or time.');
+      return;
+    }
+    const newTimestamp = instant.toISOString();
 
     if (!validateTimestamp(newTimestamp)) {
       alert('Invalid timestamp. Please ensure the date is not in the future and is valid.');

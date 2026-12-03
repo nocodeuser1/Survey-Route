@@ -47,9 +47,53 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
     };
   };
 
+  const filterRouteForFacilitySet = (
+    route: OptimizationResult['routes'][number],
+    allowedIds: Set<string>,
+    allowedNames: Set<string>,
+  ) => {
+    const matchedFacilities = route.facilities.filter(
+      (rf) => (rf.id && allowedIds.has(rf.id)) || allowedNames.has(rf.name),
+    );
+    if (matchedFacilities.length === 0) return null;
+    const matchedStopIndices = new Set<number>();
+    route.facilities.forEach((rf, idx) => {
+      if ((rf.id && allowedIds.has(rf.id)) || allowedNames.has(rf.name)) {
+        matchedStopIndices.add(idx);
+      }
+    });
+    const matchedSegments = route.segments.filter(
+      (seg, idx) => seg.to === 'Home Base' || matchedStopIndices.has(idx),
+    );
+    return {
+      ...route,
+      facilities: matchedFacilities,
+      segments: matchedSegments,
+    };
+  };
+
   const assignFacilitiesToTeams = () => {
     if (teamSize === 1) {
-      return [{ member: teamMembers[0], facilities: result.routes }];
+      return [{ member: teamMembers[0], routes: result.routes, facilityCount: facilities.length }];
+    }
+
+    const hasExplicitTeamAssignments = facilities.some((f) => f.team_assignment != null && f.team_assignment > 1);
+    if (hasExplicitTeamAssignments) {
+      return teamMembers.map((member) => {
+        const memberFacilities = facilities.filter(
+          (f) => (f.team_assignment || 1) === member.id,
+        );
+        const allowedIds = new Set(memberFacilities.map((f) => f.id));
+        const allowedNames = new Set(memberFacilities.map((f) => f.name));
+        const memberRoutes = result.routes
+          .map((route) => filterRouteForFacilitySet(route, allowedIds, allowedNames))
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        return {
+          member,
+          routes: memberRoutes,
+          facilityCount: memberRoutes.reduce((sum, r) => sum + r.facilities.length, 0),
+        };
+      });
     }
 
     const centroid = calculateCentroid(facilities);
@@ -73,13 +117,12 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
       const memberFacilities = facilitiesWithDirection.filter(
         (f) => f.direction === member.direction
       );
+      const allowedIds = new Set(memberFacilities.map((f) => f.id));
+      const allowedNames = new Set(memberFacilities.map((f) => f.name));
 
-      const memberRoutes = result.routes.map((route) => ({
-        ...route,
-        facilities: route.facilities.filter((rf) =>
-          memberFacilities.some((mf) => mf.name === rf.name)
-        ),
-      })).filter(route => route.facilities.length > 0);
+      const memberRoutes = result.routes
+        .map((route) => filterRouteForFacilitySet(route, allowedIds, allowedNames))
+        .filter((r): r is NonNullable<typeof r> => r !== null);
 
       return {
         member,
@@ -96,12 +139,14 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
       const csv = generateSingleTeamCSV();
       downloadCSV(csv, 'route-plan.csv');
     } else {
+      const hasExplicitTeamAssignments = facilities.some((f) => f.team_assignment != null && f.team_assignment > 1);
       const assignments = assignFacilitiesToTeams();
       assignments.forEach((assignment) => {
         const csv = generateTeamCSV(assignment);
+        const suffix = hasExplicitTeamAssignments ? `team${assignment.member.id}` : `team${assignment.member.id}-${assignment.member.direction}`;
         downloadCSV(
           csv,
-          `route-plan-team${assignment.member.id}-${assignment.member.direction}.csv`
+          `route-plan-${suffix}.csv`
         );
       });
     }
@@ -114,9 +159,13 @@ export default function ExportRoutes({ result, facilities }: ExportRoutesProps) 
 
     routes.forEach((route) => {
       let previousTime = route.startTime;
-      route.segments.forEach((segment, idx) => {
-        const facilityName = segment.to === 'Home Base' ? 'Return Home' : segment.to;
-        const dayStopFacility = `Day ${route.day}-Stop ${idx + 1}-${facilityName}`;
+      let stopNum = 0;
+      route.segments.forEach((segment) => {
+        const isReturnHome = segment.to === 'Home Base';
+        const facilityName = isReturnHome ? 'Return Home' : segment.to;
+        const dayStopFacility = isReturnHome
+          ? `Day ${route.day}-Return-${facilityName}`
+          : `Day ${route.day}-Stop ${++stopNum}-${facilityName}`;
         const timeDiff = calculateTimeDifference(previousTime, segment.arrivalTime);
 
         rows.push([

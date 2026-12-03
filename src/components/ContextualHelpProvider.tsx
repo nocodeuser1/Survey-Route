@@ -430,7 +430,7 @@ export default function ContextualHelpProvider({ children }: { children: ReactNo
         <div
           id={TOOLTIP_ID}
           role="tooltip"
-          className={`fixed z-[10000] w-max max-w-[min(17rem,calc(100vw-1.5rem))] whitespace-normal rounded-lg border border-white/10 bg-gray-900/95 px-2.5 py-1.5 text-xs font-medium leading-snug text-white shadow-xl backdrop-blur-sm dark:bg-gray-700/95 ${
+          className={`fixed z-[2147483000] w-max max-w-[min(17rem,calc(100vw-1.5rem))] whitespace-normal rounded-lg border border-white/10 bg-gray-900/95 px-2.5 py-1.5 text-xs font-medium leading-snug text-white shadow-xl backdrop-blur-sm dark:bg-gray-700/95 ${
             active.align === 'center' ? '-translate-x-1/2 text-center' : 'text-left'
           }`}
           style={{

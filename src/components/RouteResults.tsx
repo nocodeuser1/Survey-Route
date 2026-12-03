@@ -3557,16 +3557,16 @@ export default function RouteResults({ result, settings, facilities, userId, tea
             onClick={() => setShowLoadRoutePopup(false)}
           >
             <div
-              className="bg-white rounded-lg shadow-xl max-w-2xl w-full"
+              className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full transition-colors duration-200"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="p-4 border-b flex items-center justify-between">
+              <div className="p-4 border-b dark:border-gray-700 flex items-center justify-between">
                 <h3 className="text-xl font-bold text-gray-900 dark:text-white">Load Saved Route</h3>
                 <button
                   onClick={() => setShowLoadRoutePopup(false)}
-                  className="p-1 hover:bg-gray-100 rounded transition-colors"
+                  className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors"
                 >
-                  <Undo2 className="w-5 h-5 text-gray-500" />
+                  <Undo2 className="w-5 h-5 text-gray-500 dark:text-gray-400" />
                 </button>
               </div>
               <div className="p-4">
@@ -4064,12 +4064,22 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                               Number(firstFacility.longitude)
                             );
 
-                            // Parse end time
-                            const endHour = lastDepartureTime.includes('PM')
-                              ? parseInt(lastDepartureTime) + (lastDepartureTime.includes('12:') ? 0 : 12)
-                              : parseInt(lastDepartureTime);
-                            const endMinutes = parseInt(lastDepartureTime.split(':')[1] || '0');
-                            const endTimeInMinutes = endHour * 60 + endMinutes;
+                            // Parse end time (supports 24h 'HH:MM' and 12h 'H:MM AM/PM', plus post-midnight wraparound)
+                            const parseClockMinutes = (clock: string): number => {
+                              const upper = clock.trim().toUpperCase();
+                              const isPM = upper.includes('PM');
+                              const isAM = upper.includes('AM');
+                              const clean = upper.replace(/\s*(AM|PM)\s*$/, '');
+                              const [hStr, mStr] = clean.split(':');
+                              let h = parseInt(hStr || '0', 10);
+                              const m = parseInt(mStr || '0', 10);
+                              if (isPM && h < 12) h += 12;
+                              if (isAM && h === 12) h = 0;
+                              return h * 60 + m;
+                            };
+                            const startMinutes = route.startTime ? parseClockMinutes(route.startTime) : 480;
+                            const rawEndMinutes = parseClockMinutes(lastDepartureTime);
+                            const endTimeInMinutes = rawEndMinutes < startMinutes ? rawEndMinutes + 1440 : rawEndMinutes;
 
                             // Apply sunset offset from settings
                             const sunsetOffsetMinutes = settings?.sunset_offset_minutes ?? 0;
@@ -4124,6 +4134,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                     <div className="space-y-3">
                       {route.segments.map((segment, segmentIndex) => ({
                         segment,
+                        stopNumber: segment.to === 'Home Base' ? null : segmentIndex + 1,
                         routeFacility: segment.to === 'Home Base'
                           ? undefined
                           : route.facilities[segmentIndex],
@@ -4135,7 +4146,7 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                         // Filter based on visibility settings and survey type
                         const facilityName = segment.to;
                         return isFacilityVisible(facilityName, routeFacility?.id);
-                      }).map(({ segment, routeFacility }, index) => {
+                      }).map(({ segment, stopNumber, routeFacility }, index) => {
                         // Only the return-home row lacks a facility. The first
                         // stop's row has from === 'Home Base' but its
                         // DESTINATION is a real facility — treating it as a
@@ -4186,13 +4197,11 @@ export default function RouteResults({ result, settings, facilities, userId, tea
                                 />
                               </div>
                             )}
-                            <div className="flex-shrink-0 w-8 h-8 rounded-full bg-blue-100 text-blue-600 flex items-center justify-center text-sm font-semibold">
-                              {segment.from === 'Home Base' ? (
-                                <Navigation className="w-4 h-4" />
-                              ) : segment.to === 'Home Base' ? (
+                            <div className="flex-shrink-0 w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 flex items-center justify-center text-sm font-semibold">
+                              {segment.to === 'Home Base' ? (
                                 <Navigation className="w-4 h-4" />
                               ) : (
-                                index
+                                stopNumber ?? index + 1
                               )}
                             </div>
 
@@ -5795,7 +5804,11 @@ function SaveRouteDialog({ initialName, loadedRouteName, onSave, onCancel }: Sav
             if (e.key === 'Enter') {
               // Enter follows the primary action: Update when a route
               // is loaded (in-place save), Save (new) otherwise.
-              isLoaded ? handleUpdate() : handleSaveAsNew();
+              if (isLoaded) {
+                handleUpdate();
+              } else {
+                handleSaveAsNew();
+              }
             }
           }}
         />

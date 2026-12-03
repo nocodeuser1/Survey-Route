@@ -299,7 +299,7 @@ export default function NavigationSettings({ accountId, authUserId }: Navigation
         </div>
       </div>
 
-      <div className="pt-6 border-t">
+      <div className="pt-6 border-t dark:border-gray-700">
         <button
           onClick={handleSave}
           disabled={isSaving}
@@ -309,7 +309,7 @@ export default function NavigationSettings({ accountId, authUserId }: Navigation
         </button>
 
         {saveMessage && (
-          <p className={`mt-3 text-sm text-center font-medium ${saveMessage.includes('success') ? 'text-green-600' : 'text-red-600'}`}>
+          <p className={`mt-3 text-sm text-center font-medium ${saveMessage.includes('success') ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
             {saveMessage}
           </p>
         )}

@@ -802,7 +802,7 @@ export default function FacilityDetailModal({
     setCreatingFirstBerm(true);
     try {
       const wellIndices: number[] = [];
-      for (let i = 1; i <= 6; i++) {
+      for (let i = 1; i <= 10; i++) {
         if ((facility as any)[`well_name_${i}`]) wellIndices.push(i);
       }
       const { error } = await supabase.from('spcc_plans').insert({
@@ -1431,7 +1431,8 @@ export default function FacilityDetailModal({
       const visitedAt = await saveFieldVisitTime(
         facility.id,
         facility.field_visit_date || parseDateInput(visitDateValue),
-        parsed
+        parsed,
+        accountId || facility.account_id || '',
       );
       if (visitedAt) setLatestVisitAt(visitedAt);
       facility.field_visit_time = parsed;

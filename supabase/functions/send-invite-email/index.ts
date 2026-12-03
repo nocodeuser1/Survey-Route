@@ -143,18 +143,23 @@ Deno.serve(async (req: Request) => {
       .eq("id", invitation.invited_by)
       .maybeSingle();
 
+    const emailCandidates = Array.from(
+      new Set([invitation.email.trim(), invitation.email.trim().toLowerCase()]),
+    );
     const { data: inviteeProfile } = await adminClient
       .from("users")
-      .select("id")
-      .eq("email", invitation.email.toLowerCase())
+      .select("id, auth_user_id")
+      .in("email", emailCandidates)
+      .limit(1)
       .maybeSingle();
 
     let unsubscribeToken: string | null = null;
-    if (inviteeProfile) {
+    if (inviteeProfile?.auth_user_id) {
       const { data: preferences } = await adminClient
         .from("notification_preferences")
         .select("email_unsubscribed, unsubscribe_token")
-        .eq("user_id", inviteeProfile.id)
+        .eq("user_id", inviteeProfile.auth_user_id)
+        .eq("account_id", invitation.account_id)
         .maybeSingle();
 
       if (preferences?.email_unsubscribed) {

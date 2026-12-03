@@ -4,58 +4,93 @@ import { CheckCircle, XCircle, Mail, Settings } from 'lucide-react';
 
 export default function UnsubscribePage() {
   const [searchParams] = useSearchParams();
-  const [status, setStatus] = useState<'loading' | 'success' | 'error' | 'already'>('loading');
-  const [message, setMessage] = useState('');
+  const token = searchParams.get('token') || '';
+  const [status, setStatus] = useState<'confirm' | 'loading' | 'success' | 'error' | 'already'>(() =>
+    token ? 'confirm' : 'error',
+  );
+  const [message, setMessage] = useState(() =>
+    token ? '' : 'Invalid unsubscribe link. The token is missing.',
+  );
 
   useEffect(() => {
-    const token = searchParams.get('token');
-
     if (!token) {
       setStatus('error');
       setMessage('Invalid unsubscribe link. The token is missing.');
-      return;
     }
+  }, [token]);
 
-    const unsubscribe = async () => {
-      try {
-        const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-        const response = await fetch(
-          `${supabaseUrl}/functions/v1/handle-unsubscribe?token=${token}`,
-          {
-            method: 'GET',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-          }
-        );
-
-        const data = await response.json();
-
-        if (response.ok) {
-          if (data.alreadyUnsubscribed) {
-            setStatus('already');
-            setMessage('You have already unsubscribed from email notifications.');
-          } else {
-            setStatus('success');
-            setMessage('You have been successfully unsubscribed from email notifications.');
-          }
-        } else {
-          setStatus('error');
-          setMessage(data.error || 'Failed to unsubscribe. Please try again.');
-        }
-      } catch (error) {
-        console.error('Unsubscribe error:', error);
-        setStatus('error');
-        setMessage('An unexpected error occurred. Please try again later.');
+  const handleConfirmUnsubscribe = async () => {
+    if (!token) return;
+    setStatus('loading');
+    try {
+      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+      const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (anonKey) {
+        headers.apikey = anonKey;
+        headers.Authorization = `Bearer ${anonKey}`;
       }
-    };
+      const response = await fetch(
+        `${supabaseUrl}/functions/v1/handle-unsubscribe?token=${encodeURIComponent(token)}`,
+        {
+          method: 'POST',
+          headers,
+        },
+      );
 
-    unsubscribe();
-  }, [searchParams]);
+      const data = await response.json().catch(() => ({}));
+
+      if (response.ok) {
+        if (data.alreadyUnsubscribed) {
+          setStatus('already');
+          setMessage('You have already unsubscribed from email notifications.');
+        } else {
+          setStatus('success');
+          setMessage('You have been successfully unsubscribed from email notifications.');
+        }
+      } else {
+        setStatus('error');
+        setMessage(data.error || 'Failed to unsubscribe. Please try again.');
+      }
+    } catch (error) {
+      console.error('Unsubscribe error:', error);
+      setStatus('error');
+      setMessage('An unexpected error occurred. Please try again later.');
+    }
+  };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-slate-100 flex items-center justify-center p-4">
       <div className="max-w-md w-full bg-white rounded-lg shadow-lg p-8">
+        {status === 'confirm' && (
+          <div className="text-center">
+            <div className="inline-flex items-center justify-center w-16 h-16 bg-blue-100 rounded-full mb-4">
+              <Mail className="w-10 h-10 text-blue-600" />
+            </div>
+            <h2 className="text-2xl font-bold text-gray-900 mb-2">Unsubscribe from Emails?</h2>
+            <p className="text-gray-600 mb-6">
+              Confirm below to stop receiving automated compliance alerts and invitation emails from Survey-Route.
+            </p>
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={handleConfirmUnsubscribe}
+                className="block w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors"
+              >
+                Confirm Unsubscribe
+              </button>
+              <Link
+                to="/login"
+                className="block w-full py-3 px-4 border border-gray-300 hover:bg-gray-50 text-gray-700 font-medium rounded-lg transition-colors"
+              >
+                Cancel
+              </Link>
+            </div>
+          </div>
+        )}
+
         {status === 'loading' && (
           <div className="text-center">
             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
@@ -132,7 +167,8 @@ export default function UnsubscribePage() {
 
             <div className="space-y-3">
               <button
-                onClick={() => window.location.reload()}
+                type="button"
+                onClick={handleConfirmUnsubscribe}
                 className="block w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg transition-colors"
               >
                 Try Again

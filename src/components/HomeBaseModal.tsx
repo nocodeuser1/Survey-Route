@@ -119,13 +119,16 @@ export default function HomeBaseModal({
 
   useEffect(() => {
     void loadHomeBases();
+    const cancelsRef = locationCancels;
+    const versionsRef = requestVersions;
+    const closeTimerRef = closeTimer;
     return () => {
       const controller = loadAbortRef.current;
       loadAbortRef.current = null;
       controller?.abort();
-      locationCancels.current.forEach(cancel => cancel?.());
-      requestVersions.current = requestVersions.current.map(version => version + 1);
-      clearTimeout(closeTimer.current);
+      cancelsRef.current.forEach(cancel => cancel?.());
+      versionsRef.current = versionsRef.current.map(version => version + 1);
+      clearTimeout(closeTimerRef.current);
     };
   }, [loadHomeBases]);
 
@@ -257,6 +260,19 @@ export default function HomeBaseModal({
         if (!data) throw new Error('The home base was not saved. Please try again.');
         // Keep successful teams available for a retry if another team fails.
         setHomeBases(previous => [...previous.filter(base => base.team_number !== form.teamNumber), data]);
+      }
+      const staleBases = homeBases.filter(base => base.team_number > localTeamCount);
+      if (staleBases.length > 0) {
+        for (const stale of staleBases) {
+          const tbl = supabase.from('home_base') as unknown as {
+            delete?: () => { eq: (k: string, v: unknown) => { eq: (k2: string, v2: unknown) => PromiseLike<{ error: unknown }> } };
+          };
+          if (typeof tbl.delete === 'function') {
+            const { error: deleteErr } = await tbl.delete().eq('id', stale.id).eq('account_id', accountId);
+            if (deleteErr) throw deleteErr;
+          }
+        }
+        setHomeBases(previous => previous.filter(base => base.team_number <= localTeamCount));
       }
       setSaveSuccess(true);
       onTeamCountChange(localTeamCount);

@@ -305,8 +305,23 @@ export default function LDARSourceSelector({
   // =========================================================
   // createPortal + a z-index above FacilityDetailModal's 999999 so this
   // dialog always sits on top of the parent modal it was opened from.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || isSaving) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isSaving, onClose]);
+
   return createPortal(
-    <div className="fixed inset-0 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4" style={{ zIndex: 1000001 }}>
+    <div
+      data-ldar-source-selector="true"
+      className="fixed inset-0 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      style={{ zIndex: 1000005 }}
+    >
       <div
         className={`w-full max-w-4xl max-h-[90vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
           darkMode ? 'bg-gray-900' : 'bg-white'

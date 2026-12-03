@@ -637,9 +637,10 @@ export default function LDARSurveyModal({
       const queueSurveyOffline = async () => {
         const localSurveyId = existingSurvey?.id ?? generateOfflineUuid();
         const nowIso = payload.updated_at;
+        const offlineAuthUid = supabaseUser?.id ?? authUser?.authUserId ?? null;
         const offlineRowPayload = existingSurvey
           ? payload
-          : { ...payload, ...(userId ? { created_by: userId } : {}) };
+          : { ...payload, ...(offlineAuthUid ? { created_by: offlineAuthUid } : {}) };
         const snapshotSurvey: LDARSurvey = {
           ...(offlineRowPayload as unknown as LDARSurvey),
           id: localSurveyId,
@@ -648,7 +649,7 @@ export default function LDARSurveyModal({
         };
         await enqueueLdarSurveySave({
           accountId,
-          userId,
+          userId: offlineAuthUid || userId,
           facilityId: selectedFacilityId,
           facilityName: activeFacility?.name || 'Facility',
           surveyId: localSurveyId,

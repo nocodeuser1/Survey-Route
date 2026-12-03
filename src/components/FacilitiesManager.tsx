@@ -45,11 +45,11 @@ import LDARLeakModal from './LDARLeakModal';
 import LDARBulkActionsModal from './LDARBulkActionsModal';
 import LDARImportModal from './LDARImportModal';
 import { hapticTick } from '../utils/haptics';
-import { isInspectionValid, getFacilityInspectionExpiry, isExternalCompletionCurrent, INSPECTION_COUNTDOWN_DAYS } from '../utils/inspectionUtils';
+import { getFacilityInspectionExpiry, isExternalCompletionCurrent, INSPECTION_COUNTDOWN_DAYS } from '../utils/inspectionUtils';
 import { getSPCCPlanStatus, getSPCCPlanStatusText, formatDayCount, isRecertificationActive } from '../utils/spccStatus';
 import { buildPlanFilename, pickFacilityFilenameName } from '../utils/spccPlans';
 import { getLdarSitePlanState, isLdarSitePlanRequired, buildLdarSitePlanFilename, LDAR_PROXY_NOTE, LDAR_CUTOFF_LABEL, getFacilityLdarCompliance, LDAR_FREQUENCY_LABELS, canUserAccessLdarMode } from '../utils/ldar';
-import { formatDate, nowInAccountTimeZone, parseLocalDate } from '../utils/dateUtils';
+import { formatDate, nowInAccountTimeZone, parseLocalDate, parseDateInput } from '../utils/dateUtils';
 import { ParseResult, ParsedFacility } from '../utils/csvParser';
 import { getCoords } from '../utils/coordinates';
 import { useFacilitiesPreferences } from '../hooks/useFacilitiesPreferences';
@@ -1528,11 +1528,26 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       }
       if (typeof detail.quickFilter === 'string') {
         const qf = detail.quickFilter;
+        const targetMode = detail.mode
+          ? detail.mode
+          : spccMode === 'plan'
+            ? 'spcc_plan'
+            : spccMode === 'inspection'
+              ? 'spcc_inspection'
+              : spccMode === 'ldar'
+                ? 'ldar'
+                : 'all';
         if (['all', 'overdue', 'due_soon', 'leaks', 'current'].includes(qf)) {
           setLdarQuickFilter(qf as any);
         }
         if (['all', 'overdue', 'current'].includes(qf)) {
           setSpccPlanFilter(qf as any);
+        }
+        if (targetMode === 'spcc_inspection') {
+          if (qf === 'all') setStatusFilters([]);
+          else if (qf === 'overdue') setStatusFilters(['overdue', 'expired']);
+          else if (qf === 'due_soon') setStatusFilters(['due_soon', 'expiring']);
+          else if (qf === 'current') setStatusFilters(['inspected']);
         }
       }
       if (typeof detail.invoiceView === 'boolean') {
@@ -2090,8 +2105,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
 
     if (selectedReportType === 'spcc_inspection') {
-      const status = getInspectionStatus(facility);
-      return status === 'inspected' || status === 'expiring';
+      // Show all facilities in Inspections mode so overdue, due-soon, upcoming,
+      // and uninspected pads remain visible and filterable by status.
+      return true;
     }
 
     if (selectedReportType === 'spcc_inspection_internal') {
@@ -2167,7 +2183,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   };
 
   const getFilteredAndSortedFacilities = () => {
-    let filtered = facilities.filter(facility => {
+    const filtered = facilities.filter(facility => {
       const matchesSearch = !searchQuery ||
         facility.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         facility.address?.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -2714,27 +2730,66 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         return;
       }
 
-      if (!mobileEditFormData.latitude || !mobileEditFormData.longitude) {
-        setError('Latitude and longitude are required');
-        return;
+      const rawLat = mobileEditFormData.latitude?.trim() ?? '';
+      const rawLng = mobileEditFormData.longitude?.trim() ?? '';
+      let lat: number | null = null;
+      let lng: number | null = null;
+
+      if (rawLat !== '' || rawLng !== '') {
+        if (rawLat === '' || rawLng === '') {
+          setError('Enter both latitude and longitude, or leave both blank');
+          return;
+        }
+        const parsedLat = parseFloat(rawLat);
+        const parsedLng = parseFloat(rawLng);
+        if (isNaN(parsedLat) || isNaN(parsedLng)) {
+          setError('Invalid coordinates');
+          return;
+        }
+        if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) {
+          setError('Latitude must be between -90 and 90, longitude between -180 and 180');
+          return;
+        }
+        lat = parsedLat;
+        lng = parsedLng;
       }
 
-      const lat = parseFloat(mobileEditFormData.latitude);
-      const lng = parseFloat(mobileEditFormData.longitude);
       const visitDuration = mobileEditFormData.visit_duration ? parseInt(mobileEditFormData.visit_duration) : 30;
 
-      if (isNaN(lat) || isNaN(lng)) {
-        setError('Invalid coordinates');
-        return;
-      }
+      const coordsChanged =
+        lat != null &&
+        lng != null &&
+        (String(lat) !== String(mobileEditingFacility.latitude) ||
+          String(lng) !== String(mobileEditingFacility.longitude));
 
-      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        setError('Latitude must be between -90 and 90, longitude between -180 and 180');
-        return;
-      }
+      // Validate and normalize date inputs so unblurred or malformed dates never crash or throw Postgres 22007
+      const parseOptionalDateField = (val: string | undefined, label: string): string | null | 'INVALID' => {
+        const trimmed = val?.trim() ?? '';
+        if (!trimmed) return null;
+        const iso = parseDateInput(trimmed);
+        if (!iso) {
+          setError(`Invalid ${label} "${trimmed}" — enter MM/DD/YYYY or YYYY-MM-DD`);
+          return 'INVALID';
+        }
+        return iso;
+      };
 
-      const coordsChanged = String(lat) !== String(mobileEditingFacility.latitude) ||
-        String(lng) !== String(mobileEditingFacility.longitude);
+      const normFirstProd = parseOptionalDateField(mobileEditFormData.first_prod_date, 'Initial Production Date');
+      if (normFirstProd === 'INVALID') return;
+      const normManualDue = parseOptionalDateField(mobileEditFormData.spcc_due_date, 'SPCC Due Date');
+      if (normManualDue === 'INVALID') return;
+      const normPeStamp = parseOptionalDateField(mobileEditFormData.spcc_pe_stamp_date, 'PE Stamp Date');
+      if (normPeStamp === 'INVALID') return;
+      const normRecertified = parseOptionalDateField(mobileEditFormData.recertified_date, 'Recertified Date');
+      if (normRecertified === 'INVALID') return;
+      const normCompanySig = parseOptionalDateField(mobileEditFormData.company_signature_date, 'Company Signature Date');
+      if (normCompanySig === 'INVALID') return;
+      const normInitialInsp = parseOptionalDateField(mobileEditFormData.initial_inspection_completed, 'Initial Inspection Date');
+      if (normInitialInsp === 'INVALID') return;
+      const normInspectionDate = parseOptionalDateField(mobileEditFormData.spcc_inspection_date, 'SPCC Inspection Date');
+      if (normInspectionDate === 'INVALID') return;
+      const normSubmittedVisitDate = parseOptionalDateField(mobileEditFormData.field_visit_date, 'Field Visit Date');
+      if (normSubmittedVisitDate === 'INVALID') return;
 
       // Parse numeric fields safely
       const latWellSheet = mobileEditFormData.lat_well_sheet && mobileEditFormData.lat_well_sheet.trim()
@@ -2754,10 +2809,22 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       const bermWidth = mobileEditFormData.berm_width?.trim()
         ? parseFloat(mobileEditFormData.berm_width) : null;
       const photosTaken = mobileEditFormData.photos_taken === 'true';
-      const submittedVisitDate = mobileEditFormData.field_visit_date?.trim() || null;
-      const fieldVisitDate = photosTaken && !mobileEditingFacility.photos_taken && !submittedVisitDate
+      const fieldVisitDate = photosTaken && !mobileEditingFacility.photos_taken && !normSubmittedVisitDate
         ? nowInAccountTimeZone().date
-        : submittedVisitDate;
+        : normSubmittedVisitDate;
+
+      const computedSpccDueDate = (() => {
+        if (normManualDue) return normManualDue;
+        if (normFirstProd) {
+          const d = parseLocalDate(normFirstProd);
+          d.setMonth(d.getMonth() + 6);
+          const y = d.getFullYear();
+          const m = String(d.getMonth() + 1).padStart(2, '0');
+          const day = String(d.getDate()).padStart(2, '0');
+          return `${y}-${m}-${day}`;
+        }
+        return null;
+      })();
 
       const { error: updateError } = await supabase
         .from('facilities')
@@ -2775,10 +2842,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           berm_depth_inches: bermDepth,
           berm_length: bermLength,
           berm_width: bermWidth,
-          initial_inspection_completed: mobileEditFormData.initial_inspection_completed?.trim() || null,
-          spcc_pe_stamp_date: mobileEditFormData.spcc_pe_stamp_date?.trim() || null,
-          company_signature_date: mobileEditFormData.company_signature_date?.trim() || null,
-          recertified_date: mobileEditFormData.recertified_date?.trim() || null,
+          initial_inspection_completed: normInitialInsp,
+          spcc_pe_stamp_date: normPeStamp,
+          company_signature_date: normCompanySig,
+          recertified_date: normRecertified,
           matched_facility_name: mobileEditFormData.matched_facility_name?.trim() || null,
           well_name_1: mobileEditFormData.well_name_1?.trim() || null,
           well_name_2: mobileEditFormData.well_name_2?.trim() || null,
@@ -2803,27 +2870,32 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           api_numbers_combined: mobileEditFormData.api_numbers_combined?.trim() || null,
           lat_well_sheet: latWellSheet,
           long_well_sheet: longWellSheet,
-          first_prod_date: mobileEditFormData.first_prod_date?.trim() || null,
-          // Auto-calculate SPCC due date (first_prod_date + 6 months) if first_prod_date is set
-          // and spcc_due_date wasn't manually overridden
-          spcc_due_date: (() => {
-            const manualDue = mobileEditFormData.spcc_due_date?.trim();
-            const firstProd = mobileEditFormData.first_prod_date?.trim();
-            if (manualDue) return manualDue;
-            if (firstProd) {
-              const d = parseLocalDate(firstProd);
-              d.setMonth(d.getMonth() + 6);
-              return d.toISOString().split('T')[0];
-            }
-            return null;
-          })(),
-          spcc_inspection_date: mobileEditFormData.spcc_inspection_date?.trim() || null,
+          first_prod_date: normFirstProd,
+          spcc_due_date: computedSpccDueDate,
+          spcc_inspection_date: normInspectionDate,
         })
         .eq('id', mobileEditingFacility.id);
 
       if (updateError) {
         console.error('Supabase update error:', updateError);
         throw updateError;
+      }
+
+      // Sync single-berm spcc_plans row so the mirror trigger never overwrites edited SPCC dates/photos
+      const { data: bermPlans } = await supabase
+        .from('spcc_plans')
+        .select('id, berm_index')
+        .eq('facility_id', mobileEditingFacility.id);
+      if (bermPlans && bermPlans.length === 1) {
+        await supabase
+          .from('spcc_plans')
+          .update({
+            pe_stamp_date: normPeStamp,
+            recertified_date: normRecertified,
+            photos_taken: photosTaken,
+            field_visit_date: fieldVisitDate,
+          })
+          .eq('id', bermPlans[0].id);
       }
 
       // Trigger refresh to show updated data immediately
@@ -2844,16 +2916,16 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           county: mobileEditFormData.county?.trim() || null,
           state_code: mobileEditFormData.state_code?.trim().toUpperCase() || null,
           camino_facility_id: mobileEditFormData.camino_facility_id?.trim() || null,
-          photos_taken: mobileEditFormData.photos_taken === 'true',
-          field_visit_date: mobileEditFormData.field_visit_date?.trim() || null,
+          photos_taken: photosTaken,
+          field_visit_date: fieldVisitDate,
           estimated_oil_per_day: estimatedOil,
           berm_depth_inches: bermDepth,
           berm_length: bermLength,
           berm_width: bermWidth,
-          initial_inspection_completed: mobileEditFormData.initial_inspection_completed?.trim() || null,
-          spcc_pe_stamp_date: mobileEditFormData.spcc_pe_stamp_date?.trim() || null,
-          company_signature_date: mobileEditFormData.company_signature_date?.trim() || null,
-          recertified_date: mobileEditFormData.recertified_date?.trim() || null,
+          initial_inspection_completed: normInitialInsp,
+          spcc_pe_stamp_date: normPeStamp,
+          company_signature_date: normCompanySig,
+          recertified_date: normRecertified,
           matched_facility_name: mobileEditFormData.matched_facility_name?.trim() || null,
           well_name_1: mobileEditFormData.well_name_1?.trim() || null,
           well_name_2: mobileEditFormData.well_name_2?.trim() || null,
@@ -2878,14 +2950,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           api_numbers_combined: mobileEditFormData.api_numbers_combined?.trim() || null,
           lat_well_sheet: latWellSheet,
           long_well_sheet: longWellSheet,
-          first_prod_date: mobileEditFormData.first_prod_date?.trim() || null,
-          spcc_inspection_date: mobileEditFormData.spcc_inspection_date?.trim() || null,
+          first_prod_date: normFirstProd,
+          spcc_due_date: computedSpccDueDate,
+          spcc_inspection_date: normInspectionDate,
         });
       }
       
       setMobileEditingFacility(null);
 
-      if (coordsChanged) {
+      if (coordsChanged && lat != null && lng != null) {
         localStorage.setItem('facilities_coords_updated', Date.now().toString());
         // Notify parent to center map on updated facility
         if (onCoordinatesUpdated) {
@@ -3086,11 +3159,24 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         const detailFields = buildDetailFields(parsedFacility);
 
         if (result.isUpdateOnly) {
-          const nameLower = parsedFacility.name.toLowerCase();
-          const match = existingFacilities?.find(existing => {
-            const existingLower = existing.name.toLowerCase();
-            return existingLower === nameLower || existingLower.includes(nameLower) || nameLower.includes(existingLower);
+          const nameLower = parsedFacility.name.trim().toLowerCase();
+          const caminoLower = parsedFacility.camino_facility_id?.trim().toLowerCase() || '';
+          const exactMatch = existingFacilities?.find(existing => {
+            if (existing.name.trim().toLowerCase() === nameLower) return true;
+            if (existing.matched_facility_name && existing.matched_facility_name.trim().toLowerCase() === nameLower) return true;
+            if (caminoLower && existing.camino_facility_id && existing.camino_facility_id.trim().toLowerCase() === caminoLower) return true;
+            return false;
           });
+          let match = exactMatch;
+          if (!match && nameLower.length >= 5) {
+            const fuzzyCandidates = (existingFacilities || []).filter(existing => {
+              const existingLower = existing.name.trim().toLowerCase();
+              return existingLower.includes(nameLower) || nameLower.includes(existingLower);
+            });
+            if (fuzzyCandidates.length === 1) {
+              match = fuzzyCandidates[0];
+            }
+          }
 
           if (match) {
             const { error: updateError } = await supabase
@@ -3502,8 +3588,25 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
     if (columnId === 'inspection_status') {
       const inspection = inspections.get(facility.id);
-      if (!inspection) return 'Pending';
-      return isInspectionValid(inspection) ? 'Inspected' : 'Expired';
+      const expiry = getFacilityInspectionExpiry(facility, inspection);
+      switch (expiry.status) {
+        case 'valid':
+          return isExternalCompletionCurrent(facility, inspection) ? 'SPCC External' : 'Inspected';
+        case 'expiring':
+          return 'Expiring Soon';
+        case 'expired':
+          return 'Expired';
+        case 'initial_overdue':
+          return 'Overdue';
+        case 'initial_due':
+          return 'Due Soon';
+        case 'initial_upcoming':
+          return 'Upcoming';
+        case 'no_ip_date':
+          return 'No IP Date';
+        default:
+          return 'Pending';
+      }
     }
     if (columnId === 'inspection_findings') {
       const insp = inspections.get(facility.id);
@@ -4692,6 +4795,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         return facility.well_name_5 || '-';
       case 'well_name_6':
         return facility.well_name_6 || '-';
+      case 'well_name_7':
+        return facility.well_name_7 || '-';
+      case 'well_name_8':
+        return facility.well_name_8 || '-';
+      case 'well_name_9':
+        return facility.well_name_9 || '-';
+      case 'well_name_10':
+        return facility.well_name_10 || '-';
       case 'well_api_1':
         return facility.well_api_1 || '-';
       case 'well_api_2':
@@ -4704,6 +4815,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         return facility.well_api_5 || '-';
       case 'well_api_6':
         return facility.well_api_6 || '-';
+      case 'well_api_7':
+        return facility.well_api_7 || '-';
+      case 'well_api_8':
+        return facility.well_api_8 || '-';
+      case 'well_api_9':
+        return facility.well_api_9 || '-';
+      case 'well_api_10':
+        return facility.well_api_10 || '-';
       case 'api_numbers_combined':
         return facility.api_numbers_combined || '-';
       case 'lat_well_sheet':

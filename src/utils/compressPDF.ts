@@ -27,7 +27,10 @@
 let mupdfPromise: Promise<typeof import('mupdf')> | null = null;
 async function loadMuPDF() {
   if (!mupdfPromise) {
-    mupdfPromise = import('mupdf');
+    mupdfPromise = import('mupdf').catch(err => {
+      mupdfPromise = null;
+      throw err;
+    });
   }
   return mupdfPromise;
 }
@@ -130,8 +133,16 @@ export async function compressPDF(
             sanitize: true,
             linearize: false,
           });
-          // Copy out of WASM heap before we destroy the document.
-          compressedU8 = new Uint8Array(buf.asUint8Array());
+          // Copy out of WASM heap before destroying both the buffer and document.
+          try {
+            compressedU8 = new Uint8Array(buf.asUint8Array());
+          } finally {
+            try {
+              buf.destroy();
+            } catch {
+              /* ignore */
+            }
+          }
         }
       }
     } finally {

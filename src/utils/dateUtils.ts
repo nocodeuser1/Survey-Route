@@ -48,7 +48,7 @@ export function formatDate(dateStr: string): string {
   const d = new Date(dateStr);
   if (!isNaN(d.getTime())) {
     return d.toLocaleDateString('en-US', {
-      timeZone: APP_TIME_ZONE,
+      timeZone: getAccountTimeZone(),
       year: 'numeric',
       month: 'numeric',
       day: 'numeric',
@@ -59,7 +59,7 @@ export function formatDate(dateStr: string): string {
   return m ? `${parseInt(m[2])}/${parseInt(m[3])}/${m[1]}` : dateStr;
 }
 
-/** Format an ISO timestamp as date + time in Central time
+/** Format an ISO timestamp as date + time in the active account's timezone
  *  (e.g. "6/5/2026, 7:30 PM"). For date-only strings, falls back to
  *  `formatDate`. */
 export function formatDateTime(dateStr: string): string {
@@ -68,7 +68,7 @@ export function formatDateTime(dateStr: string): string {
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return formatDate(dateStr);
   return d.toLocaleString('en-US', {
-    timeZone: APP_TIME_ZONE,
+    timeZone: getAccountTimeZone(),
     year: 'numeric',
     month: 'numeric',
     day: 'numeric',
@@ -89,16 +89,36 @@ export function formatDateTime(dateStr: string): string {
  * tabbing could land you in year 0202.
  */
 
-/** Parse mm/dd/yy or mm/dd/yyyy (/ or - separators) into YYYY-MM-DD, or null. */
+/** Parse mm/dd/yy, mm/dd/yyyy, or yyyy-mm-dd into validated YYYY-MM-DD, or null. */
 export function parseDateInput(input: string): string | null {
   const trimmed = input.trim();
-  const match = trimmed.match(/^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$/);
-  if (!match) return null;
-  const month = parseInt(match[1], 10);
-  const day = parseInt(match[2], 10);
-  let year = parseInt(match[3], 10);
-  if (year < 100) year += 2000; // 2-digit year: 25 -> 2025
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  let year: number;
+  let month: number;
+  let day: number;
+
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    year = parseInt(isoMatch[1], 10);
+    month = parseInt(isoMatch[2], 10);
+    day = parseInt(isoMatch[3], 10);
+  } else {
+    const match = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+    if (!match) return null;
+    month = parseInt(match[1], 10);
+    day = parseInt(match[2], 10);
+    year = parseInt(match[3], 10);
+    if (year < 100) year += 2000; // 2-digit year: 25 -> 2025
+  }
+
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 

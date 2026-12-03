@@ -4,6 +4,8 @@ import { supabase, UserSettings } from '../lib/supabase';
 
 interface RoutePlanningControlsProps {
   userId: string;
+  accountId?: string;
+  authUserId?: string;
   // Awaited so the Generate button stays locked until the run settles.
   onGenerate: (settings: UserSettings) => Promise<unknown> | void;
   /** @deprecated Unused; Default Visit Duration is applied from Route Planning Settings. */
@@ -15,14 +17,18 @@ interface RoutePlanningControlsProps {
 
 export default function RoutePlanningControls({
   userId,
+  accountId,
+  authUserId,
   onGenerate,
   isGenerating,
   disabled = false,
   lastUsedSettings,
 }: RoutePlanningControlsProps) {
+  const effectiveAccountId = accountId || userId;
+  const effectiveAuthUserId = authUserId || userId;
   const [settings, setSettings] = useState<UserSettings>({
     id: '',
-    user_id: userId,
+    user_id: effectiveAuthUserId,
     max_facilities_per_day: 8,
     max_hours_per_day: 8,
     default_visit_duration_minutes: 30,
@@ -50,14 +56,14 @@ export default function RoutePlanningControls({
       setHasSavedSettings(false);
       loadSettings();
     }
-  }, [userId, lastUsedSettings]);
+  }, [effectiveAccountId, lastUsedSettings]);
 
   const loadSettings = async () => {
     try {
       const { data, error } = await supabase
         .from('user_settings')
         .select('*')
-        .eq('account_id', userId)
+        .eq('account_id', effectiveAccountId)
         .maybeSingle();
 
       if (error) throw error;
@@ -70,8 +76,8 @@ export default function RoutePlanningControls({
         setHasSavedSettings(true);
       } else {
         const defaultSettings = {
-          user_id: userId,
-          account_id: userId,
+          user_id: effectiveAuthUserId,
+          account_id: effectiveAccountId,
           max_facilities_per_day: 8,
           max_hours_per_day: 8,
           default_visit_duration_minutes: 30,
@@ -122,7 +128,7 @@ export default function RoutePlanningControls({
       const { data, error } = await supabase
         .from('user_settings')
         .select('*')
-        .eq('account_id', userId)
+        .eq('account_id', effectiveAccountId)
         .abortSignal(controller.signal)
         .maybeSingle();
       if (error || controller.signal.aborted || !data) return null;

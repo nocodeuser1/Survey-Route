@@ -24,11 +24,14 @@ import {
   type Facility,
   type LDARSurveyMethod,
   type LDARSurveyReason,
+  type LDARSurveyFrequency,
   type LDARLeakStatus,
 } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import { toUSStateCode, getUSStateName } from '../utils/usStates';
 import {
+  LDAR_FREQUENCY_DAYS,
+  addDaysToIso,
   calculateStrictestLeakDeadlines,
   estimateLeakEmissions,
   getTodayInAccountTimeZone,
@@ -297,10 +300,20 @@ function parseDateTime(raw: unknown): string | null {
 function mapRegulationCodes(raw: string): string[] {
   const out = new Set<string>();
   const v = raw.toLowerCase();
-  if (/ooooa/.test(v)) out.add('EPA NSPS OOOOa');
-  if (/oooob/.test(v)) out.add('EPA NSPS OOOOb');
-  if (/ooooc/.test(v)) out.add('EPA EG OOOOc');
-  if (/wdeq|wyoming/.test(v)) out.add('WY Chapter 6');
+  if (/ooooa|quad\s*oa/.test(v)) out.add('EPA NSPS OOOOa');
+  if (/oooob|quad\s*ob/.test(v)) out.add('EPA NSPS OOOOb');
+  if (/ooooc|quad\s*oc/.test(v)) out.add('EPA EG OOOOc');
+  if (/\boooo\b|quad\s*o\b/.test(v)) out.add('EPA NSPS OOOO');
+  if (/appendix\s*k/.test(v)) out.add('EPA Appendix K');
+  if (/subpart\s*w|98\s*subpart\s*w/.test(v)) out.add('EPA Subpart W');
+  if (/252\s*:\s*100|odeq|oklahoma\s+deq/.test(v)) out.add('OK OAC 252:100');
+  if (/reg(?:ulation)?\s*7|cdphe|colorado/.test(v)) out.add('CO Reg 7');
+  if (/20\.2\.50|part\s*50|nmed/.test(v)) out.add('NM NMED Part 50');
+  if (/19\.15\.27|rule\s*27|emnrd|\bocd\b/.test(v)) out.add('NM OCD Rule 27');
+  if (/30\s*tac\s*115|chapter\s*115|tceq/.test(v)) out.add('TX 30 TAC 115');
+  if (/wdeq|wyoming|chapter\s*6/.test(v)) out.add('WY Chapter 6');
+  if (/gp-?5/.test(v)) out.add('PA GP-5 / GP-5A');
+  if (/r307-?509|utah/.test(v)) out.add('UT R307-509');
   return Array.from(out);
 }
 
@@ -1372,6 +1385,17 @@ export default function LDARImportModal({
               status: r.status || null,
             }));
           }
+          const scheduleRecompute: Record<string, unknown> = {};
+          if (frequency) {
+            if (frequency === 'exempt') {
+              scheduleRecompute.ldar_next_survey_due = null;
+              scheduleRecompute.ldar_earliest_window_date = null;
+            } else if (target?.ldar_last_survey_date && frequency in LDAR_FREQUENCY_DAYS) {
+              const cfg = LDAR_FREQUENCY_DAYS[frequency as Exclude<LDARSurveyFrequency, 'exempt'>];
+              scheduleRecompute.ldar_next_survey_due = addDaysToIso(target.ldar_last_survey_date, cfg.dueDays);
+              scheduleRecompute.ldar_earliest_window_date = addDaysToIso(target.ldar_last_survey_date, cfg.windowOpenDays);
+            }
+          }
           return {
             ...primary.base,
             ldar_external_id: primary.ltpId || target?.ldar_external_id || null,
@@ -1379,6 +1403,7 @@ export default function LDARImportModal({
             ldar_source_metadata: metadata,
             ...(regs.length ? { ldar_applicable_regulations: regs } : {}),
             ...(frequency ? { ldar_survey_frequency: frequency } : {}),
+            ...scheduleRecompute,
             ...(methods.length && methods.every(m => m === 'AVO')
               ? { ldar_primary_method: 'AVO' }
               : methods.length

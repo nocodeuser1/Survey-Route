@@ -346,7 +346,7 @@ export function evaluateRule(facility: Facility, rule: CustomRule, fields: Custo
   if (!field) return true;
   const op = findOperator(field, rule.operatorId);
   if (!op) return true;
-  if (field.group === 'checklist' && op.needsValue && (rule.value == null || rule.value === '')) return true;
+  if (op.needsValue && (rule.value == null || rule.value === '')) return true;
 
   // -- Field-specific predicates that don't fit the simple getValue model.
 

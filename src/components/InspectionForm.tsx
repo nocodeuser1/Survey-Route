@@ -901,10 +901,10 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         // Convert image to JPEG for consistent handling (especially for HEIC/HEIF from iPhone)
         let processedFile: File | Blob = file;
 
+        const imageUrl = URL.createObjectURL(file);
         try {
           // Create an image element to load the file
           const img = new Image();
-          const imageUrl = URL.createObjectURL(file);
 
           await new Promise((resolve, reject) => {
             img.onload = resolve;
@@ -948,10 +948,10 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
               console.log('[Photo Upload] Converted to JPEG, size:', blob.size);
             }
           }
-
-          URL.revokeObjectURL(imageUrl);
         } catch (conversionError) {
           console.warn('[Photo Upload] Image conversion failed, using original file:', conversionError);
+        } finally {
+          URL.revokeObjectURL(imageUrl);
         }
 
         if (processedFile.size > 5 * 1024 * 1024) {
@@ -1042,7 +1042,7 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
         // now rather than at the next autosave so a closed form can't drop it.
         if (eventId) {
           const updatedAt = new Date().toISOString();
-          if (isOfflineNow()) {
+          const queueEventClaimOffline = async () => {
             const effectiveAccountId = accountId || userId;
             const author = inspectionAuthorship(
               existingInspection.status,
@@ -1077,12 +1077,23 @@ export default function InspectionForm({ facility, userId, teamNumber, onSaved, 
               snapshotInspection: snapshot,
               status: existingInspection.status,
             });
+          };
+          if (isOfflineNow()) {
+            await queueEventClaimOffline();
           } else {
-            const { error: linkError } = await supabase
-              .from('inspections')
-              .update({ responses: next, updated_at: updatedAt })
-              .eq('id', existingInspection.id);
-            if (linkError) console.error('[Photo Upload] Could not save event photos:', linkError);
+            try {
+              const { error: linkError } = await supabase
+                .from('inspections')
+                .update({ responses: next, updated_at: updatedAt })
+                .eq('id', existingInspection.id);
+              if (linkError) throw linkError;
+            } catch (linkErr) {
+              if (isOfflineOrNetworkError(linkErr)) {
+                await queueEventClaimOffline();
+              } else {
+                console.error('[Photo Upload] Could not save event photos:', linkErr);
+              }
+            }
           }
         }
       } else {

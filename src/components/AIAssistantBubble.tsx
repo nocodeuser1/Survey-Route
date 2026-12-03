@@ -74,12 +74,18 @@ interface ChatSession {
   messages: ChatMessage[];
 }
 
-const HISTORY_KEY = 'ai-assistant-history-v1';
+const HISTORY_KEY_PREFIX = 'ai-assistant-history-v1';
 const HISTORY_MAX = 2;
 
-function loadHistory(): ChatSession[] {
+function getHistoryStorageKey(accountId?: string | null): string | null {
+  return accountId ? `${HISTORY_KEY_PREFIX}:${accountId}` : null;
+}
+
+function loadHistory(accountId?: string | null): ChatSession[] {
   try {
-    const raw = localStorage.getItem(HISTORY_KEY);
+    const key = getHistoryStorageKey(accountId);
+    if (!key) return [];
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -98,9 +104,11 @@ function loadHistory(): ChatSession[] {
   }
 }
 
-function saveHistory(history: ChatSession[]) {
+function saveHistory(accountId: string | null | undefined, history: ChatSession[]) {
   try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, HISTORY_MAX)));
+    const key = getHistoryStorageKey(accountId);
+    if (!key) return;
+    localStorage.setItem(key, JSON.stringify(history.slice(0, HISTORY_MAX)));
   } catch {
     /* ignore quota errors */
   }
@@ -208,11 +216,17 @@ export default function AIAssistantBubble({
     }
   });
 
-  // Restore or switch active session messages when the active account changes
+  // Restore or switch active session messages & history when the active account changes
   const prevAccountIdRef = useRef<string | undefined>(currentAccount?.id);
   useEffect(() => {
     if (prevAccountIdRef.current === currentAccount?.id) return;
     prevAccountIdRef.current = currentAccount?.id;
+    // Cancel any in-flight stream belonging to the previous account
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setIsStreaming(false);
+    setError(null);
+    setHistory(loadHistory(currentAccount?.id));
     try {
       if (!currentAccount?.id) {
         setMessages([]);
@@ -476,12 +490,13 @@ export default function AIAssistantBubble({
         throw new Error('The assistant returned no response. Please try again or switch models.');
       }
     } catch (err) {
-      if ((err as Error).name === 'AbortError') {
+      let caughtErr: unknown = err;
+      if ((caughtErr as Error).name === 'AbortError') {
         if (!didTimeOut) return; // user cancelled via X — silent
         // Fall through with a timeout message so the user sees why.
-        err = new Error('The assistant timed out after 75s. Try again — Flash should be much faster.');
+        caughtErr = new Error('The assistant timed out after 75s. Try again — Flash should be much faster.');
       }
-      let msg = err instanceof Error ? err.message : 'Something went wrong';
+      let msg = caughtErr instanceof Error ? caughtErr.message : 'Something went wrong';
       // The browser surfaces network-level fetch failures as "Failed to fetch".
       // That happens before any HTTP response — usually because the function
       // isn't deployed, GEMINI_API_KEY isn't set, or CORS preflight failed.
@@ -489,10 +504,21 @@ export default function AIAssistantBubble({
       if (msg === 'Failed to fetch') {
         msg = "Couldn't reach the assistant service. Make sure the ai-assistant Edge Function is deployed and GEMINI_API_KEY is set in Supabase secrets.";
       }
-      console.error('[AIAssistant] Request failed:', err);
+      console.error('[AIAssistant] Request failed:', caughtErr);
       setError(msg);
-      // Drop the empty assistant placeholder we optimistically added.
-      setMessages((prev) => prev.filter((m, i) => !(i === prev.length - 1 && m.role === 'assistant' && !m.content)));
+      // Drop the empty assistant placeholder only if no text, tool badges, or UI actions arrived.
+      setMessages((prev) =>
+        prev.filter(
+          (m, i) =>
+            !(
+              i === prev.length - 1 &&
+              m.role === 'assistant' &&
+              !m.content &&
+              !m.toolBadges?.length &&
+              !m.uiActions?.length
+            ),
+        ),
+      );
     } finally {
       setIsStreaming(false);
       abortRef.current = null;
@@ -509,7 +535,7 @@ export default function AIAssistantBubble({
   // user can pop back to them after starting a new chat. handleClear and
   // loadSession both archive the current chat (if non-empty) before
   // discarding/replacing it.
-  const [history, setHistory] = useState<ChatSession[]>(() => loadHistory());
+  const [history, setHistory] = useState<ChatSession[]>(() => loadHistory(currentAccount?.id));
   const [showHistory, setShowHistory] = useState(false);
   const historyMenuRef = useRef<HTMLDivElement>(null);
 
@@ -542,7 +568,7 @@ export default function AIAssistantBubble({
     };
     const next = [session, ...history].slice(0, HISTORY_MAX);
     setHistory(next);
-    saveHistory(next);
+    saveHistory(currentAccount?.id, next);
     return next;
   };
 
@@ -554,7 +580,7 @@ export default function AIAssistantBubble({
     // Drop the loaded session from history — it's now the active chat.
     const next = archived.filter((s) => s.id !== sessionId);
     setHistory(next);
-    saveHistory(next);
+    saveHistory(currentAccount?.id, next);
     setMessages(target.messages);
     setError(null);
     setInput('');

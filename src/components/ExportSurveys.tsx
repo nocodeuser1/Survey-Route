@@ -66,10 +66,10 @@ export default function ExportSurveys({
 
       setInspections(data || []);
 
-      // Extract unique years from inspections
+      // Extract unique years from inspections (honoring manual_timestamp override)
       const years = new Set<number>();
       data?.forEach(inspection => {
-        const year = new Date(inspection.conducted_at).getFullYear();
+        const year = new Date(inspection.manual_timestamp || inspection.conducted_at).getFullYear();
         years.add(year);
       });
       setAvailableYears(Array.from(years).sort((a, b) => b - a));
@@ -84,7 +84,7 @@ export default function ExportSurveys({
     if (selectedYear === 'all') return inspections;
 
     return inspections.filter(inspection => {
-      const year = new Date(inspection.conducted_at).getFullYear();
+      const year = new Date(inspection.manual_timestamp || inspection.conducted_at).getFullYear();
       return year === selectedYear;
     });
   };
@@ -158,14 +158,14 @@ export default function ExportSurveys({
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[60] p-4 overflow-y-auto">
-      <div className="bg-white rounded-lg shadow-xl max-w-2xl w-full my-8">
-        <div className="p-4 border-b flex items-center justify-between">
-          <h3 className="text-xl font-bold text-gray-900">Export Inspection Reports</h3>
+      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-2xl w-full my-8">
+        <div className="p-4 border-b dark:border-gray-700 flex items-center justify-between">
+          <h3 className="text-xl font-bold text-gray-900 dark:text-white">Export Inspection Reports</h3>
           <button
             onClick={onClose}
-            className="p-1 hover:bg-gray-100 rounded transition-colors"
+            className="p-1 hover:bg-gray-100 dark:hover:bg-gray-700 rounded transition-colors"
           >
-            <X className="w-5 h-5 text-gray-500" />
+            <X className="w-5 h-5 text-gray-500 dark:text-gray-400" />
           </button>
         </div>
 
@@ -173,15 +173,15 @@ export default function ExportSurveys({
           {loading ? (
             <div className="text-center py-8">
               <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-              <p className="mt-4 text-gray-600">Loading inspections...</p>
+              <p className="mt-4 text-gray-600 dark:text-gray-300">Loading inspections...</p>
             </div>
           ) : (
             <>
               <div className="mb-6">
-                <p className="text-sm text-gray-600 mb-2">
+                <p className="text-sm text-gray-600 dark:text-gray-300 mb-2">
                   {facilityIds.length} {facilityIds.length === 1 ? 'facility' : 'facilities'} selected
                 </p>
-                <p className="text-sm text-gray-600">
+                <p className="text-sm text-gray-600 dark:text-gray-300">
                   {inspections.length} total {inspections.length === 1 ? 'inspection' : 'inspections'} found
                 </p>
               </div>
@@ -195,12 +195,12 @@ export default function ExportSurveys({
                     <select
                       value={selectedYear}
                       onChange={(e) => setSelectedYear(e.target.value === 'all' ? 'all' : parseInt(e.target.value))}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                     >
                       <option value="all">All Years ({inspections.length} inspections)</option>
                       {availableYears.map(year => {
                         const yearCount = inspections.filter(i =>
-                          new Date(i.conducted_at).getFullYear() === year
+                          new Date(i.manual_timestamp || i.conducted_at).getFullYear() === year
                         ).length;
                         return (
                           <option key={year} value={year}>
@@ -211,14 +211,14 @@ export default function ExportSurveys({
                     </select>
                   </div>
 
-                  <div className="mb-6 p-4 bg-blue-50 rounded-lg">
-                    <div className="flex items-center gap-2 text-blue-900">
+                  <div className="mb-6 p-4 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
+                    <div className="flex items-center gap-2 text-blue-900 dark:text-blue-200">
                       <FileText className="w-5 h-5" />
                       <div>
                         <p className="font-medium">
                           {filteredInspections.length} {filteredInspections.length === 1 ? 'inspection' : 'inspections'} ready to export
                         </p>
-                        <p className="text-sm text-blue-700">
+                        <p className="text-sm text-blue-700 dark:text-blue-300">
                           {selectedYear === 'all' ? 'All years included' : `Year ${selectedYear}`}
                         </p>
                       </div>
@@ -235,14 +235,14 @@ export default function ExportSurveys({
                       ? 'Preparing reports...'
                       : `Export ${filteredInspections.length} ${filteredInspections.length === 1 ? 'Report' : 'Reports'} (HTML)`}
                   </button>
-                  <p className="text-xs text-gray-600 mt-2 text-center">
+                  <p className="text-xs text-gray-600 dark:text-gray-400 mt-2 text-center">
                     Download as HTML file, then open in browser and print to PDF
                   </p>
                 </>
               ) : (
                 <div className="text-center py-8">
                   <FileText className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-                  <p className="text-gray-600">No completed inspections found for selected facilities</p>
+                  <p className="text-gray-600 dark:text-gray-300">No completed inspections found for selected facilities</p>
                 </div>
               )}
             </>

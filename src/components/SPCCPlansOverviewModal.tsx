@@ -1,5 +1,5 @@
 import ModalPortal from './ModalPortal';
-import { useState, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { X, FileText, AlertTriangle, CheckCircle, Clock, Building2, ChevronLeft, ChevronRight, ExternalLink, Calendar, Shield, ShieldAlert } from 'lucide-react';
 import { Facility } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
@@ -51,7 +51,7 @@ export default function SPCCPlansOverviewModal({
   const [accountBranding, setAccountBranding] = useState<{ company_name?: string; logo_url?: string }>({});
 
   // Load branding
-  useState(() => {
+  useEffect(() => {
     if (isOpen && accountId) {
       import('../lib/supabase').then(({ supabase }) => {
         supabase
@@ -64,7 +64,7 @@ export default function SPCCPlansOverviewModal({
           });
       });
     }
-  });
+  }, [isOpen, accountId]);
 
   // Build plan summary data for all non-sold facilities
   const planData = useMemo<PlanSummary[]>(() => {
@@ -114,7 +114,12 @@ export default function SPCCPlansOverviewModal({
         case 'overdue':
           return item.status === 'expired' || item.status === 'initial_overdue';
         case 'no_plan':
-          return item.status === 'no_ip_date' || item.status === 'no_plan' || item.status === 'initial_due';
+          return (
+            item.status === 'no_ip_date' ||
+            item.status === 'no_plan' ||
+            item.status === 'initial_due' ||
+            item.status === 'awaiting_pe_stamp'
+          );
         default:
           return true;
       }

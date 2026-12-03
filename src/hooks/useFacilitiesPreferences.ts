@@ -102,6 +102,11 @@ export function useFacilitiesPreferences(accountId: string, userId: string, isAg
   // through and making the new account's facility list appear empty.
   useEffect(() => {
     if (prefsAccountRef.current === accountId) return;
+    // Cancel any pending debounced save for the previous account before switching!
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     prefsAccountRef.current = accountId;
     hasLocalChanges.current = false;
     setLoaded(false);

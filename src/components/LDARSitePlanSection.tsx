@@ -68,7 +68,7 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = buildLdarSitePlanFilename(facility);
+      a.download = buildLdarSitePlanFilename(facility, annotatedUrl ? 'path' : 'plan');
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -109,6 +109,7 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
         ldar_site_plan_url: null,
         ldar_site_plan_filename: null,
         ldar_site_plan_uploaded_at: null,
+        ldar_site_plan_source_page: null,
         ...(pathData ? { ldar_observation_path_data: null } : {}),
       };
       const { error: updateError } = await supabase

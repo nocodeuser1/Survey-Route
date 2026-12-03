@@ -74,7 +74,14 @@ export default function StripeProductConfig() {
   };
 
   const formatPrice = (cents: number) => {
-    return (cents / 100).toFixed(2);
+    const safeCents = Number.isFinite(cents) ? cents : 0;
+    return (safeCents / 100).toFixed(2);
+  };
+
+  const parsePriceToCents = (raw: string): number => {
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return Math.round(parsed * 100);
   };
 
   const getTierLabel = (tierName: string) => {
@@ -84,7 +91,7 @@ export default function StripeProductConfig() {
   if (loading) {
     return (
       <div className="flex items-center justify-center p-8">
-        <div className="text-gray-600">Loading products...</div>
+        <div className="text-gray-600 dark:text-gray-300">Loading products...</div>
       </div>
     );
   }
@@ -93,28 +100,28 @@ export default function StripeProductConfig() {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900">Stripe Product Configuration</h2>
-          <p className="mt-1 text-sm text-gray-600">
+          <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Stripe Product Configuration</h2>
+          <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
             Connect your Stripe price IDs to enable subscription payments
           </p>
         </div>
-        <DollarSign className="w-8 h-8 text-blue-600" />
+        <DollarSign className="w-8 h-8 text-blue-600 dark:text-blue-400" />
       </div>
 
       {message && (
         <div
           className={`p-4 rounded-lg flex items-center gap-3 ${message.type === 'success'
-            ? 'bg-green-50 border border-green-200'
-            : 'bg-red-50 border border-red-200'
+            ? 'bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800'
+            : 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800'
             }`}
         >
           {message.type === 'success' ? (
-            <CheckCircle className="w-5 h-5 text-green-600" />
+            <CheckCircle className="w-5 h-5 text-green-600 dark:text-green-400" />
           ) : (
-            <AlertCircle className="w-5 h-5 text-red-600" />
+            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400" />
           )}
           <span
-            className={`text-sm ${message.type === 'success' ? 'text-green-800' : 'text-red-800'
+            className={`text-sm ${message.type === 'success' ? 'text-green-800 dark:text-green-300' : 'text-red-800 dark:text-red-300'
               }`}
           >
             {message.text}
@@ -122,9 +129,9 @@ export default function StripeProductConfig() {
         </div>
       )}
 
-      <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-        <h3 className="font-medium text-blue-900 mb-2">How to get your Stripe Price IDs:</h3>
-        <ol className="text-sm text-blue-800 space-y-1 list-decimal list-inside">
+      <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
+        <h3 className="font-medium text-blue-900 dark:text-blue-200 mb-2">How to get your Stripe Price IDs:</h3>
+        <ol className="text-sm text-blue-800 dark:text-blue-300 space-y-1 list-decimal list-inside">
           <li>Go to your <a href="https://dashboard.stripe.com/products" target="_blank" rel="noopener noreferrer" className="underline font-medium">Stripe Dashboard Products</a></li>
           <li>Create or select a product for each tier (Starter, Professional, Enterprise)</li>
           <li>Create two prices for each product: one for monthly billing and one for annual billing</li>
@@ -137,11 +144,11 @@ export default function StripeProductConfig() {
         {products.map((product) => (
           <div
             key={product.id}
-            className="bg-white border border-gray-200 rounded-lg p-6 shadow-sm"
+            className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-6 shadow-sm"
           >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-3">
-                <h3 className="text-xl font-bold text-gray-900">
+                <h3 className="text-xl font-bold text-gray-900 dark:text-white">
                   {getTierLabel(product.tier_name)}
                 </h3>
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -151,7 +158,7 @@ export default function StripeProductConfig() {
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateProduct(product.id, 'is_active', e.target.checked)}
                     className="w-4 h-4 text-blue-600 rounded focus:ring-2 focus:ring-blue-500"
                   />
-                  <span className="text-sm text-gray-600">Active</span>
+                  <span className="text-sm text-gray-600 dark:text-gray-300">Active</span>
                 </label>
               </div>
               <button
@@ -166,9 +173,9 @@ export default function StripeProductConfig() {
 
             <div className="grid md:grid-cols-2 gap-6">
               <div className="space-y-4">
-                <h4 className="font-medium text-gray-900">Monthly Billing</h4>
+                <h4 className="font-medium text-gray-900 dark:text-white">Monthly Billing</h4>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     Stripe Price ID
                   </label>
                   <input
@@ -176,39 +183,40 @@ export default function StripeProductConfig() {
                     value={product.monthly_price_id || ''}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateProduct(product.id, 'monthly_price_id', e.target.value)}
                     placeholder="price_..."
-                    className="form-input"
+                    className="form-input dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     Price Amount (USD)
                   </label>
                   <div className="relative">
-                    <span className="absolute left-3 top-2 text-gray-500">$</span>
+                    <span className="absolute left-3 top-2 text-gray-500 dark:text-gray-400">$</span>
                     <input
                       type="number"
                       step="0.01"
+                      min="0"
                       value={formatPrice(product.monthly_price_amount)}
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                         updateProduct(
                           product.id,
                           'monthly_price_amount',
-                          Math.round(parseFloat(e.target.value) * 100)
+                          parsePriceToCents(e.target.value)
                         )
                       }
-                      className="form-input pl-8"
+                      className="form-input pl-8 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                     />
                   </div>
-                  <p className="mt-1 text-xs text-gray-500">
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                     Displayed as ${formatPrice(product.monthly_price_amount)}/month
                   </p>
                 </div>
               </div>
 
               <div className="space-y-4">
-                <h4 className="font-medium text-gray-900">Annual Billing</h4>
+                <h4 className="font-medium text-gray-900 dark:text-white">Annual Billing</h4>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     Stripe Price ID
                   </label>
                   <input
@@ -216,42 +224,43 @@ export default function StripeProductConfig() {
                     value={product.annual_price_id || ''}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => updateProduct(product.id, 'annual_price_id', e.target.value)}
                     placeholder="price_..."
-                    className="form-input"
+                    className="form-input dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                     Price Amount (USD)
                   </label>
                   <div className="relative">
-                    <span className="absolute left-3 top-2 text-gray-500">$</span>
+                    <span className="absolute left-3 top-2 text-gray-500 dark:text-gray-400">$</span>
                     <input
                       type="number"
                       step="0.01"
+                      min="0"
                       value={formatPrice(product.annual_price_amount)}
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                         updateProduct(
                           product.id,
                           'annual_price_amount',
-                          Math.round(parseFloat(e.target.value) * 100)
+                          parsePriceToCents(e.target.value)
                         )
                       }
-                      className="form-input pl-8"
+                      className="form-input pl-8 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                     />
                   </div>
-                  <p className="mt-1 text-xs text-gray-500">
+                  <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
                     Displayed as ${formatPrice(product.annual_price_amount)}/year
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="mt-4 p-3 bg-gray-50 rounded-lg">
-              <p className="text-sm font-medium text-gray-700 mb-2">Features:</p>
-              <ul className="text-sm text-gray-600 space-y-1">
+            <div className="mt-4 p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg">
+              <p className="text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">Features:</p>
+              <ul className="text-sm text-gray-600 dark:text-gray-300 space-y-1">
                 {product.features.map((feature, idx) => (
                   <li key={idx} className="flex items-start gap-2">
-                    <span className="text-blue-600 mt-0.5">•</span>
+                    <span className="text-blue-600 dark:text-blue-400 mt-0.5">•</span>
                     <span>{feature}</span>
                   </li>
                 ))}
@@ -261,10 +270,10 @@ export default function StripeProductConfig() {
         ))}
       </div>
 
-      <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
+      <div className="bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg p-4">
         <div className="flex gap-3">
-          <AlertCircle className="w-5 h-5 text-yellow-600 flex-shrink-0 mt-0.5" />
-          <div className="text-sm text-yellow-800">
+          <AlertCircle className="w-5 h-5 text-yellow-600 dark:text-yellow-400 flex-shrink-0 mt-0.5" />
+          <div className="text-sm text-yellow-800 dark:text-yellow-300">
             <p className="font-medium mb-1">Important Notes:</p>
             <ul className="space-y-1 list-disc list-inside">
               <li>Price amounts must match exactly what you set in Stripe</li>

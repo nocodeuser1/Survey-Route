@@ -57,6 +57,7 @@ export default function CSVUpload({ onDataParsed }: CSVUploadProps) {
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (file) {
       handleFile(file);
     }
@@ -70,8 +71,8 @@ export default function CSVUpload({ onDataParsed }: CSVUploadProps) {
     <div
       className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors cursor-pointer ${
         isDragging
-          ? 'border-blue-500 bg-blue-50'
-          : 'border-gray-300 hover:border-gray-400'
+          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
+          : 'border-gray-300 dark:border-gray-600 hover:border-gray-400 dark:hover:border-gray-500'
       }`}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
@@ -89,18 +90,18 @@ export default function CSVUpload({ onDataParsed }: CSVUploadProps) {
       {isProcessing ? (
         <div className="flex flex-col items-center">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mb-4"></div>
-          <p className="text-gray-600">Processing {fileName}...</p>
+          <p className="text-gray-600 dark:text-gray-300">Processing {fileName}...</p>
         </div>
       ) : (
         <div className="flex flex-col items-center">
-          <Upload className="w-12 h-12 text-gray-400 mb-4" />
+          <Upload className="w-12 h-12 text-gray-400 dark:text-gray-500 mb-4" />
           <p className="text-lg font-medium text-gray-700 dark:text-gray-200 mb-2">
             Drop your CSV or Excel file here or click to browse
           </p>
-          <p className="text-sm text-gray-500">
+          <p className="text-sm text-gray-500 dark:text-gray-400">
             Supports .csv and .xlsx files
           </p>
-          <p className="text-xs text-gray-400 mt-1">
+          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
             Maximum 500 facilities per upload
           </p>
         </div>

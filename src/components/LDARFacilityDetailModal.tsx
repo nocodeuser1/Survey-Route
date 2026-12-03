@@ -38,6 +38,7 @@ import {
 } from '../lib/supabase';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import { useAccount } from '../contexts/AccountContext';
+import { useAuth } from '../contexts/AuthContext';
 import { useFacilityIdLabel } from '../hooks/useFacilityIdLabel';
 import {
   LDAR_REGULATIONS_CATALOG,
@@ -130,7 +131,10 @@ export default function LDARFacilityDetailModal({
   onOpenGeneralFacilityModal,
 }: LDARFacilityDetailModalProps) {
   const { darkMode } = useDarkMode();
-  const { isAgencyAdmin } = useAccount();
+  const { isAgencyAdmin, accountRole } = useAccount();
+  const { supabaseUser, user: authProfile } = useAuth();
+  const isAccountAdmin = isAgencyAdmin || accountRole === 'account_admin';
+  const authUserId = supabaseUser?.id ?? authProfile?.authUserId ?? null;
   const facilityIdLabel = useFacilityIdLabel();
 
   const [activeTab, setActiveTab] = useState<'schedule' | 'surveys' | 'leaks' | 'site_plan' | 'inventory'>(
@@ -216,6 +220,8 @@ export default function LDARFacilityDetailModal({
   const loadRecords = async () => {
     setLoadingRecords(true);
     try {
+      const canSeeSurvey = (s: LDARSurvey) =>
+        s.status !== 'draft' || isAccountAdmin || !s.created_by || s.created_by === authUserId;
       const [cachedSurveys, cachedLeaks] = await Promise.all([
         getCachedAccountLdarSurveys(accountId),
         getCachedAccountLdarLeaks(accountId),
@@ -224,7 +230,7 @@ export default function LDARFacilityDetailModal({
         mergeLdarSurveysWithOfflineQueue(accountId, cachedSurveys.filter(s => s.facility_id === facility.id), facility.id),
         mergeLdarLeaksWithOfflineQueue(accountId, cachedLeaks.filter(l => l.facility_id === facility.id), facility.id),
       ]);
-      if (localSurveys.length > 0 || isOfflineNow()) setSurveys(localSurveys);
+      if (localSurveys.length > 0 || isOfflineNow()) setSurveys(localSurveys.filter(canSeeSurvey));
       if (localLeaks.length > 0 || isOfflineNow()) setLeaks(localLeaks);
 
       if (isOfflineNow()) return;
@@ -242,7 +248,8 @@ export default function LDARFacilityDetailModal({
           .order('detected_at', { ascending: false }),
       ]);
       if (survRes.data) {
-        setSurveys(await mergeLdarSurveysWithOfflineQueue(accountId, survRes.data as LDARSurvey[], facility.id));
+        const merged = await mergeLdarSurveysWithOfflineQueue(accountId, survRes.data as LDARSurvey[], facility.id);
+        setSurveys(merged.filter(canSeeSurvey));
       }
       if (leakRes.data) {
         setLeaks(await mergeLdarLeaksWithOfflineQueue(accountId, leakRes.data as LDARLeak[], facility.id));

@@ -40,6 +40,12 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
   const [error, setError] = useState<string | null>(null);
   // Only the newest loadSurveyData call may apply its result.
   const surveyDataLoadSeqRef = useRef(0);
+  const rawSurveyTypesRef = useRef<SurveyType[]>([]);
+  const allFieldsRef = useRef<Map<string, SurveyField[]>>(new Map());
+  const allSurveyDataRef = useRef<FacilitySurveyData[]>([]);
+  useEffect(() => { rawSurveyTypesRef.current = rawSurveyTypes; }, [rawSurveyTypes]);
+  useEffect(() => { allFieldsRef.current = allFields; }, [allFields]);
+  useEffect(() => { allSurveyDataRef.current = allSurveyData; }, [allSurveyData]);
 
   const loadSurveyTypes = useCallback(async () => {
     if (!accountId) {
@@ -109,7 +115,7 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
       void cacheAccountSurveyTypes(accountId, {
         surveyTypes: loadedTypes,
         fieldsByType: fieldsRecord,
-        surveyData: existingCached?.surveyData || [],
+        surveyData: existingCached?.surveyData?.length ? existingCached.surveyData : allSurveyDataRef.current,
       });
     } catch (err: any) {
       console.error('[useSurveyTypes] Error loading survey types:', err);
@@ -160,12 +166,15 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
       setAllSurveyData(merged);
 
       const existingCached = await getCachedAccountSurveyTypes(accountId);
-      if (existingCached) {
-        void cacheAccountSurveyTypes(accountId, {
-          ...existingCached,
-          surveyData: merged,
-        });
-      }
+      const fallbackFieldsRecord: Record<string, SurveyField[]> = {};
+      allFieldsRef.current.forEach((list, k) => {
+        fallbackFieldsRecord[k] = list;
+      });
+      void cacheAccountSurveyTypes(accountId, {
+        surveyTypes: existingCached?.surveyTypes || rawSurveyTypesRef.current,
+        fieldsByType: existingCached?.fieldsByType || fallbackFieldsRecord,
+        surveyData: merged,
+      });
     } catch (err: any) {
       console.error('[useSurveyTypes] Error loading survey data:', err);
     }
@@ -213,8 +222,19 @@ export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
     const total = fields.length;
     if (total === 0) return { completed: 0, total: 0, percent: 0 };
 
+    const fieldsById = new Map(fields.map(f => [f.id, f]));
     const filledFieldIds = new Set(
-      data.filter(d => d.value !== null && d.value !== undefined && d.value !== '').map(d => d.field_id)
+      data
+        .filter(d => {
+          if (Array.isArray(d.photos) && d.photos.length > 0) return true;
+          if (d.value === null || d.value === undefined || d.value === '') return false;
+          if (Array.isArray(d.value) && d.value.length === 0) return false;
+          const field = fieldsById.get(d.field_id);
+          if (d.value === false && field?.field_type === 'checkbox') return false;
+          if (d.value === 0 && field?.field_type === 'rating') return false;
+          return true;
+        })
+        .map(d => d.field_id),
     );
     const completed = fields.filter(f => filledFieldIds.has(f.id)).length;
     const percent = Math.round((completed / total) * 100);

@@ -5,11 +5,19 @@ export interface InspectionCompletionFacility {
   spcc_inspection_date?: string | null;
 }
 
+export function getEffectiveInspectionTimestamp(inspection: Pick<Inspection, 'conducted_at' | 'manual_timestamp'>): string {
+  return inspection.manual_timestamp || inspection.conducted_at;
+}
+
 /** Newest completed record only. A newer draft must not mask valid evidence. */
 export function getNewestCompletedInspection(inspections: Inspection[]): Inspection | undefined {
   return inspections
     .filter(inspection => inspection.status === 'completed')
-    .sort((a, b) => new Date(b.conducted_at).getTime() - new Date(a.conducted_at).getTime())[0];
+    .sort(
+      (a, b) =>
+        new Date(getEffectiveInspectionTimestamp(b)).getTime() -
+        new Date(getEffectiveInspectionTimestamp(a)).getTime(),
+    )[0];
 }
 
 const isDateBeyondWarningWindow = (value: string, now: Date, warningDays: number) => {
@@ -41,7 +49,7 @@ export function isFacilityInspectionCurrentAt(
 ): boolean {
   const evidence: string[] = inspections
     .filter(inspection => inspection.status === 'completed')
-    .map(inspection => inspection.conducted_at);
+    .map(inspection => getEffectiveInspectionTimestamp(inspection));
   if (facility.spcc_completion_type && facility.spcc_inspection_date) {
     evidence.push(facility.spcc_inspection_date);
   }

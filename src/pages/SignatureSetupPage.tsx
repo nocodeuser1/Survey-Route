@@ -5,11 +5,15 @@ import { Save, CheckCircle, MapPin, Shield, Smartphone, RotateCw, Trash2, Clock,
 import SignatureCanvas from 'react-signature-canvas';
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../contexts/AuthContext';
+import { useAccount } from '../contexts/AccountContext';
+import { autocropSignature } from '../utils/signatureAutocrop';
 
 export default function SignatureSetupPage() {
   const { user, loading: authLoading, reloadUserProfile } = useAuth();
+  const { currentAccount, loading: accountLoading } = useAccount();
   const navigate = useNavigate();
   const sigCanvas = useRef<SignatureCanvas>(null);
+  const signatureCanvasShell = useRef<HTMLDivElement>(null);
 
   const [fullName, setFullName] = useState('');
   const [loading, setLoading] = useState(true);
@@ -20,11 +24,12 @@ export default function SignatureSetupPage() {
   const [isLandscape, setIsLandscape] = useState(false);
   const [showQRCode, setShowQRCode] = useState(false);
   const [qrUrl, setQrUrl] = useState('');
+  const [qrExpiresAt, setQrExpiresAt] = useState<number | null>(null);
   const [generatingQR, setGeneratingQR] = useState(false);
   const [qrPolling, setQrPolling] = useState(false);
 
   useEffect(() => {
-    if (authLoading) {
+    if (authLoading || accountLoading) {
       return;
     }
 
@@ -33,18 +38,18 @@ export default function SignatureSetupPage() {
       return;
     }
 
-    const savedAccountId = localStorage.getItem('currentAccountId');
+    const savedAccountId = localStorage.getItem('currentAccountId') || currentAccount?.id || '';
     const needsSignature = localStorage.getItem('needsSignature');
 
-    if (!savedAccountId || needsSignature !== 'true') {
+    if (!savedAccountId || (needsSignature !== 'true' && user.signatureCompleted)) {
       navigate('/app', { replace: true });
       return;
     }
 
     setAccountId(savedAccountId);
-    setFullName(user.fullName || '');
+    setFullName(prev => prev || user.fullName || '');
     setLoading(false);
-  }, [user, authLoading, navigate]);
+  }, [user, authLoading, accountLoading, currentAccount?.id, navigate]);
 
   // Device and orientation detection
   useEffect(() => {
@@ -72,6 +77,41 @@ export default function SignatureSetupPage() {
       orientationQuery.removeEventListener('change', handleOrientationChange);
     };
   }, []);
+
+  // Calibrate signature canvas backing store across DPR and orientation changes
+  useEffect(() => {
+    const shell = signatureCanvasShell.current;
+    if (!shell) return;
+
+    const calibrate = () => {
+      const sc = sigCanvas.current;
+      if (!sc) return;
+      const canvas = sc.getCanvas();
+      const rect = shell.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
+      const dpr = Math.max(window.devicePixelRatio || 1, 1);
+      const expectedWidth = Math.round(rect.width * dpr);
+      const expectedHeight = Math.round(rect.height * dpr);
+      if (canvas.width === expectedWidth && canvas.height === expectedHeight) return;
+
+      const strokes = sc.toData();
+      canvas.width = expectedWidth;
+      canvas.height = expectedHeight;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.scale(dpr, dpr);
+      }
+      if (strokes && strokes.length > 0) {
+        sc.fromData(strokes);
+      }
+    };
+
+    calibrate();
+    const observer = new ResizeObserver(calibrate);
+    observer.observe(shell);
+    return () => observer.disconnect();
+  }, [loading, isLandscape]);
 
   const handleClear = () => {
     sigCanvas.current?.clear();
@@ -146,6 +186,7 @@ export default function SignatureSetupPage() {
 
       const url = `${window.location.origin}/mobile-signature/${token}`;
       setQrUrl(url);
+      setQrExpiresAt(expiresAt.getTime());
       setShowQRCode(true);
       setQrPolling(true);
     } catch (err: any) {
@@ -161,6 +202,12 @@ export default function SignatureSetupPage() {
     if (!qrPolling || !user) return;
 
     const interval = setInterval(async () => {
+      if (qrExpiresAt && Date.now() > qrExpiresAt) {
+        setQrPolling(false);
+        setShowQRCode(false);
+        setError('QR code expired after 15 minutes. Click "Sign on Mobile" to generate a new code.');
+        return;
+      }
       try {
         const { data: { user: authUser } } = await supabase.auth.getUser();
         if (!authUser) return;
@@ -195,7 +242,7 @@ export default function SignatureSetupPage() {
     }, 3000);
 
     return () => clearInterval(interval);
-  }, [qrPolling, user, accountId, navigate, reloadUserProfile]);
+  }, [qrPolling, qrExpiresAt, user, accountId, navigate, reloadUserProfile]);
 
   const handleSave = async () => {
     if (!sigCanvas.current || sigCanvas.current.isEmpty()) {
@@ -212,7 +259,8 @@ export default function SignatureSetupPage() {
     setError('');
 
     try {
-      const signatureData = sigCanvas.current.toDataURL();
+      const rawSignatureData = sigCanvas.current.toDataURL();
+      const signatureData = await autocropSignature(rawSignatureData).catch(() => rawSignatureData);
 
       const { data: { user: authUser } } = await supabase.auth.getUser();
       if (!authUser) throw new Error('Not authenticated');
@@ -234,12 +282,15 @@ export default function SignatureSetupPage() {
 
       const { error: signatureError } = await supabase
         .from('user_signatures')
-        .insert({
-          user_id: userProfile.id,
-          account_id: accountId,
-          signature_name: fullName.trim(),
-          signature_data: signatureData,
-        });
+        .upsert(
+          {
+            user_id: userProfile.id,
+            account_id: accountId,
+            signature_name: fullName.trim(),
+            signature_data: signatureData,
+          },
+          { onConflict: 'user_id,account_id' },
+        );
 
       if (signatureError) throw signatureError;
 
@@ -383,15 +434,32 @@ export default function SignatureSetupPage() {
               </>
             )}
 
-            <div className={isMobile && isLandscape ? 'flex-1 flex flex-col' : ''}>
+            <div className={isMobile && isLandscape ? 'flex-1 flex flex-col gap-2' : ''}>
+              {isMobile && isLandscape && (
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-gray-700 shrink-0">Full Name:</label>
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className="flex-1 px-3 py-1.5 text-sm border border-gray-300 rounded-lg bg-white text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    placeholder="Enter your full name"
+                  />
+                </div>
+              )}
               {!(isMobile && isLandscape) && (
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   Your Signature {isMobile ? '' : '*'}
                 </label>
               )}
-              <div className={`border-2 border-gray-300 rounded-lg bg-white overflow-hidden ${isMobile && isLandscape ? 'flex-1' : ''}`}>
+              <div
+                ref={signatureCanvasShell}
+                className={`border-2 border-gray-300 rounded-lg bg-white overflow-hidden ${isMobile && isLandscape ? 'flex-1' : ''}`}
+              >
                 <SignatureCanvas
                   ref={sigCanvas}
+                  penColor="#111827"
+                  clearOnResize={false}
                   canvasProps={{
                     className: `w-full ${canvasHeight} touch-action-none`,
                   }}

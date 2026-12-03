@@ -562,11 +562,12 @@ function mergeAdjacentClusters(
       if (constraints.useHoursConstraint && constraints.maxHoursPerDay) {
         // combinedFacilityIds unused
 
-        // Quick time estimate: assume 30 minutes per facility + travel time
+        // Quick time estimate: assume default visit duration per facility + travel time + lunch break
         const estimatedVisitTime = combinedSize * (constraints.defaultVisitDuration || 30);
         // Rough travel time estimate based on average inter-facility distance
         const estimatedTravelTime = combinedSize * 15; // 15 min average between facilities
-        const totalEstimatedMinutes = estimatedVisitTime + estimatedTravelTime;
+        const estimatedLunchMinutes = combinedSize >= 2 ? (constraints.lunchBreakMinutes || 0) : 0;
+        const totalEstimatedMinutes = estimatedVisitTime + estimatedTravelTime + estimatedLunchMinutes;
 
         if (totalEstimatedMinutes > constraints.maxHoursPerDay * 60) continue;
       }

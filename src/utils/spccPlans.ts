@@ -6,7 +6,7 @@
 
 import { supabase } from '../lib/supabase';
 import type { Facility, SPCCPlan } from '../lib/supabase';
-import { APP_TIME_ZONE, zonedPartsToInstant } from './dateUtils';
+import { getAccountTimeZone, zonedPartsToInstant } from './dateUtils';
 import {
   enqueueFacilityPatch,
   isOfflineNow,
@@ -152,7 +152,7 @@ export function buildPlanFilename(opts: {
   date: string;
 }): string {
   const sanitize = (s: string) =>
-    s.replace(/[/\\:*?"<>|]/g, '').replace(/\s+/g, ' ').trim();
+    s.replace(/[/\\:*?"<>|#%&]/g, '').replace(/\s+/g, ' ').trim();
 
   const name = sanitize(opts.facilityName) || 'Unnamed Facility';
   const id = opts.caminoFacilityId
@@ -162,6 +162,22 @@ export function buildPlanFilename(opts: {
   const m = opts.date.match(/^(\d{4})-(\d{2})-(\d{2})/);
   const dateStr = m ? `${m[2]}-${m[3]}-${m[1].slice(2)}` : '';
   return `${name} - ${id} - ${kindLabel} (${dateStr}).pdf`;
+}
+
+/**
+ * Extract the decoded Supabase Storage object key from a public URL, stripping
+ * any `?t=...` cache-busters or `#` hash fragments and decoding `%20` spaces.
+ */
+export function extractStoragePathFromPublicUrl(url: string, bucket = 'spcc-plans'): string {
+  const withoutQueryOrHash = url.split(/[?#]/)[0];
+  const marker = `/${bucket}/`;
+  const idx = withoutQueryOrHash.lastIndexOf(marker);
+  const rawPath = idx >= 0 ? withoutQueryOrHash.slice(idx + marker.length) : withoutQueryOrHash;
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    return rawPath;
+  }
 }
 
 /**
@@ -181,7 +197,7 @@ export function buildInspectionFilename(opts: {
   conductedAt: string;
 }): string {
   const sanitize = (s: string) =>
-    s.replace(/[/\\:*?"<>|]/g, '').replace(/\s+/g, ' ').trim();
+    s.replace(/[/\\:*?"<>|#%&]/g, '').replace(/\s+/g, ' ').trim();
 
   const name = sanitize(opts.facilityName) || 'Unnamed Facility';
   const id = opts.caminoFacilityId
@@ -192,7 +208,7 @@ export function buildInspectionFilename(opts: {
   const d = new Date(opts.conductedAt);
   if (!isNaN(d.getTime())) {
     const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: APP_TIME_ZONE,
+      timeZone: getAccountTimeZone(),
       year: '2-digit',
       month: '2-digit',
       day: '2-digit',
@@ -340,16 +356,29 @@ export interface StandardizeFilenamesResult {
  * skipped (already at canonical path).
  */
 export async function standardizeAllPlanFilenames(
-  onProgress?: (p: StandardizeFilenamesProgress) => void
+  onProgress?: (p: StandardizeFilenamesProgress) => void,
+  accountId?: string,
 ): Promise<StandardizeFilenamesResult> {
   const messages: string[] = [];
+
+  let facilityFilterIds: Set<string> | null = null;
+  if (accountId) {
+    const { data: acctFacs, error: acctErr } = await supabase
+      .from('facilities')
+      .select('id')
+      .eq('account_id', accountId);
+    if (acctErr) throw acctErr;
+    facilityFilterIds = new Set((acctFacs || []).map((f) => f.id));
+  }
 
   const { data: plans, error: plansErr } = await supabase
     .from('spcc_plans')
     .select('id, facility_id, berm_index, plan_url, pe_stamp_date, recertified_date');
   if (plansErr) throw plansErr;
 
-  const withUrls = (plans || []).filter((p) => p.plan_url);
+  const withUrls = (plans || []).filter(
+    (p) => p.plan_url && (!facilityFilterIds || facilityFilterIds.has(p.facility_id)),
+  );
   const total = withUrls.length;
   let processed = 0;
   let migrated = 0;
@@ -376,7 +405,7 @@ export async function standardizeAllPlanFilenames(
         continue;
       }
 
-      const oldPath = (plan.plan_url as string).replace(/^.*\/spcc-plans\//, '');
+      const oldPath = extractStoragePathFromPublicUrl(plan.plan_url as string, 'spcc-plans');
       const newPath = buildPlanStoragePath({
         facilityId: plan.facility_id,
         bermIndex: plan.berm_index,
@@ -442,6 +471,10 @@ export async function standardizeAllPlanFilenames(
  */
 export function nextBermIndex(plans: SPCCPlan[]): number {
   if (plans.length === 0) return 1;
+  const used = new Set(plans.map((p) => p.berm_index));
+  for (let i = 1; i <= 6; i++) {
+    if (!used.has(i)) return i;
+  }
   return Math.max(...plans.map((p) => p.berm_index)) + 1;
 }
 

@@ -726,7 +726,7 @@ export default function LandingPage() {
         </section>
 
         {/* ══════════ REMAINING FEATURES GRID ══════════ */}
-        <section className="py-10 sm:py-20 bg-gradient-to-br from-gray-50 to-white border-y border-gray-200">
+        <section id="features" className="py-10 sm:py-20 bg-gradient-to-br from-gray-50 to-white border-y border-gray-200">
           <div ref={featureGrid.ref} className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 ${sectionClass(featureGrid.isVisible)}`}>
             <div className="text-center mb-8 sm:mb-16">
               <h2 className="text-2xl sm:text-4xl font-bold text-gray-900 mb-2 sm:mb-4">Built for Oil & Gas Compliance</h2>
@@ -737,17 +737,17 @@ export default function LandingPage() {
 
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-8">
               {[
-                { icon: Shield, color: 'blue', title: 'SPCC & Environmental Compliance', desc: 'Built-in SPCC Plan and SPCC Inspection workflows with pre-configured fields. Track completion status, deadlines, PE stamp dates, and maintain complete compliance records.' },
-                { icon: Camera, color: 'green', title: 'Photo Documentation', desc: 'Capture and store photo evidence with GPS tagging and timestamps. Photos auto-attach to the right inspection field based on context.' },
-                { icon: Navigation, color: 'red', title: 'Real-Time Field Navigation', desc: 'GPS-enabled survey mode shows nearby facilities with distances and bearings. One-tap navigation to Google/Apple Maps.' },
-                { icon: FileText, color: 'orange', title: 'Digital Signatures & Audit Trail', desc: 'Inspector certification with digital signatures. Complete audit trail of who inspected what and when.' },
-                { icon: WifiOff, color: 'cyan', title: 'Offline-First', desc: 'Work without cell service — routes, maps, and inspections are cached locally. Changes sync automatically when connectivity returns.' },
-                { icon: BarChart3, color: 'yellow', title: 'Compliance Reporting', desc: 'Generate professional inspection reports with photos and signatures. Export full local backups of all your data for safekeeping.' },
+                { icon: Shield, cardCls: 'from-blue-50 border-blue-100', badgeCls: 'bg-blue-600', title: 'SPCC & Environmental Compliance', desc: 'Built-in SPCC Plan and SPCC Inspection workflows with pre-configured fields. Track completion status, deadlines, PE stamp dates, and maintain complete compliance records.' },
+                { icon: Camera, cardCls: 'from-green-50 border-green-100', badgeCls: 'bg-green-600', title: 'Photo Documentation', desc: 'Capture and store photo evidence with GPS tagging and timestamps. Photos auto-attach to the right inspection field based on context.' },
+                { icon: Navigation, cardCls: 'from-red-50 border-red-100', badgeCls: 'bg-red-600', title: 'Real-Time Field Navigation', desc: 'GPS-enabled survey mode shows nearby facilities with distances and bearings. One-tap navigation to Google/Apple Maps.' },
+                { icon: FileText, cardCls: 'from-orange-50 border-orange-100', badgeCls: 'bg-orange-600', title: 'Digital Signatures & Audit Trail', desc: 'Inspector certification with digital signatures. Complete audit trail of who inspected what and when.' },
+                { icon: WifiOff, cardCls: 'from-cyan-50 border-cyan-100', badgeCls: 'bg-cyan-600', title: 'Offline-First', desc: 'Work without cell service — routes, maps, and inspections are cached locally. Changes sync automatically when connectivity returns.' },
+                { icon: BarChart3, cardCls: 'from-yellow-50 border-yellow-100', badgeCls: 'bg-yellow-600', title: 'Compliance Reporting', desc: 'Generate professional inspection reports with photos and signatures. Export full local backups of all your data for safekeeping.' },
               ].map((f) => {
                 const Icon = f.icon;
                 return (
-                  <div key={f.title} className={`card-hover bg-gradient-to-br from-${f.color}-50 to-white rounded-xl p-4 sm:p-8 border border-${f.color}-100 shadow-sm`}>
-                    <div className={`bg-${f.color}-600 w-10 h-10 sm:w-12 sm:h-12 rounded-lg flex items-center justify-center mb-3 sm:mb-4 shadow-md`}>
+                  <div key={f.title} className={`card-hover bg-gradient-to-br ${f.cardCls} to-white rounded-xl p-4 sm:p-8 border shadow-sm`}>
+                    <div className={`${f.badgeCls} w-10 h-10 sm:w-12 sm:h-12 rounded-lg flex items-center justify-center mb-3 sm:mb-4 shadow-md`}>
                       <Icon className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
                     </div>
                     <h3 className="text-sm sm:text-xl font-semibold text-gray-900 mb-1 sm:mb-3">{f.title}</h3>
@@ -760,7 +760,7 @@ export default function LandingPage() {
         </section>
 
         {/* ══════════ HOW IT WORKS ══════════ */}
-        <section className="py-10 sm:py-20 bg-white">
+        <section id="how-it-works" className="py-10 sm:py-20 bg-white">
           <div ref={howItWorks.ref} className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 ${sectionClass(howItWorks.isVisible)}`}>
             <div className="text-center mb-8 sm:mb-16">
               <h2 className="text-2xl sm:text-4xl font-bold text-gray-900 mb-2 sm:mb-4">How It Works</h2>
@@ -771,19 +771,19 @@ export default function LandingPage() {
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-8">
               {[
-                { n: 1, color: 'blue', icon: Upload, title: 'Upload Facilities', desc: 'Import your facility list via CSV with addresses and visit durations' },
-                { n: 2, color: 'green', icon: MapPin, title: 'Configure Teams', desc: 'Set up team home bases and assign facilities to different inspection teams' },
-                { n: 3, color: 'orange', icon: Route, title: 'Generate Routes', desc: 'Click optimize and instantly get multi-day routes with driving times' },
-                { n: 4, color: 'teal', icon: CheckCircle, title: 'Complete Inspections', desc: 'Use survey mode in the field to navigate, inspect, and generate reports' },
+                { n: 1, circleCls: 'bg-blue-600', iconCls: 'text-blue-600', icon: Upload, title: 'Upload Facilities', desc: 'Import your facility list via CSV with addresses and visit durations' },
+                { n: 2, circleCls: 'bg-green-600', iconCls: 'text-green-600', icon: MapPin, title: 'Configure Teams', desc: 'Set up team home bases and assign facilities to different inspection teams' },
+                { n: 3, circleCls: 'bg-orange-600', iconCls: 'text-orange-600', icon: Route, title: 'Generate Routes', desc: 'Click optimize and instantly get multi-day routes with driving times' },
+                { n: 4, circleCls: 'bg-teal-600', iconCls: 'text-teal-600', icon: CheckCircle, title: 'Complete Inspections', desc: 'Use survey mode in the field to navigate, inspect, and generate reports' },
               ].map((step) => {
                 const Icon = step.icon;
                 return (
                   <div key={step.n} className="text-center card-hover">
-                    <div className={`relative inline-flex items-center justify-center w-14 h-14 sm:w-20 sm:h-20 bg-${step.color}-600 text-white rounded-full text-xl sm:text-2xl font-bold mb-3 sm:mb-4 shadow-lg`}>
+                    <div className={`relative inline-flex items-center justify-center w-14 h-14 sm:w-20 sm:h-20 ${step.circleCls} text-white rounded-full text-xl sm:text-2xl font-bold mb-3 sm:mb-4 shadow-lg`}>
                       {step.n}
                     </div>
                     <div className="bg-white rounded-lg p-3 sm:p-6 shadow-md border border-gray-200 h-full">
-                      <Icon className={`w-8 h-8 text-${step.color}-600 mx-auto mb-3`} />
+                      <Icon className={`w-8 h-8 ${step.iconCls} mx-auto mb-3`} />
                       <h3 className="text-lg font-semibold text-gray-900 mb-2">{step.title}</h3>
                       <p className="text-gray-600">{step.desc}</p>
                     </div>
@@ -848,7 +848,7 @@ export default function LandingPage() {
             One bespoke pricing model rather than tiered self-serve. Replaces
             the previous Stripe-driven cards (which never had products active
             in production) with a high-value-feeling contact-first flow. */}
-        <section className="relative py-16 sm:py-28 bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900 overflow-hidden">
+        <section id="pricing" className="relative py-16 sm:py-28 bg-gradient-to-br from-slate-900 via-blue-900 to-slate-900 overflow-hidden">
           <div className="absolute inset-0 opacity-10" style={{ backgroundImage: topoPatternSvg, backgroundSize: '500px 500px' }} />
           {/* Decorative gradient orbs */}
           <div className="absolute -top-40 -left-40 w-96 h-96 bg-blue-500 rounded-full opacity-20 blur-3xl" />
@@ -925,7 +925,7 @@ export default function LandingPage() {
         </section>
 
         {/* ══════════ ENTERPRISE TECH ══════════ */}
-        <section className="py-10 sm:py-20 bg-gradient-to-br from-gray-900 to-gray-800 text-white">
+        <section id="technology" className="py-10 sm:py-20 bg-gradient-to-br from-gray-900 to-gray-800 text-white">
           <div ref={techFeatures.ref} className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 ${sectionClass(techFeatures.isVisible)}`}>
             <div className="text-center mb-8 sm:mb-16">
               <h2 className="text-2xl sm:text-4xl font-bold mb-2 sm:mb-4">Enterprise-Grade Technology</h2>
@@ -936,24 +936,24 @@ export default function LandingPage() {
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-8">
               {[
-                { icon: Route, color: 'blue', title: 'OSRM Routing', desc: 'Accurate driving times and distances using real road networks' },
-                { icon: Smartphone, color: 'green', title: 'Native iOS & Android', desc: 'Real native apps on App Store and Google Play — not just a mobile website' },
-                { icon: Globe, color: 'orange', title: 'Real-Time GPS', desc: 'Track inspector locations with live position updates' },
-                { icon: Shield, color: 'teal', title: 'Secure Cloud', desc: 'Enterprise-grade security with row-level access control' },
-                { icon: Mic, color: 'purple', title: 'Voice Commands', desc: 'Hands-free voice input with speech-to-field mapping and voice-triggered camera' },
-                { icon: WifiOff, color: 'cyan', title: 'Works Offline', desc: 'Full offline support with smart sync when connectivity returns' },
-                { icon: Camera, color: 'red', title: 'Smart Photos', desc: 'Context-aware photo capture — auto-captions and field assignment from voice' },
-                { icon: Layers, color: 'yellow', title: 'Custom Survey Types', desc: 'Create any survey with any fields — 12+ field types, drag-to-reorder' },
-                { icon: FileText, color: 'indigo', title: 'Digital Signatures', desc: 'Capture inspector signatures directly on any device' },
-                { icon: Monitor, color: 'blue', title: 'Dark Mode', desc: 'Full dark mode support for comfortable viewing anywhere' },
-                { icon: BarChart3, color: 'green', title: 'Export & Backup', desc: 'CSV and PDF exports — keep local backups of all your data for safekeeping' },
-                { icon: Fingerprint, color: 'orange', title: 'Haptic Feedback', desc: 'Native haptics on photo capture and voice commands — you feel it work' },
+                { icon: Route, boxCls: 'bg-blue-600/20 border-blue-500', iconCls: 'text-blue-400', title: 'OSRM Routing', desc: 'Accurate driving times and distances using real road networks' },
+                { icon: Smartphone, boxCls: 'bg-green-600/20 border-green-500', iconCls: 'text-green-400', title: 'Native iOS & Android', desc: 'Real native apps on App Store and Google Play — not just a mobile website' },
+                { icon: Globe, boxCls: 'bg-orange-600/20 border-orange-500', iconCls: 'text-orange-400', title: 'Real-Time GPS', desc: 'Track inspector locations with live position updates' },
+                { icon: Shield, boxCls: 'bg-teal-600/20 border-teal-500', iconCls: 'text-teal-400', title: 'Secure Cloud', desc: 'Enterprise-grade security with row-level access control' },
+                { icon: Mic, boxCls: 'bg-purple-600/20 border-purple-500', iconCls: 'text-purple-400', title: 'Voice Commands', desc: 'Hands-free voice input with speech-to-field mapping and voice-triggered camera' },
+                { icon: WifiOff, boxCls: 'bg-cyan-600/20 border-cyan-500', iconCls: 'text-cyan-400', title: 'Works Offline', desc: 'Full offline support with smart sync when connectivity returns' },
+                { icon: Camera, boxCls: 'bg-red-600/20 border-red-500', iconCls: 'text-red-400', title: 'Smart Photos', desc: 'Context-aware photo capture — auto-captions and field assignment from voice' },
+                { icon: Layers, boxCls: 'bg-yellow-600/20 border-yellow-500', iconCls: 'text-yellow-400', title: 'Custom Survey Types', desc: 'Create any survey with any fields — 12+ field types, drag-to-reorder' },
+                { icon: FileText, boxCls: 'bg-indigo-600/20 border-indigo-500', iconCls: 'text-indigo-400', title: 'Digital Signatures', desc: 'Capture inspector signatures directly on any device' },
+                { icon: Monitor, boxCls: 'bg-blue-600/20 border-blue-500', iconCls: 'text-blue-400', title: 'Dark Mode', desc: 'Full dark mode support for comfortable viewing anywhere' },
+                { icon: BarChart3, boxCls: 'bg-green-600/20 border-green-500', iconCls: 'text-green-400', title: 'Export & Backup', desc: 'CSV and PDF exports — keep local backups of all your data for safekeeping' },
+                { icon: Fingerprint, boxCls: 'bg-orange-600/20 border-orange-500', iconCls: 'text-orange-400', title: 'Haptic Feedback', desc: 'Native haptics on photo capture and voice commands — you feel it work' },
               ].map((t) => {
                 const Icon = t.icon;
                 return (
                   <div key={t.title} className="text-center card-hover p-2">
-                    <div className={`bg-${t.color}-600/20 w-12 h-12 sm:w-16 sm:h-16 rounded-lg flex items-center justify-center mx-auto mb-3 sm:mb-4 border border-${t.color}-500`}>
-                      <Icon className={`w-6 h-6 sm:w-8 sm:h-8 text-${t.color}-400`} />
+                    <div className={`${t.boxCls} w-12 h-12 sm:w-16 sm:h-16 rounded-lg flex items-center justify-center mx-auto mb-3 sm:mb-4 border`}>
+                      <Icon className={`w-6 h-6 sm:w-8 sm:h-8 ${t.iconCls}`} />
                     </div>
                     <h3 className="text-sm sm:text-lg font-semibold mb-1 sm:mb-2 text-white">{t.title}</h3>
                     <p className="text-gray-400 text-sm">{t.desc}</p>
@@ -965,7 +965,7 @@ export default function LandingPage() {
         </section>
 
         {/* ══════════ FAQ ══════════ */}
-        <section className="py-10 sm:py-20 bg-white">
+        <section id="faq" className="py-10 sm:py-20 bg-white">
           <div ref={faq.ref} className={`max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 ${sectionClass(faq.isVisible)}`}>
             <div className="text-center mb-8 sm:mb-16">
               <h2 className="text-2xl sm:text-4xl font-bold text-gray-900 mb-2 sm:mb-4">Frequently Asked Questions</h2>
@@ -1108,20 +1108,20 @@ export default function LandingPage() {
             <div>
               <h4 className="font-semibold mb-4 text-white">Product</h4>
               <ul className="space-y-2 text-sm text-gray-400">
-                <li><a href="#" className="hover:text-white transition-colors">Features</a></li>
-                <li><a href="#" className="hover:text-white transition-colors">Pricing</a></li>
-                <li><a href="#" className="hover:text-white transition-colors">Use Cases</a></li>
-                <li><a href="#" className="hover:text-white transition-colors">Documentation</a></li>
+                <li><a href="#features" className="hover:text-white transition-colors">Features</a></li>
+                <li><a href="#pricing" className="hover:text-white transition-colors">Pricing</a></li>
+                <li><a href="#how-it-works" className="hover:text-white transition-colors">How It Works</a></li>
+                <li><a href="#technology" className="hover:text-white transition-colors">Technology</a></li>
               </ul>
             </div>
 
             <div>
               <h4 className="font-semibold mb-4 text-white">Company</h4>
               <ul className="space-y-2 text-sm text-gray-400">
-                <li><a href="#" className="hover:text-white transition-colors">About Us</a></li>
-                <li><a href="#" className="hover:text-white transition-colors">Contact</a></li>
-                <li><a href="#" className="hover:text-white transition-colors">Support</a></li>
-                <li><a href="#" className="hover:text-white transition-colors">Privacy Policy</a></li>
+                <li><a href="#faq" className="hover:text-white transition-colors">FAQ</a></li>
+                <li><button type="button" onClick={() => navigate('/request-access')} className="hover:text-white transition-colors">Contact & Onboarding</button></li>
+                <li><button type="button" onClick={() => navigate('/agency-signup')} className="hover:text-white transition-colors">Agency Partners</button></li>
+                <li><button type="button" onClick={() => navigate('/login')} className="hover:text-white transition-colors">Customer Portal</button></li>
               </ul>
             </div>
 

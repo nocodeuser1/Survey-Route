@@ -398,8 +398,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     if (error) throw error;
 
-    // Create user profile
-    if (data.user) {
+    // Create user profile when an active session is issued
+    if (data.user && data.session) {
+      currentSupabaseUserIdRef.current = data.user.id;
+      setSupabaseUser(data.user);
       const { error: profileError } = await supabase
         .from('users')
         .insert({
@@ -410,6 +412,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
 
       if (profileError) throw profileError;
+      await loadUserProfile(data.user.id);
     }
   }
 
@@ -420,8 +423,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     if (error) throw error;
 
-    // Create agency for owner
-    if (data.user) {
+    // Create agency for owner when an active session is issued
+    if (data.user && data.session) {
+      currentSupabaseUserIdRef.current = data.user.id;
+      setSupabaseUser(data.user);
       const { error: agencyError } = await supabase
         .from('agencies')
         .insert({
@@ -445,6 +450,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         console.error('Error creating agency owner profile:', profileError);
         // Don't throw here to avoid blocking the signup flow if agency was created
       }
+      await loadUserProfile(data.user.id);
     }
   }
 

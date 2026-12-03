@@ -688,7 +688,7 @@ function App() {
     // Load saved visibility for the default survey type ('all')
     const saved = localStorage.getItem('facilityVisibility_all');
     if (saved) {
-      try { return JSON.parse(saved); } catch { }
+      try { return JSON.parse(saved); } catch { /* ignore invalid JSON */ }
     }
     return {
       hideAllCompleted: false,
@@ -936,7 +936,11 @@ function App() {
 
   // Apply team filtering to optimization results and facilities
   // Default to team 1 if user has no assignment
-  const effectiveUserTeam = userTeamAssignment || (teamCount > 1 ? 1 : null);
+  const validUserTeam =
+    userTeamAssignment && userTeamAssignment >= 1 && userTeamAssignment <= teamCount
+      ? userTeamAssignment
+      : null;
+  const effectiveUserTeam = validUserTeam || (teamCount > 1 ? 1 : null);
 
   const filteredOptimizationResult = useMemo(() => {
     return filterOptimizationResultByTeam(optimizationResult, facilities, effectiveUserTeam);
@@ -982,7 +986,7 @@ function App() {
       try {
         setCompletedVisibility(JSON.parse(saved));
         return;
-      } catch { }
+      } catch { /* ignore invalid JSON */ }
     }
     // First-time defaults per survey type
     if (surveyTypeKind === 'spcc_inspection') {
@@ -1026,8 +1030,11 @@ function App() {
   }, [surveyType, surveyTypeKind]);
 
   // Recalculate route times when surveyType changes (different modes have different onsite durations)
+  const prevSurveyTypeForDurationRef = useRef<string>(surveyType);
   useEffect(() => {
-    if (!optimizationResult || !lastUsedSettings) return;
+    const surveyTypeChanged = prevSurveyTypeForDurationRef.current !== surveyType;
+    prevSurveyTypeForDurationRef.current = surveyType;
+    if (!surveyTypeChanged || !optimizationResult || !lastUsedSettings) return;
 
     const updatedRoutes = optimizationResult.routes.map(route => {
       const routeWithUpdatedDurations = {
@@ -1047,15 +1054,16 @@ function App() {
 
     const totalDriveTime = updatedRoutes.reduce((sum, r) => sum + r.totalDriveTime, 0);
     const totalVisitTime = updatedRoutes.reduce((sum, r) => sum + r.totalVisitTime, 0);
+    const totalTime = updatedRoutes.reduce((sum, r) => sum + r.totalTime, 0);
 
     commitRoutePlan({
       ...optimizationResult,
       routes: updatedRoutes,
       totalDriveTime,
       totalVisitTime,
-      totalTime: totalDriveTime + totalVisitTime,
+      totalTime,
     });
-  }, [surveyType, lastUsedSettings]);
+  }, [surveyType, lastUsedSettings, dbSurveyTypes]);
 
   // Redirect legacy 'configure' view to route-planning + modal
   useEffect(() => {
@@ -1426,7 +1434,7 @@ function App() {
     const isRouteRelevantChange = (before: Facility | undefined, after: Facility) => {
       if (!before) return true;
       return Object.keys(after).some(key => {
-        if (key === 'updated_at' || key.startsWith('ldar_')) return false;
+        if (key === 'updated_at') return false;
         const a = (before as unknown as Record<string, unknown>)[key];
         const b = (after as unknown as Record<string, unknown>)[key];
         if (a === b) return false;
@@ -2076,7 +2084,7 @@ function App() {
       if (homeBaseData && homeBaseData.length > 0) {
         setHomeBases(homeBaseData);
         setHomeBase(homeBaseData[0]);
-        setTeamCount(homeBaseData.length);
+        setTeamCount(settingsData?.team_count || homeBaseData.length);
         // Cache to IndexedDB for offline use
         cacheOfflineHomeBases(homeBaseData).catch(() => {});
       }
@@ -2648,24 +2656,49 @@ function App() {
     if (usePerTeamOptimization) {
       console.log(`Per-team optimization: ${currentTeamCount} teams with individual home bases`);
 
-      // Pre-assign each facility to the nearest team's home base
+      // Pre-assign each facility to the nearest team's home base. When two or
+      // more teams share the same home base (within ~0.05 mi), partition those
+      // facilities across the tied teams by angular sector so Team 1 never
+      // starves Teams 2..N.
       const teamFacilities = new Map<number, Facility[]>();
       for (let t = 1; t <= currentTeamCount; t++) teamFacilities.set(t, []);
 
+      const tiedBuckets = new Map<string, { bases: HomeBaseType[]; facilities: Facility[] }>();
+
       for (const facility of facilitiesForRouting) {
-        let nearestTeam = 1;
         let minDist = Infinity;
-        for (const hb of teamHomeBases) {
+        const dists = teamHomeBases.map(hb => {
           const dist = haversineDistance(
             Number(facility.latitude), Number(facility.longitude),
-            hb.latitude, hb.longitude
+            hb.latitude, hb.longitude,
           );
-          if (dist < minDist) {
-            minDist = dist;
-            nearestTeam = hb.team_number;
-          }
+          if (dist < minDist) minDist = dist;
+          return { hb, dist };
+        });
+
+        const tied = dists.filter(d => d.dist <= minDist + 0.05).map(d => d.hb);
+        if (tied.length <= 1) {
+          const winner = tied[0]?.team_number ?? dists[0]?.hb.team_number ?? 1;
+          teamFacilities.get(winner)!.push(facility);
+        } else {
+          const tieKey = tied.map(b => b.team_number).join(',');
+          const bucket = tiedBuckets.get(tieKey) ?? { bases: tied, facilities: [] };
+          bucket.facilities.push(facility);
+          tiedBuckets.set(tieKey, bucket);
         }
-        teamFacilities.get(nearestTeam)!.push(facility);
+      }
+
+      for (const { bases, facilities: groupFacs } of tiedBuckets.values()) {
+        const origin = bases[0];
+        const sortedByAngle = [...groupFacs].sort((a, b) => {
+          const angleA = Math.atan2(Number(a.longitude) - origin.longitude, Number(a.latitude) - origin.latitude);
+          const angleB = Math.atan2(Number(b.longitude) - origin.longitude, Number(b.latitude) - origin.latitude);
+          return angleA - angleB;
+        });
+        sortedByAngle.forEach((fac, idx) => {
+          const slot = Math.min(bases.length - 1, Math.floor((idx / sortedByAngle.length) * bases.length));
+          teamFacilities.get(bases[slot].team_number)!.push(fac);
+        });
       }
 
       console.log('Facility distribution by team:', Array.from(teamFacilities.entries()).map(
@@ -3145,7 +3178,7 @@ function App() {
       // Read the latest facilities: Settings' Apply may have just rewritten
       // every visit duration from an older render's closure.
       const routeSourceFacilities = facilitiesOverride ?? facilitiesStateRef.current;
-      let activeFacilities = (
+      const activeFacilities = (
         surveyTypeKind === 'spcc_plan' ||
         surveyTypeKind === 'spcc_inspection' ||
         surveyTypeKind === 'ldar' ||
@@ -3611,7 +3644,7 @@ function App() {
         const totalMiles = updatedRoutes.reduce((sum, r) => sum + r.totalMiles, 0);
         const totalDriveTime = updatedRoutes.reduce((sum, r) => sum + r.totalDriveTime, 0);
         const totalVisitTime = updatedRoutes.reduce((sum, r) => sum + r.totalVisitTime, 0);
-        const totalTime = totalDriveTime + totalVisitTime;
+        const totalTime = updatedRoutes.reduce((sum, r) => sum + r.totalTime, 0);
 
         const refreshedResult: OptimizationResult = {
           routes: updatedRoutes,
@@ -5184,7 +5217,7 @@ function App() {
               <div className="flex flex-shrink-0 items-center gap-1 sm:gap-2">
                 {user?.id && currentAccount?.id && (
                   <NotificationsPanel
-                    userId={user.id}
+                    userId={user.authUserId || user.id}
                     accountId={currentAccount.id}
                     onOpenSettings={() => {
                       setActiveSettingsTab('notifications');
@@ -5660,6 +5693,8 @@ function App() {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <RoutePlanningControls
                     userId={currentAccount.id}
+                    accountId={currentAccount.id}
+                    authUserId={user?.authUserId || ''}
                     onGenerate={handleGenerateRoutes}
                     isGenerating={isGenerating}
                     disabled={!homeBase || facilities.length === 0}
@@ -5839,7 +5874,7 @@ function App() {
                       result={optimizationResult}
                       settings={lastUsedSettings}
                       facilities={facilities}
-                      userId={currentAccount.id}
+                      userId={user?.authUserId || currentAccount.id}
                       teamNumber={effectiveUserTeam ?? 1}
                       accountId={currentAccount.id}
                       onSaveCurrentRoute={handleSaveCurrentRoute}
@@ -6000,13 +6035,18 @@ function App() {
                         settings={lastUsedSettings}
                         inspections={inspections}
                         completedVisibility={completedVisibility}
-                        facilities={filteredFacilities}
-                        userId={DEMO_USER_ID}
+                        facilities={unsoldFilteredFacilities}
+                        userId={user?.authUserId || DEMO_USER_ID}
                         teamNumber={effectiveUserTeam ?? 1}
                         onFacilitiesChange={loadData}
                         onFacilityPatch={handleFacilityPatch}
                         onAddFacilityToRoute={handleAddFacilityToRoute}
                         onAddFacilitiesToRoute={handleAddFacilitiesToCurrentRoute}
+                        targetCoords={mapTargetCoords}
+                        onClearTargetCoords={() => {
+                          viewingFacilityRef.current = false;
+                          setMapTargetCoords(null);
+                        }}
                         onInspectionFormActiveChange={setIsInspectionFormActive}
                         onInspectionRouteStopCompleted={routeStatusRuns.completeInspectionStop}
                         onLdarRouteStopCompleted={routeStatusRuns.completeLdarStop}
@@ -6032,7 +6072,7 @@ function App() {
                       result={filteredOptimizationResult || optimizationResult}
                       settings={lastUsedSettings}
                       facilities={unsoldFilteredFacilities}
-                      userId={currentAccount.id}
+                      userId={user?.authUserId || currentAccount.id}
                       teamNumber={effectiveUserTeam ?? 1}
                       accountId={currentAccount.id}
                       onSaveCurrentRoute={handleSaveCurrentRoute}
@@ -6145,7 +6185,7 @@ function App() {
                         <div className="h-full w-full">
                           <RouteMap
                             onShowOnMap={showFacilityOnMap}
-                            key={`route-map-fullscreen-hide-${completedVisibility.hideAllCompleted}-${completedVisibility.hideInternallyCompleted}-${completedVisibility.hideExternallyCompleted}-${completedVisibility.hideValidPlans}-${completedVisibility.hideExpiringPlans}-${Boolean(completedVisibility.hideCurrentLdar)}`}
+                            key={`route-map-fullscreen-${routeVersion}`}
                             result={filteredOptimizationResult}
                             homeBase={visibleHomeBase}
                             nextRouteDayNumber={nextRouteDayNumber}
@@ -6165,7 +6205,7 @@ function App() {
                             inspections={inspections}
                             completedVisibility={completedVisibility}
                             facilities={unsoldFilteredFacilities}
-                            userId={DEMO_USER_ID}
+                            userId={user?.authUserId || DEMO_USER_ID}
                             teamNumber={effectiveUserTeam ?? 1}
                             onFacilitiesChange={loadData}
                             onFacilityPatch={handleFacilityPatch}
@@ -6227,13 +6267,17 @@ function App() {
                   ? Array.from(currentRouteFacilityIds)
                   : null
               }
-              userId={currentAccount.id}
+              userId={user?.authUserId || currentAccount.id}
               teamNumber={effectiveUserTeam ?? 1}
               accountId={currentAccount.id}
               userRole={accountRole === 'account_admin' ? 'admin' : 'user'}
               surveyType={surveyType}
               onSurveyTypeChange={setSurveyType}
               dbSurveyTypes={dbSurveyTypes}
+              getFieldsForType={getFieldsForType}
+              getSurveyData={getSurveyData}
+              getCompletionStatus={getCompletionStatus}
+              onSurveyDataSaved={refreshSurveyData}
               planRouteStopsByFacilityId={planRouteRun.stopsByFacilityId}
               onPlanRouteStopChange={planRouteRun.setFacilityCompleted}
               planRouteSavingFacilityId={planRouteRun.savingFacilityId}
@@ -6242,13 +6286,17 @@ function App() {
               routeStatusStopsByScope={routeStatusRuns.stopsMapByScope}
               routeStatusRunInitialized={routeStatusRunInitialized}
               onFacilitiesChange={async () => {
-                const { data: updatedFacilities } = await supabase
+                if (!isRenderScopeCurrent()) return;
+                const { data: rawFacilities } = await supabase
                   .from('facilities')
                   .select('*')
                   .eq('account_id', currentAccount.id)
                   .order('created_at', { ascending: true });
+                if (!isRenderScopeCurrent()) return;
 
-                if (updatedFacilities) {
+                if (rawFacilities) {
+                  const updatedFacilities = await mergeFacilitiesWithOfflineQueue(currentAccount.id, rawFacilities);
+                  if (!isRenderScopeCurrent()) return;
                   setFacilities(updatedFacilities);
                   cacheOfflineFacilitiesForAccount(currentAccount.id, updatedFacilities).catch(() => {});
                 }
@@ -6310,7 +6358,7 @@ function App() {
                         <RoutePlanningSettings
                           key={currentAccount.id}
                           accountId={currentAccount.id}
-                          authUserId={user?.id || ''}
+                          authUserId={user?.authUserId || user?.id || ''}
                           onVisitDurationChange={handleUpdateVisitDuration}
                           onApplyWithTimeRefresh={handleApplyWithTimeRefresh}
                           onApplyWithFullOptimization={handleApplyWithFullOptimization}
@@ -6325,7 +6373,7 @@ function App() {
                       content: (
                         <NavigationSettings
                           accountId={currentAccount.id}
-                          authUserId={user?.id || ''}
+                          authUserId={user?.authUserId || user?.id || ''}
                         />
                       ),
                     },
@@ -6347,7 +6395,7 @@ function App() {
                       content: (
                         <SPCCExtractionSettings
                           accountId={currentAccount.id}
-                          authUserId={user?.id || ''}
+                          authUserId={user?.authUserId || user?.id || ''}
                         />
                       ),
                     }] : []),
@@ -6358,7 +6406,7 @@ function App() {
                       icon: getSettingsIcon('report-display'),
                       content: (
                         <ReportDisplaySettings
-                          userId={user?.id || ''}
+                          userId={user?.authUserId || user?.id || ''}
                           accountId={currentAccount.id}
                         />
                       ),
@@ -6389,7 +6437,7 @@ function App() {
                       icon: getSettingsIcon('notifications'),
                       content: (
                         <NotificationSettings
-                          userId={user?.id || ''}
+                          userId={user?.authUserId || user?.id || ''}
                           accountId={currentAccount.id}
                         />
                       ),
@@ -6545,7 +6593,13 @@ function App() {
           userId={user?.authUserId || ''}
           accountId={currentAccount.id}
           teamCount={teamCount}
-          onTeamCountChange={setTeamCount}
+          onTeamCountChange={(nextCount) => {
+            setTeamCount(nextCount);
+            void supabase
+              .from('user_settings')
+              .update({ team_count: nextCount })
+              .eq('account_id', currentAccount.id);
+          }}
           onSaved={() => {
             homeBaseJustSavedRef.current = true;
             loadData({ mode: 'background-revalidate' });
@@ -6666,6 +6720,9 @@ function App() {
               return;
             }
             if (action.kind === 'open_hub') {
+              if ((action.hub === 'ldar_overview' || action.hub === 'ldar_reports') && !canAccessLdarMode) {
+                return;
+              }
               setAiOpenedHub({ hub: action.hub, tab: action.tab });
               return;
             }
@@ -6755,7 +6812,7 @@ function App() {
       {aiOpenedFacility && currentAccount && user && (
         <FacilityDetailModal
           facility={facilities.find(f => f.id === aiOpenedFacility.id) || aiOpenedFacility}
-          userId={user.id}
+          userId={user.authUserId || user.id}
           teamNumber={effectiveUserTeam ?? 1}
           accountId={currentAccount.id}
           facilities={facilities}
@@ -6779,7 +6836,7 @@ function App() {
         <LDARFacilityDetailModal
           facility={facilities.find(f => f.id === aiOpenedLdarFacility.facility.id) || aiOpenedLdarFacility.facility}
           accountId={currentAccount.id}
-          userId={user.id}
+          userId={user.authUserId || user.id}
           defaultInspectorName={user.fullName || user.email}
           initialTab={aiOpenedLdarFacility.tab || 'schedule'}
           onClose={() => setAiOpenedLdarFacility(null)}
@@ -6796,7 +6853,7 @@ function App() {
           onClose={() => setAiOpenedHub(null)}
           facilities={facilities}
           accountId={currentAccount.id}
-          userId={user.id}
+          userId={user.authUserId || user.id}
           defaultInspectorName={user.fullName || user.email}
           initialTab={aiOpenedHub.tab || 'insights'}
           onOpenFacilityLdar={(fac) => {
@@ -6817,6 +6874,7 @@ function App() {
           isOpen={true}
           onClose={() => setAiOpenedHub(null)}
           scopedFacilities={facilities.filter(f => f.status !== 'sold')}
+          allFacilities={facilities}
           usingSelection={false}
           accountId={currentAccount.id}
         />

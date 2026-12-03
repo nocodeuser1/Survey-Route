@@ -1,6 +1,6 @@
 import { Inspection } from '../lib/supabase';
 import { formatTimeTo12Hour } from './timeFormat';
-import { APP_TIME_ZONE } from './dateUtils';
+import { getAccountTimeZone } from './dateUtils';
 
 /**
  * Gets the appropriate timestamp to display for an inspection
@@ -38,14 +38,15 @@ export function formatInspectionTimestamp(
   const timestamp = getDisplayTimestamp(inspection);
   const date = new Date(timestamp);
 
-  const dateString = date.toLocaleDateString('en-US', { timeZone: APP_TIME_ZONE });
+  const tz = getAccountTimeZone();
+  const dateString = date.toLocaleDateString('en-US', { timeZone: tz });
 
   if (hideTime) {
     return dateString;
   }
 
   const hhmm = date.toLocaleTimeString('en-GB', {
-    timeZone: APP_TIME_ZONE,
+    timeZone: tz,
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
@@ -63,7 +64,7 @@ export function formatInspectionTimestamp(
 export function formatInspectionDate(inspection: Inspection): string {
   const timestamp = getDisplayTimestamp(inspection);
   const date = new Date(timestamp);
-  return date.toLocaleDateString('en-US', { timeZone: APP_TIME_ZONE });
+  return date.toLocaleDateString('en-US', { timeZone: getAccountTimeZone() });
 }
 
 /**

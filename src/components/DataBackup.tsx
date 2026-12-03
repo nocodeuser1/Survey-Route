@@ -14,10 +14,12 @@ import {
   InspectionEdit,
   FacilityInspectionSchedule,
   SPCCComplianceTracking,
+  SPCCPlan,
   NotificationPreferences,
 } from '../lib/supabase';
 import JSZip from 'jszip';
 import { remapResponsePhotoIds } from '../utils/restorePhotoIds';
+import { extractStoragePathFromPublicUrl } from '../utils/spccPlans';
 
 interface DataBackupProps {
   accountId: string;
@@ -41,6 +43,7 @@ interface BackupData {
   inspectionEdits?: InspectionEdit[];
   facilityInspectionSchedules?: FacilityInspectionSchedule[];
   spccComplianceTracking?: SPCCComplianceTracking[];
+  spccPlans?: SPCCPlan[];
   notificationPreferences?: NotificationPreferences[];
 }
 
@@ -70,13 +73,13 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
       const inspectionIds = (inspectionsData || []).map(i => i.id);
 
       setExportProgress({ current: 1, total: totalStages, stage: 'Fetching inspection photos metadata...' });
-      let photosData: InspectionPhoto[] = [];
-      if (inspectionIds.length > 0) {
+      const photosData: InspectionPhoto[] = [];
+      for (let i = 0; i < inspectionIds.length; i += 150) {
         const { data } = await supabase
           .from('inspection_photos')
           .select('*')
-          .in('inspection_id', inspectionIds);
-        photosData = data || [];
+          .in('inspection_id', inspectionIds.slice(i, i + 150));
+        if (data) photosData.push(...data);
       }
 
       setExportProgress({ current: 2, total: totalStages, stage: 'Fetching route plans...' });
@@ -130,11 +133,21 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         .select('*')
         .eq('account_id', accountId);
 
-      setExportProgress({ current: 9, total: totalStages, stage: 'Fetching SPCC compliance...' });
+      setExportProgress({ current: 9, total: totalStages, stage: 'Fetching SPCC compliance & berm plans...' });
       const { data: spccTrackingData } = await supabase
         .from('spcc_compliance_tracking')
         .select('*')
         .eq('account_id', accountId);
+
+      const spccPlansData: SPCCPlan[] = [];
+      const facilityIds = facilities.map(f => f.id);
+      for (let i = 0; i < facilityIds.length; i += 150) {
+        const { data: planBatch } = await supabase
+          .from('spcc_plans')
+          .select('*')
+          .in('facility_id', facilityIds.slice(i, i + 150));
+        if (planBatch) spccPlansData.push(...(planBatch as SPCCPlan[]));
+      }
 
       setExportProgress({ current: 10, total: totalStages, stage: 'Fetching notification preferences...' });
       const { data: notificationPrefsData } = await supabase
@@ -158,6 +171,7 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         inspectionEdits: inspectionEditsData,
         facilityInspectionSchedules: facilitySchedulesData || [],
         spccComplianceTracking: spccTrackingData || [],
+        spccPlans: spccPlansData,
         notificationPreferences: notificationPrefsData || [],
       };
 
@@ -197,15 +211,22 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         await Promise.all(photoPromises);
       }
 
-      // Download SPCC plan PDFs from storage
-      const facilitiesWithSpcc = facilities.filter(f => f.spcc_plan_url);
-      if (facilitiesWithSpcc.length > 0) {
-        setExportProgress({ current: 0, total: facilitiesWithSpcc.length, stage: 'Downloading SPCC plan PDFs...' });
+      // Download SPCC plan PDFs from storage (both per-berm spcc_plans and legacy facility URLs)
+      const spccUrls = Array.from(
+        new Set(
+          [
+            ...spccPlansData.map(p => p.plan_url),
+            ...facilities.map(f => f.spcc_plan_url),
+          ].filter((u): u is string => Boolean(u)),
+        ),
+      );
+      if (spccUrls.length > 0) {
+        setExportProgress({ current: 0, total: spccUrls.length, stage: 'Downloading SPCC plan PDFs...' });
         let completedSpcc = 0;
 
-        const spccPromises = facilitiesWithSpcc.map(async (facility) => {
+        const spccPromises = spccUrls.map(async (planUrl) => {
           try {
-            const storagePath = facility.spcc_plan_url!.replace(/^.*\/spcc-plans\//, '');
+            const storagePath = extractStoragePathFromPublicUrl(planUrl, 'spcc-plans');
 
             const { data: blob, error } = await supabase.storage
               .from('spcc-plans')
@@ -220,7 +241,7 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
             console.error('Error processing SPCC plan:', err);
           } finally {
             completedSpcc++;
-            setExportProgress({ current: completedSpcc, total: facilitiesWithSpcc.length, stage: 'Downloading SPCC plan PDFs...' });
+            setExportProgress({ current: completedSpcc, total: spccUrls.length, stage: 'Downloading SPCC plan PDFs...' });
           }
         });
 
@@ -243,7 +264,7 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
-      alert(`Successfully exported backup with:\n- ${facilities.length} facilities\n- ${inspectionsData?.length || 0} inspections\n- ${photosData?.length || 0} inspection photos (files included)\n- ${routePlansData?.length || 0} saved routes\n- ${userSettingsData?.length || 0} user settings\n- ${homeBasesData?.length || 0} home bases\n- ${teamMembersData?.length || 0} team members\n- ${(userSignaturesData?.length || 0) + (teamSignaturesData?.length || 0)} signatures\n- ${inspectionEditsData.length} inspection edits\n- ${facilitySchedulesData?.length || 0} facility schedules\n- ${spccTrackingData?.length || 0} SPCC compliance records\n- ${notificationPrefsData?.length || 0} notification preferences\n- ${facilitiesWithSpcc.length} SPCC plan PDFs\n\nBackup includes all account data for complete restoration!`);
+      alert(`Successfully exported backup with:\n- ${facilities.length} facilities\n- ${inspectionsData?.length || 0} inspections\n- ${photosData?.length || 0} inspection photos (files included)\n- ${routePlansData?.length || 0} saved routes\n- ${userSettingsData?.length || 0} user settings\n- ${homeBasesData?.length || 0} home bases\n- ${teamMembersData?.length || 0} team members\n- ${(userSignaturesData?.length || 0) + (teamSignaturesData?.length || 0)} signatures\n- ${inspectionEditsData.length} inspection edits\n- ${facilitySchedulesData?.length || 0} facility schedules\n- ${spccTrackingData?.length || 0} SPCC compliance records\n- ${notificationPrefsData?.length || 0} notification preferences\n- ${spccUrls.length} SPCC plan PDFs\n\nBackup includes all account data for complete restoration!`);
     } catch (error) {
       console.error('Error exporting backup:', error);
       alert('Failed to export backup. Please try again.');
@@ -305,14 +326,17 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         const oldId = facility.id;
         const { id, created_at, updated_at: _facilityUpdatedAt, ...facilityData } = facility as any;
 
-        const { data: existingFacility } = await supabase
+        let lookupQuery = supabase
           .from('facilities')
           .select('id')
           .eq('account_id', accountId)
-          .eq('name', facility.name)
-          .eq('latitude', facility.latitude)
-          .eq('longitude', facility.longitude)
-          .maybeSingle();
+          .eq('name', facility.name);
+        if (facility.latitude != null && facility.longitude != null) {
+          lookupQuery = lookupQuery
+            .eq('latitude', facility.latitude)
+            .eq('longitude', facility.longitude);
+        }
+        const { data: existingFacility } = await lookupQuery.maybeSingle();
 
         if (existingFacility) {
           facilityIdMap.set(oldId, existingFacility.id);
@@ -449,7 +473,27 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
           if (routeData.facility_ids && Array.isArray(routeData.facility_ids)) {
             routeData.facility_ids = routeData.facility_ids
               .map((oldId: string) => facilityIdMap.get(oldId))
-              .filter((id: string | undefined): id is string => id !== undefined);
+              .filter((mappedId: string | undefined): mappedId is string => mappedId !== undefined);
+          }
+          if (routeData.plan_data && typeof routeData.plan_data === 'object') {
+            const pd = { ...routeData.plan_data };
+            if (Array.isArray(pd._routeFacilityIds)) {
+              pd._routeFacilityIds = pd._routeFacilityIds
+                .map((oldId: string) => facilityIdMap.get(oldId))
+                .filter((mappedId: string | undefined): mappedId is string => mappedId !== undefined);
+            }
+            if (Array.isArray(pd.routes)) {
+              pd.routes = pd.routes.map((day: any) => ({
+                ...day,
+                facilities: Array.isArray(day.facilities)
+                  ? day.facilities.map((stop: any) => ({
+                      ...stop,
+                      ...(stop?.id && facilityIdMap.has(stop.id) ? { id: facilityIdMap.get(stop.id) } : {}),
+                    }))
+                  : day.facilities,
+              }));
+            }
+            routeData.plan_data = pd;
           }
 
           const { error } = await supabase
@@ -652,8 +696,9 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         }
       }
 
-      // Restore SPCC plan PDFs from zip
+      // Restore SPCC plan PDFs from zip and preserve new URLs by (oldStoragePath -> publicUrl)
       let restoredSpccPlans = 0;
+      const restoredPlanUrlByOldPath = new Map<string, string>();
       const spccPlanFiles = Object.keys(zip.files).filter(f => f.startsWith('spcc-plans/') && !zip.files[f].dir);
       if (spccPlanFiles.length > 0) {
         setRestoreProgress({ current: 0, total: spccPlanFiles.length, stage: 'Restoring SPCC plan PDFs...' });
@@ -664,8 +709,8 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
             const pdfFile = zip.file(filePath);
             if (pdfFile) {
               const pdfBlob = await pdfFile.async('blob');
-              // Extract the original facility ID from path like spcc-plans/{facilityId}/spcc-plan-{timestamp}.pdf
-              const pathParts = filePath.replace('spcc-plans/', '').split('/');
+              const oldRelPath = filePath.replace('spcc-plans/', '');
+              const pathParts = oldRelPath.split('/');
               const oldFacilityId = pathParts[0];
               const newFacilityId = facilityIdMap.get(oldFacilityId);
 
@@ -675,12 +720,14 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
 
                 const { error: uploadError } = await supabase.storage
                   .from('spcc-plans')
-                  .upload(newStoragePath, pdfBlob, { contentType: 'application/pdf' });
+                  .upload(newStoragePath, pdfBlob, { contentType: 'application/pdf', upsert: true });
 
                 if (!uploadError) {
                   const { data: { publicUrl } } = supabase.storage
                     .from('spcc-plans')
                     .getPublicUrl(newStoragePath);
+
+                  restoredPlanUrlByOldPath.set(oldRelPath, publicUrl);
 
                   await supabase
                     .from('facilities')
@@ -699,6 +746,36 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
             console.error('Error processing SPCC plan:', err);
           }
           setRestoreProgress({ current: i + 1, total: spccPlanFiles.length, stage: 'Restoring SPCC plan PDFs...' });
+        }
+      }
+
+      // Restore multi-berm spcc_plans rows
+      if (backupData.spccPlans && backupData.spccPlans.length > 0) {
+        setRestoreProgress({ current: 0, total: backupData.spccPlans.length, stage: 'Restoring SPCC berm plans...' });
+        for (let i = 0; i < backupData.spccPlans.length; i++) {
+          const plan = backupData.spccPlans[i];
+          const newFacilityId = facilityIdMap.get(plan.facility_id);
+          if (!newFacilityId) continue;
+          const { id: _oldPlanId, created_at: _planCreated, updated_at: _planUpdated, ...planData } = plan as any;
+          let mappedPlanUrl = plan.plan_url;
+          if (plan.plan_url) {
+            const oldRel = extractStoragePathFromPublicUrl(plan.plan_url, 'spcc-plans');
+            mappedPlanUrl = restoredPlanUrlByOldPath.get(oldRel) ?? plan.plan_url;
+          }
+          const { error: planErr } = await supabase
+            .from('spcc_plans')
+            .upsert(
+              {
+                ...planData,
+                facility_id: newFacilityId,
+                plan_url: mappedPlanUrl,
+              },
+              { onConflict: 'facility_id,berm_index' },
+            );
+          if (planErr) {
+            console.error('Error restoring SPCC berm plan:', planErr);
+          }
+          setRestoreProgress({ current: i + 1, total: backupData.spccPlans.length, stage: 'Restoring SPCC berm plans...' });
         }
       }
 

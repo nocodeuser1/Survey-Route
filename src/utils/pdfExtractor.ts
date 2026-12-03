@@ -148,9 +148,10 @@ export async function extractTextFromPdf(
   file: File,
   config?: ExtractionConfig | null
 ): Promise<PdfExtractionResult> {
+  let pdf: pdfjsLib.PDFDocumentProxy | null = null;
   try {
     const arrayBuffer = await file.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: arrayBuffer }).promise;
+    pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: arrayBuffer }).promise;
 
     if (config) {
       const facilityName = await extractFieldValue(pdf, config.facility_name);
@@ -179,6 +180,10 @@ export async function extractTextFromPdf(
     return { file, text, error: null, pageCount: pdf.numPages };
   } catch (err: any) {
     return { file, text: null, error: err.message || 'Failed to parse PDF', pageCount: 0 };
+  } finally {
+    if (pdf) {
+      await pdf.destroy().catch(() => {});
+    }
   }
 }
 

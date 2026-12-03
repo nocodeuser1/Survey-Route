@@ -7,6 +7,7 @@ import { extractTextFromPdfs, ExtractionConfig } from '../utils/pdfExtractor';
 import { matchPdfsToFacilities, PdfMatchResult } from '../utils/spccPdfMatcher';
 import { buildPlanStoragePath } from '../utils/spccPlans';
 import { compressPDF, formatBytesMB } from '../utils/compressPDF';
+import { parseDateInput, formatDateDisplay } from '../utils/dateUtils';
 
 // 15 MB matches the inline single-file uploader's input cap. Anything
 // larger needs a manual "Save As → Reduced Size PDF" pass in Acrobat
@@ -16,29 +17,6 @@ const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 // Storage target after compression — same threshold as the inline flow.
 const COMPRESSION_TARGET_BYTES = 2 * 1024 * 1024;
 const MAX_FILE_COUNT = 200;
-
-/** Parse mm/dd/yy or mm/dd/yyyy into YYYY-MM-DD */
-function parseDateInput(input: string): string | null {
-  const trimmed = input.trim();
-  const match = trimmed.match(/^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$/);
-  if (!match) return null;
-  const month = parseInt(match[1], 10);
-  const day = parseInt(match[2], 10);
-  let year = parseInt(match[3], 10);
-  if (year < 100) year += 2000;
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
-
-/** Convert YYYY-MM-DD to mm/dd/yy for display */
-function formatDateDisplay(isoDate: string): string {
-  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return isoDate;
-  const year = parseInt(match[1], 10) % 100;
-  const month = parseInt(match[2], 10);
-  const day = parseInt(match[3], 10);
-  return `${String(month).padStart(2, '0')}/${String(day).padStart(2, '0')}/${String(year).padStart(2, '0')}`;
-}
 
 interface FacilitySelectProps {
   facilities: Facility[];
@@ -335,7 +313,10 @@ export default function BulkSPCCUploadModal({
     for (const result of validResults) {
       try {
         const facilityId = result.selectedFacilityId!;
-        const peDate = parseDateInput(result.overridePeDate) || result.overridePeDate;
+        const peDate = parseDateInput(result.overridePeDate);
+        if (!peDate) {
+          throw new Error(`Invalid PE Stamp Date "${result.overridePeDate}" — enter MM/DD/YY or MM/DD/YYYY`);
+        }
 
         // Bulk uploads always target Berm 1 (the default single-berm row that
         // the spcc_plans backfill guarantees exists for every facility). If
@@ -410,7 +391,7 @@ export default function BulkSPCCUploadModal({
         });
         const { error: uploadError } = await supabase.storage
           .from('spcc-plans')
-          .upload(fileName, uploadBlob, { contentType: 'application/pdf' });
+          .upload(fileName, uploadBlob, { contentType: 'application/pdf', upsert: true });
         if (uploadError) throw uploadError;
 
         const {
@@ -426,6 +407,7 @@ export default function BulkSPCCUploadModal({
             plan_url: publicUrl,
             pe_stamp_date: peDate,
             workflow_status: 'pe_stamped',
+            management_signature_applied_at: null,
           })
           .eq('id', targetPlan.id);
         if (updateError) throw updateError;
@@ -739,16 +721,20 @@ export default function BulkSPCCUploadModal({
                               <input
                                 type="text"
                                 placeholder="mm/dd/yy"
-                                value={result.overridePeDate ? (parseDateInput(result.overridePeDate) ? formatDateDisplay(result.overridePeDate) : result.overridePeDate) : ''}
+                                value={result.overridePeDate ? (/^\d{4}-\d{2}-\d{2}$/.test(result.overridePeDate) ? formatDateDisplay(result.overridePeDate) : result.overridePeDate) : ''}
                                 onChange={(e) => {
-                                  const val = e.target.value;
-                                  const parsed = parseDateInput(val);
-                                  updateResult(index, { overridePeDate: parsed || val });
+                                  updateResult(index, { overridePeDate: e.target.value });
+                                }}
+                                onBlur={(e) => {
+                                  const parsed = parseDateInput(e.target.value);
+                                  if (parsed) {
+                                    updateResult(index, { overridePeDate: formatDateDisplay(parsed) });
+                                  }
                                 }}
                                 className={`text-xs px-2 py-1 rounded border w-24 ${darkMode
                                   ? 'bg-gray-700 border-gray-600 text-white'
                                   : 'bg-white border-gray-300 text-gray-900'
-                                  } ${result.overridePeDate && !parseDateInput(result.overridePeDate) && !result.overridePeDate.match(/^\d{4}-\d{2}-\d{2}$/) ? 'border-red-400' : ''}`}
+                                  } ${result.overridePeDate && !parseDateInput(result.overridePeDate) ? 'border-red-400' : ''}`}
                               />
                             )}
                           </td>

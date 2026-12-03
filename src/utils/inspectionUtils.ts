@@ -1,14 +1,17 @@
 import type { Inspection } from '../lib/supabase';
 import { parseLocalDate } from './dateUtils';
-import { isFacilityInspectionCurrentAt } from './inspectionCompletion';
-export { getNewestCompletedInspection } from './inspectionCompletion';
+import {
+  isFacilityInspectionCurrentAt,
+  getEffectiveInspectionTimestamp,
+} from './inspectionCompletion';
+export { getNewestCompletedInspection, getEffectiveInspectionTimestamp } from './inspectionCompletion';
 
 export function isInspectionValid(inspection: Inspection | undefined): boolean {
   if (!inspection || inspection.status !== 'completed') {
     return false;
   }
 
-  const inspectionDate = new Date(inspection.conducted_at);
+  const inspectionDate = new Date(getEffectiveInspectionTimestamp(inspection));
   const oneYearAgo = new Date();
   oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
 
@@ -24,7 +27,7 @@ export function getInspectionStatus(inspection: Inspection | undefined): {
     return { isValid: false, daysUntilExpiry: null, inspectionDate: null };
   }
 
-  const inspectionDate = new Date(inspection.conducted_at);
+  const inspectionDate = new Date(getEffectiveInspectionTimestamp(inspection));
   const oneYearFromInspection = new Date(inspectionDate);
   oneYearFromInspection.setFullYear(oneYearFromInspection.getFullYear() + 1);
 
@@ -92,7 +95,7 @@ export function getFacilityInspectionExpiry(
   // Whichever evidence is newest wins: a fresh signed inspection supersedes
   // an older internal/external manual completion, and vice versa.
   const evidenceDate = getCurrentCompletionSource(facility, latestInspection) === 'inspection'
-    ? new Date(latestInspection!.conducted_at)
+    ? new Date(getEffectiveInspectionTimestamp(latestInspection!))
     : facility.spcc_completion_type && facility.spcc_inspection_date
       ? parseLocalDate(facility.spcc_inspection_date)
       : null;
@@ -142,7 +145,7 @@ export function getCurrentCompletionSource(
   if (!hasInspection) return hasManual ? 'manual' : null;
   if (!hasManual) return 'inspection';
   const manualTime = parseLocalDate(facility.spcc_inspection_date!).getTime();
-  const inspectionTime = parseLocalDate(latestInspection!.conducted_at).getTime();
+  const inspectionTime = parseLocalDate(getEffectiveInspectionTimestamp(latestInspection!)).getTime();
   return manualTime > inspectionTime ? 'manual' : 'inspection';
 }
 

@@ -51,13 +51,14 @@ export default function ComplianceDashboard({ accountId, onViewFacility }: Compl
     try {
       setLoading(true);
 
-      const { data: facilities, error: facilitiesError } = await supabase
+      const { data: rawFacilities, error: facilitiesError } = await supabase
         .from('facilities')
         .select('*')
         .eq('account_id', accountId)
         .order('name');
 
       if (facilitiesError) throw facilitiesError;
+      const facilities = (rawFacilities || []).filter(f => f.status !== 'sold');
 
       const { data: spccData, error: spccError } = await supabase
         .from('spcc_compliance_tracking')

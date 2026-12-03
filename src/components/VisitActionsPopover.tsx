@@ -338,7 +338,8 @@ export default function VisitActionsPopover({
       await saveFieldVisitTime(
         facility.id,
         parsed ? parseDateInput(dateInput) || facility.field_visit_date || null : null,
-        parsed
+        parsed,
+        facility.account_id || '',
       );
       facility.field_visit_time = parsed;
       setTimeInput(formatVisitTimeDisplay(parsed));

@@ -828,7 +828,7 @@ export default function LDARObservationPathEditor({
       // For facilities WITHOUT an SPCC plan (user uploaded their own
       // LDAR PDF), we trust the existing source and skip this step.
       let workingImage = pageImage;
-      if (facility.spcc_plan_url) {
+      if (facility.spcc_plan_url && facility.ldar_site_plan_source_page != null) {
         try {
           const fresh = await refreshSourceFromSPCC(facility);
           if (fresh) {
@@ -1091,6 +1091,7 @@ export default function LDARObservationPathEditor({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (document.querySelector('[data-ldar-source-selector="true"]')) return;
       e.stopImmediatePropagation();
       e.preventDefault();
       const target = e.target as HTMLElement | null;

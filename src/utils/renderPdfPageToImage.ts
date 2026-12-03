@@ -46,6 +46,7 @@ export async function renderPdfPageToImage(
   const arrayBuffer = await resp.arrayBuffer();
 
   const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: arrayBuffer }).promise;
+  try {
   if (pageNum < 1 || pageNum > pdf.numPages) {
     throw new Error(`Page ${pageNum} out of range (PDF has ${pdf.numPages} pages)`);
   }
@@ -108,4 +109,7 @@ export async function renderPdfPageToImage(
     page: pageNum,
     numPages: pdf.numPages,
   };
+  } finally {
+    await pdf.destroy().catch(() => {});
+  }
 }

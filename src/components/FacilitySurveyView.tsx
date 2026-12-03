@@ -5,11 +5,79 @@ import HandsFreeMode from './HandsFreeMode';
 import SurveyFieldPhotos from './SurveyFieldPhotos';
 import {
   enqueueFacilitySurveyData,
+  generateOfflineUuid,
+  getSurveyPhotoSrc,
   isOfflineNow,
   isOfflineOrNetworkError,
   mergeSurveyDataWithOfflineQueue,
+  uploadSurveyPhotos,
 } from '../lib/offlineSyncEngine';
 import type { SurveyPhotoEntry } from '../lib/surveyDataMerge';
+
+async function compressPhotoFile(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = objectUrl;
+    });
+    const maxDim = 1920;
+    let width = img.naturalWidth || img.width;
+    let height = img.naturalHeight || img.height;
+    if (width > maxDim || height > maxDim) {
+      const scale = Math.min(maxDim / width, maxDim / height);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D unavailable');
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } catch {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => reject(new Error('Failed to read image'));
+      reader.readAsDataURL(file);
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function SurveyValueImage({ value, alt, className }: { value: string; alt: string; className: string }) {
+  const isDirectUrl = value.startsWith('data:') || value.startsWith('http://') || value.startsWith('https://');
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(isDirectUrl ? value : null);
+
+  useEffect(() => {
+    if (isDirectUrl) {
+      setResolvedSrc(value);
+      return;
+    }
+    let cancelled = false;
+    setResolvedSrc(null);
+    void getSurveyPhotoSrc({ path: value }).then((url) => {
+      if (!cancelled) setResolvedSrc(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDirectUrl, value]);
+
+  if (!resolvedSrc) {
+    return (
+      <div className="flex h-20 w-24 items-center justify-center rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-100 dark:bg-gray-700">
+        <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
+      </div>
+    );
+  }
+  return <img src={resolvedSrc} alt={alt} className={className} />;
+}
 
 interface FacilitySurveyViewProps {
   facility: Facility;
@@ -41,10 +109,10 @@ export default function FacilitySurveyView({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showHandsFree, setShowHandsFree] = useState(false);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const isDrawingRef = useRef(false);
+  const canvasRefs = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const drawingFieldRef = useRef<string | null>(null);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
-  const [activeSignatureField, setActiveSignatureField] = useState<string | null>(null);
+  const [editingSignatureFields, setEditingSignatureFields] = useState<Set<string>>(new Set());
 
   // Photos saved on each field (Hands-Free captures). The survey-type list
   // query leaves photos out to stay small, so they are read here for just
@@ -129,6 +197,8 @@ export default function FacilitySurveyView({
         const val = values[f.id];
         if (val === null || val === undefined || val === '') return true;
         if (Array.isArray(val) && val.length === 0) return true;
+        if (val === false && f.field_type === 'checkbox') return true;
+        if (val === 0 && f.field_type === 'rating') return true;
         return false;
       });
 
@@ -140,6 +210,7 @@ export default function FacilitySurveyView({
 
       // Upsert each field value
       const completedAt = new Date().toISOString();
+      const accountId = facility.account_id || surveyType.account_id || '';
       const upserts = fields.map(field => ({
         facility_id: facility.id,
         survey_type_id: surveyType.id,
@@ -147,11 +218,12 @@ export default function FacilitySurveyView({
         value: values[field.id] ?? null,
         completed_by: userId,
         completed_at: completedAt,
+        _fieldType: field.field_type,
       }));
 
       const queueOffline = async () => {
         await enqueueFacilitySurveyData({
-          accountId: facility.account_id || surveyType.account_id || '',
+          accountId,
           facilityId: facility.id,
           facilityName: facility.name,
           surveyTypeId: surveyType.id,
@@ -174,28 +246,37 @@ export default function FacilitySurveyView({
       }
 
       try {
-        for (const upsert of upserts) {
-          // Check if record exists
-          const existing = existingData.find(
-            d => d.field_id === upsert.field_id
-          );
-
-          if (existing) {
-            const { error: updateError } = await supabase
-              .from('facility_survey_data')
-              .update({
-                value: upsert.value,
-                completed_by: upsert.completed_by,
-                completed_at: upsert.completed_at,
-              })
-              .eq('id', existing.id);
-            if (updateError) throw updateError;
-          } else {
-            const { error: insertError } = await supabase
-              .from('facility_survey_data')
-              .insert(upsert);
-            if (insertError) throw insertError;
+        for (const item of upserts) {
+          let valueToStore = item.value;
+          if (
+            item._fieldType === 'photo' &&
+            typeof valueToStore === 'string' &&
+            valueToStore.startsWith('data:')
+          ) {
+            const uploaded = await uploadSurveyPhotos(
+              [{ id: generateOfflineUuid(), url: valueToStore }],
+              { accountId, facilityId: facility.id },
+            );
+            if (uploaded[0]?.path) {
+              valueToStore = uploaded[0].path;
+              setValues(prev => ({ ...prev, [item.field_id]: uploaded[0].path as string }));
+            }
           }
+
+          const { error: upsertError } = await supabase
+            .from('facility_survey_data')
+            .upsert(
+              {
+                facility_id: item.facility_id,
+                survey_type_id: item.survey_type_id,
+                field_id: item.field_id,
+                value: valueToStore,
+                completed_by: item.completed_by,
+                completed_at: item.completed_at,
+              },
+              { onConflict: 'facility_id,survey_type_id,field_id' },
+            );
+          if (upsertError) throw upsertError;
         }
       } catch (saveErr) {
         if (isOfflineOrNetworkError(saveErr)) {
@@ -215,28 +296,50 @@ export default function FacilitySurveyView({
     }
   };
 
-  // Signature drawing handlers
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    isDrawingRef.current = true;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+  // Signature drawing handlers (per-field canvas + CSS-to-canvas coordinate scaling)
+  const getCanvasCoords = (
+    canvas: HTMLCanvasElement,
+    e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>,
+  ) => {
     const rect = canvas.getBoundingClientRect();
-    const point = 'touches' in e
-      ? { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top }
-      : { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    lastPointRef.current = point;
+    const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+    const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
+    const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
+    return {
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
+    };
   };
 
-  const draw = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    if (!isDrawingRef.current) return;
-    const canvas = canvasRef.current;
+  const startDrawing = (
+    fieldId: string,
+    e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>,
+  ) => {
+    const canvas = canvasRefs.current.get(fieldId);
+    if (!canvas) return;
+    drawingFieldRef.current = fieldId;
+    const point = getCanvasCoords(canvas, e);
+    lastPointRef.current = point;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 1, 0, Math.PI * 2);
+      ctx.fillStyle = '#000';
+      ctx.fill();
+    }
+  };
+
+  const draw = (
+    fieldId: string,
+    e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>,
+  ) => {
+    if (drawingFieldRef.current !== fieldId) return;
+    const canvas = canvasRefs.current.get(fieldId);
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const rect = canvas.getBoundingClientRect();
-    const point = 'touches' in e
-      ? { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top }
-      : { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const point = getCanvasCoords(canvas, e);
 
     if (lastPointRef.current) {
       ctx.beginPath();
@@ -250,24 +353,30 @@ export default function FacilitySurveyView({
     lastPointRef.current = point;
   };
 
-  const stopDrawing = () => {
-    isDrawingRef.current = false;
+  const stopDrawing = (fieldId: string) => {
+    if (drawingFieldRef.current !== fieldId) return;
+    drawingFieldRef.current = null;
     lastPointRef.current = null;
-    if (activeSignatureField && canvasRef.current) {
-      const dataUrl = canvasRef.current.toDataURL();
-      updateField(activeSignatureField, dataUrl);
+    const canvas = canvasRefs.current.get(fieldId);
+    if (canvas) {
+      const dataUrl = canvas.toDataURL('image/png');
+      updateField(fieldId, dataUrl);
+      setEditingSignatureFields(prev => {
+        const next = new Set(prev);
+        next.delete(fieldId);
+        return next;
+      });
     }
   };
 
-  const clearSignature = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    if (activeSignatureField) {
-      updateField(activeSignatureField, '');
+  const clearSignature = (fieldId: string) => {
+    const canvas = canvasRefs.current.get(fieldId);
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
     }
+    updateField(fieldId, '');
+    setEditingSignatureFields(prev => new Set(prev).add(fieldId));
   };
 
   const completedCount = fields.filter(f => {
@@ -407,10 +516,15 @@ export default function FacilitySurveyView({
       case 'photo':
         return (
           <div className="space-y-2">
-            {value && typeof value === 'string' && value.startsWith('data:') && (
+            {value && typeof value === 'string' && value.length > 0 && (
               <div className="relative inline-block">
-                <img src={value} alt="Captured" className="max-h-32 rounded-lg border border-gray-200 dark:border-gray-600" />
+                <SurveyValueImage
+                  value={value}
+                  alt="Captured"
+                  className="max-h-32 rounded-lg border border-gray-200 dark:border-gray-600"
+                />
                 <button
+                  type="button"
                   onClick={() => updateField(field.id, '')}
                   className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 text-white rounded-full flex items-center justify-center shadow-sm hover:bg-red-600"
                 >
@@ -426,14 +540,17 @@ export default function FacilitySurveyView({
                 accept="image/*"
                 capture="environment"
                 className="hidden"
-                onChange={(e) => {
+                onChange={async (e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (file) {
-                    const reader = new FileReader();
-                    reader.onloadend = () => {
-                      updateField(field.id, reader.result as string);
-                    };
-                    reader.readAsDataURL(file);
+                    try {
+                      const compressed = await compressPhotoFile(file);
+                      if (compressed) updateField(field.id, compressed);
+                    } catch (err) {
+                      console.error('[FacilitySurveyView] Photo compression error:', err);
+                      setError('Could not process selected photo.');
+                    }
                   }
                 }}
               />
@@ -441,16 +558,23 @@ export default function FacilitySurveyView({
           </div>
         );
 
-      case 'signature':
+      case 'signature': {
+        const hasSignature = typeof value === 'string' && value.length > 0;
+        const isEditingSig = !hasSignature || editingSignatureFields.has(field.id);
         return (
           <div className="space-y-2">
-            {value && typeof value === 'string' && value.startsWith('data:') && activeSignatureField !== field.id && (
-              <div className="relative inline-block">
-                <img src={value} alt="Signature" className="max-h-20 rounded border border-gray-200 dark:border-gray-600 bg-white" />
+            {hasSignature && !isEditingSig && (
+              <div className="relative inline-flex items-center">
+                <SurveyValueImage
+                  value={value as string}
+                  alt="Signature"
+                  className="max-h-20 rounded border border-gray-200 dark:border-gray-600 bg-white"
+                />
                 <button
+                  type="button"
                   onClick={() => {
                     updateField(field.id, '');
-                    setActiveSignatureField(field.id);
+                    setEditingSignatureFields(prev => new Set(prev).add(field.id));
                   }}
                   className="ml-2 text-xs text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
                 >
@@ -458,32 +582,35 @@ export default function FacilitySurveyView({
                 </button>
               </div>
             )}
-            {(!value || activeSignatureField === field.id) && (
+            {isEditingSig && (
               <div className="border border-gray-300 dark:border-gray-600 rounded-lg overflow-hidden bg-white">
                 <canvas
-                  ref={activeSignatureField === field.id ? canvasRef : undefined}
+                  ref={(el) => {
+                    if (el) canvasRefs.current.set(field.id, el);
+                    else canvasRefs.current.delete(field.id);
+                  }}
                   width={320}
                   height={100}
                   className="w-full cursor-crosshair touch-none"
-                  onMouseDown={activeSignatureField === field.id ? startDrawing : () => setActiveSignatureField(field.id)}
-                  onMouseMove={draw}
-                  onMouseUp={stopDrawing}
-                  onMouseLeave={stopDrawing}
+                  onMouseDown={(e) => startDrawing(field.id, e)}
+                  onMouseMove={(e) => draw(field.id, e)}
+                  onMouseUp={() => stopDrawing(field.id)}
+                  onMouseLeave={() => stopDrawing(field.id)}
                   onTouchStart={(e) => {
-                    if (activeSignatureField !== field.id) {
-                      setActiveSignatureField(field.id);
-                    } else {
-                      e.preventDefault();
-                      startDrawing(e);
-                    }
+                    e.preventDefault();
+                    startDrawing(field.id, e);
                   }}
-                  onTouchMove={(e) => { e.preventDefault(); draw(e); }}
-                  onTouchEnd={stopDrawing}
+                  onTouchMove={(e) => {
+                    e.preventDefault();
+                    draw(field.id, e);
+                  }}
+                  onTouchEnd={() => stopDrawing(field.id)}
                 />
                 <div className="flex items-center justify-between px-2 py-1 bg-gray-50 dark:bg-gray-700 border-t border-gray-200 dark:border-gray-600">
                   <span className="text-[10px] text-gray-400">Sign above</span>
                   <button
-                    onClick={clearSignature}
+                    type="button"
+                    onClick={() => clearSignature(field.id)}
                     className="text-xs text-red-500 hover:text-red-600"
                   >
                     Clear
@@ -493,6 +620,7 @@ export default function FacilitySurveyView({
             )}
           </div>
         );
+      }
 
       case 'location':
         return (

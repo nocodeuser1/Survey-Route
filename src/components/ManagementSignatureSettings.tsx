@@ -16,7 +16,7 @@ import { autocropSignature } from '../utils/signatureAutocrop';
  *   Non-admins see a read-only summary.
  */
 export default function ManagementSignatureSettings() {
-  const { currentAccount, accountRole, refreshAccounts } = useAccount();
+  const { currentAccount, accountRole, isAgencyAdmin, refreshAccounts } = useAccount();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [loading, setLoading] = useState(true);
@@ -35,7 +35,7 @@ export default function ManagementSignatureSettings() {
   // Manual crop modal state
   const [showCropper, setShowCropper] = useState(false);
 
-  const isAdmin = accountRole === 'account_admin';
+  const isAdmin = accountRole === 'account_admin' || isAgencyAdmin;
 
   function onDragEnter(e: React.DragEvent) {
     if (!isAdmin || uploading || removing) return;
@@ -528,7 +528,7 @@ function SignatureCropperModal({ imageUrl, loading, onApply, onCancel }: Signatu
     const dy = (e.clientY - dragRef.current.startClientY) / rect.height;
     const start = dragRef.current.startCrop;
 
-    let next: CropRect = { ...start };
+    const next: CropRect = { ...start };
     if (dragRef.current.mode === 'move') {
       next.x = clamp(start.x + dx, 0, 1 - start.width);
       next.y = clamp(start.y + dy, 0, 1 - start.height);

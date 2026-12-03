@@ -2,7 +2,6 @@ import { useState, useRef, useEffect } from 'react';
 import { Save, Trash2, Edit, Smartphone } from 'lucide-react';
 import { supabase, TeamSignature } from '../lib/supabase';
 import SignatureCanvas from 'react-signature-canvas';
-import { useDarkMode } from '../contexts/DarkModeContext';
 import { autocropSignature } from '../utils/signatureAutocrop';
 
 interface SignatureSetupProps {
@@ -14,7 +13,6 @@ interface SignatureSetupProps {
 }
 
 export default function SignatureSetup({ userId, teamNumber, onSaved, accountId, isOwnerOrAdmin }: SignatureSetupProps) {
-  const { darkMode } = useDarkMode();
   const sigCanvas = useRef<SignatureCanvas>(null);
   const [inspectorName, setInspectorName] = useState('');
   const [existingSignature, setExistingSignature] = useState<TeamSignature | null>(null);
@@ -215,10 +213,10 @@ export default function SignatureSetup({ userId, teamNumber, onSaved, accountId,
             </button>
 
             {/* Desktop: Inline signature canvas */}
-            <div className="hidden md:block border-2 border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 transition-colors duration-200">
+            <div className="hidden md:block border-2 border-gray-300 dark:border-gray-600 rounded-md bg-white transition-colors duration-200">
               <SignatureCanvas
                 ref={sigCanvas}
-                penColor={darkMode ? '#ffffff' : '#000000'}
+                penColor="#000000"
                 canvasProps={{
                   className: 'w-full h-32 touch-action-none',
                 }}
@@ -301,17 +299,17 @@ export default function SignatureSetup({ userId, teamNumber, onSaved, accountId,
             />
           </div>
 
-          {/* Signature Canvas - Takes remaining space */}
-          <div className="flex-1 bg-white dark:bg-gray-700 border-y-2 border-gray-300 dark:border-gray-600 relative overflow-hidden transition-colors duration-200">
+          {/* Signature Canvas - Always light paper surface with dark ink */}
+          <div className="flex-1 bg-white border-y-2 border-gray-300 dark:border-gray-600 relative overflow-hidden transition-colors duration-200">
             <SignatureCanvas
               ref={sigCanvas}
-              penColor={darkMode ? '#ffffff' : '#000000'}
+              penColor="#000000"
               canvasProps={{
                 className: 'absolute inset-0 w-full h-full touch-action-none',
                 style: { width: '100%', height: '100%' }
               }}
             />
-            <p className="absolute top-2 left-2 text-xs text-gray-400 dark:text-gray-500 pointer-events-none">
+            <p className="absolute top-2 left-2 text-xs text-gray-400 pointer-events-none">
               Sign with your finger
             </p>
           </div>

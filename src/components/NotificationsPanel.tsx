@@ -49,19 +49,33 @@ export default function NotificationsPanel({
     try {
       setLoading(true);
 
-      const { data, error } = await supabase
-        .from('notification_history')
-        .select('*')
-        .eq('user_id', userId)
-        .eq('account_id', accountId)
-        .is('dismissed_at', null)
-        .order('sent_at', { ascending: false })
-        .limit(20);
+      const [listRes, unreadCountRes] = await Promise.all([
+        supabase
+          .from('notification_history')
+          .select('*')
+          .eq('user_id', userId)
+          .eq('account_id', accountId)
+          .is('dismissed_at', null)
+          .order('sent_at', { ascending: false })
+          .limit(20),
+        supabase
+          .from('notification_history')
+          .select('id', { count: 'exact', head: true })
+          .eq('user_id', userId)
+          .eq('account_id', accountId)
+          .is('dismissed_at', null)
+          .is('read_at', null),
+      ]);
 
-      if (error) throw error;
+      if (listRes.error) throw listRes.error;
 
-      setNotifications(data || []);
-      setUnreadCount(data?.filter(n => !n.read_at).length || 0);
+      const rows = listRes.data || [];
+      setNotifications(rows);
+      setUnreadCount(
+        typeof unreadCountRes.count === 'number'
+          ? unreadCountRes.count
+          : rows.filter(n => !n.read_at).length,
+      );
     } catch (error) {
       console.error('Error loading notifications:', error);
     } finally {
@@ -291,7 +305,7 @@ export default function NotificationsPanel({
                               </button>
                             )}
 
-                            {notification.facility_id && (
+                            {(notification.facility_id || notification.metadata?.ldar_alert_type === 'ldar_cert_expiring') && (
                               <button
                                 onClick={() => handleNotificationClick(notification)}
                                 className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1"
