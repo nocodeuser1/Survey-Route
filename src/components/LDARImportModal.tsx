@@ -1290,6 +1290,9 @@ export default function LDARImportModal({
           toCreate.set(r.name, arr);
         }
         const createdIds = new Map<string, string>();
+        // Required on every pad. Same rule as the general facility import:
+        // join the account's existing batch, or start one.
+        const uploadBatchId = facilities.find(f => f.upload_batch_id)?.upload_batch_id || crypto.randomUUID();
         const newRows: Record<string, unknown>[] = [];
         const newNames: string[] = [];
         for (const [name, group] of toCreate) {
@@ -1303,6 +1306,7 @@ export default function LDARImportModal({
           newRows.push({
             user_id: DEMO_USER_ID,
             account_id: accountId,
+            upload_batch_id: uploadBatchId,
             name,
             latitude: located.lat,
             longitude: located.lng,
