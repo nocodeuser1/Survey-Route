@@ -5627,7 +5627,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 onChange={setSearchQuery}
                 placeholder={`Search name, address, ${facilityIdLabel.short}, or checklist...`}
                 size="sm"
-                containerClassName="relative flex-1 min-w-0 sm:min-w-[180px]"
+                // Compact at rest; grows smoothly when focused and stays
+                // wide while it holds a query. Phones keep the full row width.
+                containerClassName={`relative min-w-0 flex-1 sm:flex-none sm:transition-[width] sm:duration-300 sm:ease-out motion-reduce:transition-none sm:focus-within:w-96 ${searchQuery ? 'sm:w-96' : 'sm:w-52'}`}
               />
 
               {/* View controls group */}
