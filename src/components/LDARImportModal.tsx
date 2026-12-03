@@ -62,7 +62,7 @@ interface ExternalFacilityLink {
 
 /** How a site name was matched: chosen here, remembered from before,
  *  LeakTracker / Camino id, exact name, partial-name guess, or not at all. */
-type MatchHow = 'manual' | 'saved' | 'unloaded' | 'id' | 'exact' | 'guess' | 'none' | 'skip' | 'create';
+type MatchHow = 'manual' | 'saved' | 'unloaded' | 'id' | 'exact' | 'guess' | 'none' | 'skip' | 'create' | 'wrong';
 
 interface Resolution {
   facility: Facility | null;
@@ -90,6 +90,10 @@ const SKIP_SITE = '__skip__';
 const CREATE_SITE = '__create__';
 // Forget the saved match for a site and go back to automatic matching.
 const CLEAR_SITE = '__clear__';
+// The shown match was marked incorrect and no other pad is picked yet. The
+// site is held back (nothing imported, no pad created) and is saved as
+// "don't import" until a pad is chosen, so the wrong match cannot come back.
+const WRONG_SITE = '__wrong__';
 // Nearest-pad suggestions farther than this are not offered.
 const SUGGEST_RADIUS_M = 2000;
 // "Use nearest pad" bulk action only takes suggestions this close.
@@ -521,7 +525,7 @@ export default function LDARImportModal({
   const [linksVersion, setLinksVersion] = useState(0);
   const [linksError, setLinksError] = useState<string | null>(null);
   const [matchFilter, setMatchFilter] = useState('');
-  const [showAllMatches, setShowAllMatches] = useState(false);
+  const [matchView, setMatchView] = useState<'review' | 'matched' | 'wrong' | 'all'>('review');
   const [savingMatches, setSavingMatches] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   // True until the saved matches for this account are loaded (and while
@@ -599,6 +603,7 @@ export default function LDARImportModal({
   const resolveDetailed = (rawName: string, rawCode?: string, ltpFacilityId?: string): Resolution => {
     const manual = rawName ? manualFacilityMap[rawName] || '' : '';
     if (manual === SKIP_SITE) return { facility: null, how: 'skip' };
+    if (manual === WRONG_SITE) return { facility: null, how: 'wrong' };
     if (
       manual === CREATE_SITE &&
       effectiveKind === 'facilities' &&
@@ -607,6 +612,7 @@ export default function LDARImportModal({
       return { facility: null, how: 'create' };
     }
     if (manual && manual !== CREATE_SITE && manual !== CLEAR_SITE) {
+      // (WRONG_SITE returned above, so `manual` is a pad id here.)
       const f = facilityById.get(manual);
       if (f) return { facility: f, how: 'manual' };
     }
@@ -754,6 +760,7 @@ export default function LDARImportModal({
       }
     }
     const order: Record<MatchHow, number> = {
+      wrong: -1,
       unloaded: 0,
       none: 1,
       guess: 2,
@@ -775,10 +782,26 @@ export default function LDARImportModal({
   const needsAttention = matchPreview.entries.filter(
     e =>
       e.resolution.how === 'none' ||
+      e.resolution.how === 'wrong' ||
       e.resolution.how === 'guess' ||
       e.resolution.how === 'unloaded' ||
       (e.resolution.how === 'saved' && e.resolution.savedMethod === 'guess'),
   );
+  const isFuzzy = (e: MatchEntry) =>
+    e.resolution.how === 'guess' || (e.resolution.how === 'saved' && e.resolution.savedMethod === 'guess');
+  // Sites that currently point at a pad: the "site -> pad" list to check.
+  const matchedEntries = matchPreview.entries.filter(e => !!e.resolution.facility);
+  const fuzzyEntries = matchedEntries.filter(isFuzzy);
+  const wrongEntries = matchPreview.entries.filter(e => e.resolution.how === 'wrong');
+  const unmatchedEntries = matchPreview.entries.filter(
+    e => e.resolution.how === 'none' || e.resolution.how === 'unloaded',
+  );
+  // Which Survey Route pads have at least one LeakTracker site pointing at them.
+  const coveredPadIds = new Set(matchedEntries.map(e => e.resolution.facility!.id));
+  const activePads = facilities.filter(f => f.status !== 'sold');
+  const uncoveredActivePads = activePads
+    .filter(f => !coveredPadIds.has(f.id))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   if (!isOpen) return null;
 
@@ -850,7 +873,7 @@ export default function LDARImportModal({
         if (clrErr) throw clrErr;
         continue;
       }
-      const facilityId = choice === SKIP_SITE ? null : choice;
+      const facilityId = choice === SKIP_SITE || choice === WRONG_SITE ? null : choice;
       const matchMethod = facilityId ? 'manual' : 'skipped';
       const { error: upErr } = await supabase.from('ldar_external_facility_links').upsert(
         {
@@ -2044,36 +2067,87 @@ export default function LDARImportModal({
                       <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                         LeakTracker site → Survey Route pad
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setShowAllMatches(false)}
-                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                            !showAllMatches
-                              ? 'bg-amber-500 text-white border-amber-500'
-                              : 'border-slate-300 dark:border-white/[0.12] text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          To review ({needsAttention.length})
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowAllMatches(true)}
-                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                            showAllMatches
-                              ? 'bg-teal-600 text-white border-teal-600'
-                              : 'border-slate-300 dark:border-white/[0.12] text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          All sites ({matchPreview.entries.length})
-                        </button>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {(
+                          [
+                            ['review', `To review (${needsAttention.length})`, 'bg-amber-500 text-white border-amber-500'],
+                            ['matched', `Matched (${matchedEntries.length})`, 'bg-emerald-600 text-white border-emerald-600'],
+                            ['wrong', `Marked wrong (${wrongEntries.length})`, 'bg-rose-600 text-white border-rose-600'],
+                            ['all', `All sites (${matchPreview.entries.length})`, 'bg-teal-600 text-white border-teal-600'],
+                          ] as const
+                        ).map(([view, label, on]) => (
+                          <button
+                            key={view}
+                            type="button"
+                            onClick={() => setMatchView(view)}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                              matchView === view
+                                ? on
+                                : 'border-slate-300 dark:border-white/[0.12] text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
                       </div>
+                    </div>
+                    {/* At-a-glance answer: did everything find a pad, and how sure is it */}
+                    <div
+                      className={`rounded-lg border p-2.5 text-[11px] leading-relaxed space-y-1 ${
+                        darkMode ? 'bg-[#182234]/60 border-white/[0.08]' : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-slate-700 dark:text-slate-200">
+                        <span>
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            {matchedEntries.length - fuzzyEntries.length}
+                          </span>{' '}
+                          matched
+                        </span>
+                        <span>
+                          <span className="font-bold text-amber-600 dark:text-amber-400">{fuzzyEntries.length}</span>{' '}
+                          matched by a name guess
+                        </span>
+                        <span>
+                          <span className="font-bold text-rose-600 dark:text-rose-400">{unmatchedEntries.length}</span>{' '}
+                          with no pad
+                        </span>
+                        {wrongEntries.length > 0 && (
+                          <span>
+                            <span className="font-bold text-rose-600 dark:text-rose-400">{wrongEntries.length}</span>{' '}
+                            marked wrong, waiting for a pad
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={
+                          uncoveredActivePads.length === 0
+                            ? 'font-semibold text-emerald-600 dark:text-emerald-400'
+                            : 'font-semibold text-amber-600 dark:text-amber-400'
+                        }
+                      >
+                        {uncoveredActivePads.length === 0
+                          ? `All ${activePads.length} active pads have a LeakTracker site on this sheet.`
+                          : `${activePads.length - uncoveredActivePads.length} of ${activePads.length} active pads have a LeakTracker site on this sheet.`}
+                      </div>
+                      {uncoveredActivePads.length > 0 && (
+                        <details>
+                          <summary className="cursor-pointer text-slate-600 dark:text-slate-300">
+                            {uncoveredActivePads.length} active pad{uncoveredActivePads.length === 1 ? '' : 's'} with
+                            no site yet
+                          </summary>
+                          <div className="pt-1 text-slate-600 dark:text-slate-300">
+                            {uncoveredActivePads.map(f => f.name).join(' · ')}
+                          </div>
+                        </details>
+                      )}
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                       Matches are saved to the account and used for every sheet (Facilities, Surveys, Leaks) and
                       every later import. Changing a match later moves that site's already-imported surveys and
                       leaks to the new pad. Several LeakTracker sites (a pad and its CVS or flare) can point at one
-                      pad.
+                      pad. Open Matched to check each site against its pad. Wrong holds a site
+                      back (nothing is imported for it) and lists it under Marked wrong until you pick its pad.
                     </p>
                     <div className="flex items-center gap-2 flex-wrap">
                       <div className="relative flex-1 min-w-[10rem]">
@@ -2124,7 +2198,15 @@ export default function LDARImportModal({
                     >
                       {(() => {
                         const q = normalizeFacilityKey(matchFilter);
-                        const list = (showAllMatches ? matchPreview.entries : needsAttention).filter(
+                        const source =
+                          matchView === 'all'
+                            ? matchPreview.entries
+                            : matchView === 'matched'
+                              ? matchedEntries
+                              : matchView === 'wrong'
+                                ? wrongEntries
+                                : needsAttention;
+                        const list = source.filter(
                           e =>
                             !q ||
                             normalizeFacilityKey(e.name).includes(q) ||
@@ -2133,7 +2215,15 @@ export default function LDARImportModal({
                         if (list.length === 0) {
                           return (
                             <div className="p-3 text-xs text-slate-500 dark:text-slate-400">
-                              {showAllMatches || q ? 'No sites match the filter.' : 'Every site is matched or decided.'}
+                              {q
+                                ? 'No sites match the filter.'
+                                : matchView === 'wrong'
+                                  ? 'Nothing is marked wrong. Use "Wrong" on a row under Matched to send it here.'
+                                  : matchView === 'matched'
+                                    ? 'No site points at a pad yet.'
+                                    : matchView === 'all'
+                                      ? 'No sites on this sheet.'
+                                      : 'Every site is matched or decided.'}
                             </div>
                           );
                         }
@@ -2152,6 +2242,8 @@ export default function LDARImportModal({
                               return { text: 'Same name', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' };
                             case 'guess':
                               return { text: 'Guess: confirm', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' };
+                            case 'wrong':
+                              return { text: 'Marked wrong: pick a pad', cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300' };
                             case 'skip':
                               return { text: "Won't import", cls: 'bg-slate-500/15 text-slate-600 dark:text-slate-300' };
                             case 'unloaded':
@@ -2166,9 +2258,25 @@ export default function LDARImportModal({
                           const b = badge(e);
                           const rawChoice = manualFacilityMap[e.name] || '';
                           const choice = rawChoice === CREATE_SITE && effectiveKind !== 'facilities' ? '' : rawChoice;
+                          const isWrong = e.resolution.how === 'wrong';
+                          const apart =
+                            e.resolution.facility &&
+                            e.lat !== null &&
+                            e.lng !== null &&
+                            Number.isFinite(Number(e.resolution.facility.latitude)) &&
+                            Number.isFinite(Number(e.resolution.facility.longitude)) &&
+                            Number(e.resolution.facility.latitude) !== 0
+                              ? distanceMeters(
+                                  e.lat,
+                                  e.lng,
+                                  Number(e.resolution.facility.latitude),
+                                  Number(e.resolution.facility.longitude),
+                                )
+                              : null;
                           const savedLink = linkIndex.byName.get(siteKey(e.name));
                           const hasSaved = !!savedLink && (!!savedLink.facility_id || savedLink.match_method === 'skipped');
-                          const editing = editingSite === e.name;
+                          // A site marked wrong keeps its pad picker open until one is chosen.
+                          const editing = editingSite === e.name || isWrong;
                           const target = e.resolution.facility;
                           return (
                             <div key={e.name} className="px-3 py-2 text-xs space-y-1">
@@ -2189,9 +2297,10 @@ export default function LDARImportModal({
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                 {editing ? (
+                                  <>
                                   <select
-                                    autoFocus
-                                    value={choice}
+                                    autoFocus={!isWrong}
+                                    value={isWrong ? '' : choice}
                                     onChange={ev => {
                                       const v = ev.target.value;
                                       setManualFacilityMap(prev => {
@@ -2209,7 +2318,9 @@ export default function LDARImportModal({
                                         : 'bg-white border-slate-300 text-slate-900'
                                     }`}
                                   >
-                                    <option value="">{hasSaved ? 'Keep saved match' : 'Automatic'}</option>
+                                    <option value="">
+                                      {isWrong ? 'Pick the right pad…' : hasSaved ? 'Keep saved match' : 'Automatic'}
+                                    </option>
                                     {hasSaved && <option value={CLEAR_SITE}>Forget saved match (match automatically)</option>}
                                     <option value={SKIP_SITE}>Don't import this site (already-imported rows stay put)</option>
                                     {effectiveKind === 'facilities' && e.rowCoords && (
@@ -2222,6 +2333,22 @@ export default function LDARImportModal({
                                       </option>
                                     ))}
                                   </select>
+                                    {isWrong && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setManualFacilityMap(prev => {
+                                            const next = { ...prev };
+                                            delete next[e.name];
+                                            return next;
+                                          })
+                                        }
+                                        className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                                      >
+                                        Undo
+                                      </button>
+                                    )}
+                                  </>
                                 ) : (
                                   <>
                                     <span
@@ -2239,6 +2366,17 @@ export default function LDARImportModal({
                                             ? 'New pad at LeakTracker coordinates'
                                             : 'No pad yet'}
                                     </span>
+                                    {apart !== null && (
+                                      <span
+                                        className={`text-[11px] ${
+                                          apart > AUTO_NEAREST_M
+                                            ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                        }`}
+                                      >
+                                        {formatDistance(apart)} apart
+                                      </span>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => setEditingSite(e.name)}
@@ -2246,6 +2384,16 @@ export default function LDARImportModal({
                                     >
                                       Change
                                     </button>
+                                    {target && (
+                                      <button
+                                        type="button"
+                                        title="This is not the right pad. Hold the site back and pick another pad under Marked wrong."
+                                        onClick={() => setManualFacilityMap(prev => ({ ...prev, [e.name]: WRONG_SITE }))}
+                                        className="px-1.5 py-0.5 rounded border border-rose-500/50 text-rose-700 dark:text-rose-300 text-[11px] font-semibold hover:bg-rose-500/10"
+                                      >
+                                        Wrong
+                                      </button>
+                                    )}
                                     {e.resolution.how === 'guess' && target && (
                                       <button
                                         type="button"
