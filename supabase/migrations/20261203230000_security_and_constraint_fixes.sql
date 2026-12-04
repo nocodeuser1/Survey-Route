@@ -211,7 +211,34 @@ CREATE POLICY "Account admins can view account notification preferences"
   TO authenticated
   USING (public._can_manage_account_invitations(account_id));
 
--- 4. Fix company_notification_settings RLS policies (auth.uid() vs public.users.id)
+-- 4. Ensure company_notification_settings exists and fix RLS policies (auth.uid() vs public.users.id)
+CREATE TABLE IF NOT EXISTS public.company_notification_settings (
+  account_id uuid PRIMARY KEY REFERENCES public.accounts(id) ON DELETE CASCADE,
+  spcc_plan_creation_reminders integer[] DEFAULT ARRAY[90, 60, 30, 15, 1],
+  spcc_plan_renewal_reminders integer[] DEFAULT ARRAY[90, 60, 30, 15, 1],
+  spcc_annual_inspection_reminders integer[] DEFAULT ARRAY[30, 14, 7, 1],
+  created_at timestamptz DEFAULT now(),
+  updated_at timestamptz DEFAULT now()
+);
+
+ALTER TABLE public.company_notification_settings ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION public.update_company_notification_settings_updated_at()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS company_notification_settings_updated_at ON public.company_notification_settings;
+CREATE TRIGGER company_notification_settings_updated_at
+  BEFORE UPDATE ON public.company_notification_settings
+  FOR EACH ROW
+  EXECUTE FUNCTION public.update_company_notification_settings_updated_at();
+
 REVOKE ALL ON public.company_notification_settings FROM anon;
 GRANT SELECT, INSERT, UPDATE ON public.company_notification_settings TO authenticated;
 

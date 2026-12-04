@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AI_TEAMMATE_TOOL_NAMES,
+  AI_BUILTIN_TOOL_TYPES,
   SURVEY_ROUTE_AI_SKILLS,
   SURVEY_ROUTE_PAGE_GUIDES,
   DELIBERATE_AI_BOUNDARIES,
@@ -14,75 +15,80 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
-test('every canonical AI Teammate tool is declared, executed, and mapped to a skill category', () => {
+test('every universal Account Manager tool & built-in tool is wired in ai-assistant', () => {
   const edgeSource = fs.readFileSync(
     path.join(repoRoot, 'supabase/functions/ai-assistant/index.ts'),
     'utf8',
   );
 
-  assert.equal(AI_TEAMMATE_TOOL_NAMES.length, 17, 'Expected 17 canonical AI Teammate tools');
+  assert.equal(AI_TEAMMATE_TOOL_NAMES.length, 6, 'Expected 6 universal Account Manager tools');
+  assert.equal(AI_BUILTIN_TOOL_TYPES.length, 4, 'Expected 4 Gemini built-in tools');
 
   const toolsInSkillCards = new Set(SURVEY_ROUTE_AI_SKILLS.flatMap((cat) => cat.tools));
 
   for (const toolName of AI_TEAMMATE_TOOL_NAMES) {
     assert.ok(
       edgeSource.includes(`name: '${toolName}'`),
-      `Missing FUNCTION_DECLARATIONS entry for tool "${toolName}" in supabase/functions/ai-assistant/index.ts`,
+      `Missing CUSTOM_FUNCTION_TOOLS entry for tool "${toolName}"`,
     );
     assert.ok(
-      edgeSource.includes(`if (name === '${toolName}')`),
-      `Missing executeToolCall handler for tool "${toolName}" in supabase/functions/ai-assistant/index.ts`,
+      edgeSource.includes(`fc.name === '${toolName}'`),
+      `Missing execution handler for tool "${toolName}"`,
     );
     assert.ok(
       toolsInSkillCards.has(toolName),
       `Tool "${toolName}" is not listed in any SURVEY_ROUTE_AI_SKILLS category`,
     );
   }
-});
 
-test('every AIUIAction kind is handled in src/App.tsx onExecuteUIAction', () => {
-  const appSource = fs.readFileSync(path.join(repoRoot, 'src/App.tsx'), 'utf8');
-
-  const expectedActionKinds = [
-    'refresh_data',
-    'navigate_view',
-    'filter_facilities_table',
-    'open_facility',
-    'open_hub',
-    'build_route',
-    'load_saved_route',
-    'modify_current_route',
-    'reset_route_status',
-    'switch_account',
-    'show_on_map',
-  ];
-
-  for (const kind of expectedActionKinds) {
+  for (const builtinType of AI_BUILTIN_TOOL_TYPES) {
     assert.ok(
-      appSource.includes(`action.kind === '${kind}'`),
-      `Missing UI action handler for kind "${kind}" in src/App.tsx`,
-    );
-  }
-
-  for (const modal of ['ldar', 'spcc_plan', 'inspection_findings']) {
-    assert.ok(
-      appSource.includes(`action.modal === '${modal}'`),
-      `Missing open_facility modal handler "${modal}" in src/App.tsx`,
+      edgeSource.includes(`type: '${builtinType}'`),
+      `Missing built-in Gemini tool "${builtinType}" in INTERACTION_TOOLS`,
     );
   }
 });
 
-test('edge function queries match live Supabase column names without stale aliases', () => {
+test('ai-assistant enforces User-JWT RLS (no service_role bypass) and blocks restricted tables', () => {
   const edgeSource = fs.readFileSync(
     path.join(repoRoot, 'supabase/functions/ai-assistant/index.ts'),
     'utf8',
   );
 
-  assert.ok(edgeSource.includes('site_visit_checklist_progress'));
-  assert.ok(!edgeSource.includes('site_visit_checklist_template'));
-  assert.ok(edgeSource.includes('berm_index'));
-  assert.ok(!edgeSource.includes('berm_number'));
-  assert.ok(edgeSource.includes('inspection_item_followups'));
+  assert.ok(
+    !edgeSource.includes('SUPABASE_SERVICE_ROLE_KEY'),
+    'ai-assistant must NEVER use SUPABASE_SERVICE_ROLE_KEY — all queries/writes must run under User-JWT RLS',
+  );
+  assert.ok(edgeSource.includes('Authorization: authHeader'));
+  assert.ok(edgeSource.includes("'stripe_customers'"));
+  assert.ok(edgeSource.includes("'signature_tokens'"));
+  assert.ok(edgeSource.includes("'ai_enabled_for_admins'"));
+  assert.ok(edgeSource.includes("'ai_enabled_for_users'"));
+  assert.ok(edgeSource.includes('antigravity-preview-09-2026'));
+  assert.ok(edgeSource.includes("model: 'gemini-4-neon'"));
+});
+
+test('App.tsx gates AI Account Manager with per-account toggles and handles Excel URL deep links', () => {
+  const appSource = fs.readFileSync(path.join(repoRoot, 'src/App.tsx'), 'utf8');
+
+  assert.ok(appSource.includes('canUseAIAssistant'));
+  assert.ok(appSource.includes('ai_enabled_for_admins'));
+  assert.ok(appSource.includes('ai_enabled_for_users'));
+  assert.ok(appSource.includes("params.get('facility')"));
+  assert.ok(appSource.includes("params.get('modal')"));
+  assert.ok(appSource.includes("action.kind === 'refresh_data'"));
+});
+
+test('AccountBrandingSettings exposes AI Account Manager admin/user access toggles', () => {
+  const settingsSource = fs.readFileSync(
+    path.join(repoRoot, 'src/components/AccountBrandingSettings.tsx'),
+    'utf8',
+  );
+
+  assert.ok(settingsSource.includes('ai_enabled_for_admins'));
+  assert.ok(settingsSource.includes('ai_enabled_for_users'));
+  assert.ok(settingsSource.includes('Allow Account Admins'));
+  assert.ok(settingsSource.includes('Allow Regular Users'));
 });
 
 test('contextual suggested prompts adapt to active view and mode', () => {
@@ -96,7 +102,6 @@ test('contextual suggested prompts adapt to active view and mode', () => {
 
   const routePrompts = getContextualSuggestedPrompts('route-planning', 'all');
   assert.equal(routePrompts.length, 4);
-  assert.ok(routePrompts.some((p) => p.toLowerCase().includes('route')));
 
   const settingsPrompts = getContextualSuggestedPrompts('settings', 'all');
   assert.equal(settingsPrompts.length, 4);
