@@ -19,6 +19,9 @@ interface Account {
   /** IANA zone from Account Branding settings. Drives how visit dates and
    *  times are stamped and displayed — see setAccountTimeZone. */
   timezone?: string | null;
+  /** Per-account AI Account Manager access toggles (defaults: admins=true, users=false). */
+  ai_enabled_for_admins?: boolean | null;
+  ai_enabled_for_users?: boolean | null;
 }
 
 /**

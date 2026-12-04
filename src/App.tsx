@@ -575,7 +575,7 @@ const hydrateSavedRoutePlan = (
 
 function App() {
   const { user, supabaseUser, loading: authLoading, signOut } = useAuth();
-  const { currentAccount, accounts, accountRole, loading: accountLoading, selectAccount } = useAccount();
+  const { currentAccount, accounts, accountRole, isAgencyAdmin, loading: accountLoading, selectAccount } = useAccount();
   const { isOnline } = useOnlineStatus();
 
   // Facility & Hub modals opened from the AI Teammate bubble.
@@ -915,6 +915,97 @@ function App() {
   );
 
   const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
+
+  // Per-account AI Account Manager access gate:
+  // - Agency owners & agency admins: always enabled
+  // - Account admins: enabled by default unless toggled off on the account
+  // - Regular users: disabled by default unless toggled on by an admin
+  const canUseAIAssistant = Boolean(
+    user?.isAgencyOwner ||
+    isAgencyAdmin ||
+    (accountRole === 'account_admin' && currentAccount?.ai_enabled_for_admins !== false) ||
+    (accountRole === 'user' && currentAccount?.ai_enabled_for_users === true),
+  );
+
+  // Deep-link hydration for clickable Excel dashboard links:
+  //   /app?account=<id>&facility=<id>&modal=<general|spcc_plan|ldar|inspection_findings>&tab=<tab>
+  const pendingDeepLinkRef = useRef<{
+    accountId: string | null;
+    facilityId: string | null;
+    modal: string;
+    tab: string | null;
+    switchedAccount: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (pendingDeepLinkRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const facId = params.get('facility');
+    if (!facId) return;
+    pendingDeepLinkRef.current = {
+      accountId: params.get('account'),
+      facilityId: facId,
+      modal: params.get('modal') || 'general',
+      tab: params.get('tab'),
+      switchedAccount: false,
+    };
+  }, []);
+
+  useEffect(() => {
+    const link = pendingDeepLinkRef.current;
+    if (!link || !link.facilityId || accountLoading) return;
+
+    if (link.accountId && currentAccount?.id !== link.accountId) {
+      if (!link.switchedAccount && accounts.some((a) => a.id === link.accountId)) {
+        link.switchedAccount = true;
+        void selectAccount(link.accountId);
+      }
+      return;
+    }
+
+    const fac = facilities.find((f) => f.id === link.facilityId);
+    if (!fac) return;
+
+    pendingDeepLinkRef.current = null;
+    // Strip deep-link query params so a manual reload doesn't re-open the modal.
+    try {
+      const url = new URL(window.location.href);
+      for (const k of ['account', 'facility', 'modal', 'tab', 'field']) url.searchParams.delete(k);
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    } catch {
+      // ignore history errors
+    }
+
+    if (link.modal === 'ldar' && canAccessLdarMode) {
+      setAiOpenedLdarFacility({
+        facility: fac,
+        tab: (link.tab as any) || 'schedule',
+      });
+    } else if (link.modal === 'spcc_plan') {
+      setAiOpenedSpccPlanFacility(fac);
+    } else if (link.modal === 'inspection_findings') {
+      void (async () => {
+        const latest = inspections
+          .filter((ins) => ins.facility_id === fac.id && ins.status === 'completed')
+          .sort((a, b) => (b.conducted_at || '').localeCompare(a.conducted_at || ''))[0];
+        if (!latest) {
+          setAiOpenedFacility(fac);
+          return;
+        }
+        const { data: rows } = await supabase
+          .from('inspection_item_followups')
+          .select('question_id')
+          .eq('inspection_id', latest.id);
+        setAiOpenedFindings({
+          inspection: latest,
+          facility: fac,
+          doneIds: new Set((rows ?? []).map((r: any) => String(r.question_id))),
+        });
+      })();
+    } else {
+      setAiOpenedFacility(fac);
+    }
+  }, [accountLoading, accounts, canAccessLdarMode, currentAccount?.id, facilities, inspections, selectAccount]);
 
   // Guard: if a user without LDAR preview access somehow holds 'ldar' in
   // localStorage, reset to 'all' immediately.
@@ -6627,19 +6718,12 @@ function App() {
 
       <OfflineIndicator accountId={currentAccount?.id} />
 
-      {/* Floating AI assistant, bottom-right bubble. Lets the user query
-          their account-wide facility data in natural language ("how many
-          SPCCs are due this year"). Backed by the `ai-assistant` Edge
-          Function which loads a snapshot + calls Claude with an
-          SPCC-aware system prompt. It stays mounted while hidden so an
-          in-progress conversation is not lost.
-
-          AGENCY-OWNER ONLY: client accounts and invited users don't get the
-          assistant at all — for them it isn't merely hidden, it's never
-          mounted (there's no conversation to preserve). The `ai-assistant`
-          Edge Function enforces the same rule server-side, so this gate isn't
-          the only thing stopping a non-owner from calling it. */}
-      {user?.isAgencyOwner && (
+      {/* Floating AI Account Manager bubble, bottom-right corner.
+          Gated per account (agency owners always on; account admins on by default;
+          regular users off by default unless enabled in Settings -> Account).
+          The `ai-assistant` Edge Function enforces the exact same gate + Postgres RLS
+          server-side via the caller's JWT. */}
+      {canUseAIAssistant && (
         <AIAssistantBubble
           hidden={isFullScreenMap || (currentView === 'route-planning' && isMobileViewport)}
           facilities={facilities}

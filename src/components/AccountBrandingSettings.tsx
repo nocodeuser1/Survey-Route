@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { Image, Upload, CheckCircle, AlertTriangle, Globe, MapPin } from 'lucide-react';
+import { Image, Upload, CheckCircle, AlertTriangle, Globe, MapPin, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { useAccount } from '../contexts/AccountContext';
 import { US_STATES } from '../utils/usStates';
 
 interface AccountBrandingSettingsProps {
@@ -8,10 +9,14 @@ interface AccountBrandingSettingsProps {
 }
 
 export default function AccountBrandingSettings({ accountId }: AccountBrandingSettingsProps) {
+  const { refreshAccounts } = useAccount();
   const [companyName, setCompanyName] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
   const [timezone, setTimezone] = useState('');
   const [defaultStateCode, setDefaultStateCode] = useState('');
+  const [aiEnabledForAdmins, setAiEnabledForAdmins] = useState(true);
+  const [aiEnabledForUsers, setAiEnabledForUsers] = useState(false);
+  const [aiColumnsSupported, setAiColumnsSupported] = useState(true);
   const [logoUploading, setLogoUploading] = useState(false);
   const [brandingSaving, setBrandingSaving] = useState(false);
   const [brandingMessage, setBrandingMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -24,17 +29,39 @@ export default function AccountBrandingSettings({ accountId }: AccountBrandingSe
     try {
       const { data, error } = await supabase
         .from('accounts')
-        .select('company_name, logo_url, timezone, default_state_code')
+        .select('company_name, logo_url, timezone, default_state_code, ai_enabled_for_admins, ai_enabled_for_users')
         .eq('id', accountId)
         .single();
+
+      if (error && String(error.message || '').includes('ai_enabled_for_')) {
+        setAiColumnsSupported(false);
+        const fallback = await supabase
+          .from('accounts')
+          .select('company_name, logo_url, timezone, default_state_code')
+          .eq('id', accountId)
+          .single();
+        if (fallback.error) throw fallback.error;
+        if (fallback.data) {
+          setCompanyName(fallback.data.company_name || '');
+          setLogoUrl(fallback.data.logo_url || '');
+          setTimezone(fallback.data.timezone || '');
+          setDefaultStateCode(fallback.data.default_state_code || '');
+          setAiEnabledForAdmins(true);
+          setAiEnabledForUsers(false);
+        }
+        return;
+      }
 
       if (error) throw error;
 
       if (data) {
+        setAiColumnsSupported(true);
         setCompanyName(data.company_name || '');
         setLogoUrl(data.logo_url || '');
         setTimezone(data.timezone || '');
         setDefaultStateCode(data.default_state_code || '');
+        setAiEnabledForAdmins(data.ai_enabled_for_admins !== false);
+        setAiEnabledForUsers(data.ai_enabled_for_users === true);
       }
     } catch (err) {
       console.error('Error loading branding:', err);
@@ -86,22 +113,28 @@ export default function AccountBrandingSettings({ accountId }: AccountBrandingSe
     setBrandingMessage(null);
 
     try {
+      const patch: Record<string, unknown> = {
+        company_name: companyName,
+        logo_url: logoUrl,
+        timezone: timezone || null,
+        default_state_code: defaultStateCode || null,
+      };
+      if (aiColumnsSupported) {
+        patch.ai_enabled_for_admins = aiEnabledForAdmins;
+        patch.ai_enabled_for_users = aiEnabledForUsers;
+      }
       const { error } = await supabase
         .from('accounts')
-        .update({
-          company_name: companyName,
-          logo_url: logoUrl,
-          timezone: timezone || null,
-          default_state_code: defaultStateCode || null,
-        })
+        .update(patch)
         .eq('id', accountId);
 
       if (error) throw error;
 
-      setBrandingMessage({ type: 'success', text: 'Branding saved successfully!' });
+      await refreshAccounts();
+      setBrandingMessage({ type: 'success', text: 'Account settings saved successfully!' });
     } catch (err: any) {
       console.error('Error saving branding:', err);
-      setBrandingMessage({ type: 'error', text: err.message || 'Failed to save branding' });
+      setBrandingMessage({ type: 'error', text: err.message || 'Failed to save account settings' });
     } finally {
       setBrandingSaving(false);
     }
@@ -230,6 +263,63 @@ export default function AccountBrandingSettings({ accountId }: AccountBrandingSe
             <p className="text-xs text-gray-500">
               Recommended: PNG or JPG, max 2MB. Logo will appear on all inspections and reports.
             </p>
+          </div>
+        </div>
+
+        {/* AI Account Manager Access Toggles */}
+        <div className="pt-4 border-t border-gray-200 dark:border-gray-700 space-y-3">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <h4 className="text-sm font-semibold text-gray-800 dark:text-white">
+              AI Account Manager Access
+            </h4>
+          </div>
+          <p className="text-xs text-gray-600 dark:text-gray-300">
+            Control which roles on this account can use the AI Account Manager. Agency owners always retain access. The AI strictly follows each user&apos;s Survey-Route permissions and always requires Preview &amp; Approve before writing changes.
+          </p>
+
+          <div className="space-y-2.5">
+            <label className="flex items-center justify-between gap-4 p-3 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50/70 dark:bg-gray-700/40 cursor-pointer">
+              <div>
+                <div className="text-sm font-medium text-gray-900 dark:text-white">
+                  Allow Account Admins
+                </div>
+                <div className="text-xs text-gray-500 dark:text-gray-400">
+                  Enabled by default. Account admins can query, script bulk edits, and build Excel dashboards.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={aiEnabledForAdmins}
+                disabled={!aiColumnsSupported}
+                onChange={(e) => setAiEnabledForAdmins(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-4 p-3 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50/70 dark:bg-gray-700/40 cursor-pointer">
+              <div>
+                <div className="text-sm font-medium text-gray-900 dark:text-white">
+                  Allow Regular Users
+                </div>
+                <div className="text-xs text-gray-500 dark:text-gray-400">
+                  Off by default. Regular users can only view and edit records their Survey-Route role already permits.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={aiEnabledForUsers}
+                disabled={!aiColumnsSupported}
+                onChange={(e) => setAiEnabledForUsers(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+            </label>
+
+            {!aiColumnsSupported && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                Run the latest Supabase AI Account Manager migration to persist custom AI toggle changes (defaults active: Admins On, Users Off).
+              </p>
+            )}
           </div>
         </div>
 
