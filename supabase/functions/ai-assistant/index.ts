@@ -23,13 +23,26 @@ const supabase = createClient(
 
 const GEMINI_API_KEY = Deno.env.get('GEMINI_API_KEY') ?? '';
 
-type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
-const ALLOWED_MODELS: Record<string, { upstream: string; thinkingLevel: ThinkingLevel }> = {
-  'gemini-3.1-pro':        { upstream: 'gemini-3.1-pro-preview', thinkingLevel: 'high' },
-  'gemini-3.1-flash':      { upstream: 'gemini-3.5-flash',       thinkingLevel: 'minimal' },
-  'gemini-3.1-flash-lite': { upstream: 'gemini-3.1-flash-lite',  thinkingLevel: 'minimal' },
+type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+interface ModelConfig {
+  upstream: string;
+  thinkingLevel: ThinkingLevel;
+  maxOutputTokens: number;
+}
+const ALLOWED_MODELS: Record<string, ModelConfig> = {
+  // Current Gemini 4 models (default: Gemini 4 Neon at medium thinking).
+  // Gemini 4 models share a 1M context window across input + thinking + output
+  // and reject `minimal` thinking; keep maxOutputTokens >= 32768 so reasoning
+  // tokens never truncate tool calls or replies.
+  'gemini-4-neon':         { upstream: 'gemini-4-neon',          thinkingLevel: 'medium',  maxOutputTokens: 32768 },
+  'gemini-4-neon-high':    { upstream: 'gemini-4-neon',          thinkingLevel: 'high',    maxOutputTokens: 65536 },
+  'gemini-4-hydrogen':     { upstream: 'gemini-4-hydrogen',      thinkingLevel: 'low',     maxOutputTokens: 32768 },
+  // Legacy aliases retained so cached PWA / native clients never 400 on upgrade.
+  'gemini-3.1-pro':        { upstream: 'gemini-4-neon',          thinkingLevel: 'high',    maxOutputTokens: 65536 },
+  'gemini-3.1-flash':      { upstream: 'gemini-4-neon',          thinkingLevel: 'medium',  maxOutputTokens: 32768 },
+  'gemini-3.1-flash-lite': { upstream: 'gemini-3.5-flash-lite',  thinkingLevel: 'minimal', maxOutputTokens: 8192 },
 };
-const DEFAULT_MODEL = 'gemini-3.1-flash';
+const DEFAULT_MODEL = 'gemini-4-neon';
 
 function geminiEndpoint(upstream: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${upstream}:generateContent`;
@@ -2318,7 +2331,7 @@ Deno.serve(async (req) => {
           contents,
           tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
           generationConfig: {
-            maxOutputTokens: 2048,
+            maxOutputTokens: modelConfig.maxOutputTokens,
             thinkingConfig: { thinkingLevel: modelConfig.thinkingLevel },
           },
           safetySettings: [

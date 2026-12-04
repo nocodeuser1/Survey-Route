@@ -18,15 +18,18 @@ import {
  * supabase/functions/ai-assistant/index.ts. Anything not in this list
  * gets rejected at the request boundary.
  *
- *   pro:   gemini-3.1-pro       — smarter, slower, dynamic thinking budget
- *   flash: gemini-3.1-flash     — fast + cheap; default
+ *   gemini-4-neon:      Gemini 4 Neon (medium thinking) — default
+ *   gemini-4-hydrogen:  Gemini 4 Hydrogen (low thinking) — fast / lower cost
+ *   gemini-4-neon-high: Gemini 4 Neon (high thinking) — deep reasoning
  *
  * Persisted to localStorage so the user's choice survives reloads.
  */
-type ModelId = 'gemini-3.1-pro' | 'gemini-3.1-flash';
+type ModelId = 'gemini-4-neon' | 'gemini-4-hydrogen' | 'gemini-4-neon-high';
+const DEFAULT_MODEL: ModelId = 'gemini-4-neon';
 const MODEL_OPTIONS: { id: ModelId; label: string; sub: string; icon: typeof Zap }[] = [
-  { id: 'gemini-3.1-flash', label: 'Flash', sub: 'Fast / cheap', icon: Zap },
-  { id: 'gemini-3.1-pro',   label: 'Pro',   sub: 'Best reasoning', icon: Brain },
+  { id: 'gemini-4-neon',      label: 'Neon',      sub: 'Default · Medium thinking', icon: Sparkles },
+  { id: 'gemini-4-hydrogen',  label: 'Hydrogen',  sub: 'Fast · Low thinking',       icon: Zap },
+  { id: 'gemini-4-neon-high', label: 'Neon High', sub: 'Deep · High thinking',      icon: Brain },
 ];
 const MODEL_STORAGE_KEY = 'ai-assistant-model';
 
@@ -37,7 +40,7 @@ function loadModel(): ModelId {
   } catch {
     // localStorage unavailable — fall back to default.
   }
-  return 'gemini-3.1-flash';
+  return DEFAULT_MODEL;
 }
 
 /**
@@ -362,15 +365,12 @@ export default function AIAssistantBubble({
 
       // Hard-cap the round trip so a true upstream hang surfaces as a
       // clean error instead of letting the user stare at "Thinking…"
-      // forever. 75s comfortably covers Pro reasoning over a
-      // multi-hundred-facility snapshot; Flash should land in well
-      // under 10s. We distinguish a timeout abort from a user-cancel
-      // abort via the hoisted `didTimeOut` flag so the catch handler
-      // can render the appropriate message.
+      // forever. 120s comfortably covers Gemini 4 Neon reasoning + multi-round
+      // tool execution over a multi-hundred-facility snapshot.
       const timeoutId = window.setTimeout(() => {
         didTimeOut = true;
         controller.abort();
-      }, 75_000);
+      }, 120_000);
 
       const response = await fetch(url, {
         method: 'POST',
@@ -494,7 +494,7 @@ export default function AIAssistantBubble({
       if ((caughtErr as Error).name === 'AbortError') {
         if (!didTimeOut) return; // user cancelled via X — silent
         // Fall through with a timeout message so the user sees why.
-        caughtErr = new Error('The assistant timed out after 75s. Try again — Flash should be much faster.');
+        caughtErr = new Error('The assistant timed out after 120s. Try again or switch to Hydrogen for faster replies.');
       }
       let msg = caughtErr instanceof Error ? caughtErr.message : 'Something went wrong';
       // The browser surfaces network-level fetch failures as "Failed to fetch".

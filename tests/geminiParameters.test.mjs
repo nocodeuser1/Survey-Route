@@ -74,10 +74,26 @@ function handler(name, { authorized = true } = {}) {
   return { requests, call: async (extra = {}) => serve(new Request('https://fixture.invalid', { method: 'POST', headers: { Authorization: 'Bearer fixture' }, body: JSON.stringify({ ...body, ...extra }) })) };
 }
 
-for (const [selection, model, level] of [
-  ['gemini-3.1-pro', 'gemini-3.1-pro-preview', 'high'],
-  ['gemini-3.1-flash', 'gemini-3.5-flash', 'minimal'],
-  ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', 'minimal'],
+test('assistant defaults to Gemini 4 Neon with medium thinking', async () => {
+  const h = handler('ai-assistant');
+  const result = await h.call();
+  assert.equal(result.status, 200);
+  assert.match(await result.text(), /Fixture reply/);
+  assert.equal(h.requests.length, 1);
+  assert.ok(h.requests[0].url.endsWith('/gemini-4-neon:generateContent'));
+  assert.deepEqual(h.requests[0].body.generationConfig, {
+    maxOutputTokens: 32768,
+    thinkingConfig: { thinkingLevel: 'medium' },
+  });
+});
+
+for (const [selection, model, level, maxOutputTokens] of [
+  ['gemini-4-neon', 'gemini-4-neon', 'medium', 32768],
+  ['gemini-4-neon-high', 'gemini-4-neon', 'high', 65536],
+  ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'low', 32768],
+  ['gemini-3.1-pro', 'gemini-4-neon', 'high', 65536],
+  ['gemini-3.1-flash', 'gemini-4-neon', 'medium', 32768],
+  ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'minimal', 8192],
 ]) test(`assistant ${selection} uses default sampling and preserves tier`, async () => {
   const h = handler('ai-assistant');
   const result = await h.call({ model: selection });
@@ -85,7 +101,9 @@ for (const [selection, model, level] of [
   assert.match(await result.text(), /Fixture reply/);
   assert.equal(h.requests.length, 1);
   assert.ok(h.requests[0].url.endsWith(`/${model}:generateContent`));
-  assert.deepEqual(h.requests[0].body.generationConfig, { maxOutputTokens: 2048, thinkingConfig: { thinkingLevel: level } });
+  const config = h.requests[0].body.generationConfig;
+  for (const key of ['temperature', 'topP', 'topK']) assert.equal(Object.hasOwn(config, key), false);
+  assert.deepEqual(config, { maxOutputTokens, thinkingConfig: { thinkingLevel: level } });
 });
 
 test('LDAR uses default sampling while preserving JSON schema and reasoning', async () => {
