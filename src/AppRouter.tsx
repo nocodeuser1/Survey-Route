@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useSearchParams, useLocation } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AccountProvider } from './contexts/AccountContext';
@@ -24,13 +24,20 @@ const isNative = Capacitor.isNativePlatform();
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return <LoadingScreen message="Loading your account..." />;
   }
 
   if (!user) {
-    return <Navigate to="/login" replace />;
+    // Keep where they were headed (e.g. a facility link from a deadline
+    // email) so login lands them there instead of the default screen.
+    const target = `${location.pathname}${location.search}`;
+    const login = target && target !== '/app'
+      ? `/login?redirect=${encodeURIComponent(target)}`
+      : '/login';
+    return <Navigate to={login} replace />;
   }
 
   return <>{children}</>;
