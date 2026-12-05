@@ -16,6 +16,7 @@ import UserSignatureManagement from './components/UserSignatureManagement';
 import InspectionIdentitySettings from './components/InspectionIdentitySettings';
 import SignaturePromptBar from './components/SignaturePromptBar';
 import DataBackup from './components/DataBackup';
+import SPCCConnectionKeys from './components/SPCCConnectionKeys';
 import SettingsTabs, { getSettingsIcon } from './components/SettingsTabs';
 import RoutePlanningSettings from './components/RoutePlanningSettings';
 import NavigationSettings from './components/NavigationSettings';
@@ -6624,6 +6625,7 @@ function App() {
                         </div>
                       ),
                     },
+                    { id: 'spcc-connections', label: 'SPCC connections', section: 'admin', icon: getSettingsIcon('security'), content: <SPCCConnectionKeys key={currentAccount.id} accountId={currentAccount.id} /> },
                     {
                       id: 'security',
                       label: 'Security',
