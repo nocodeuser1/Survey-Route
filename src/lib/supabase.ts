@@ -430,10 +430,12 @@ export interface Facility {
   inspection_due_notification_sent_at?: string | null;
   spcc_external_completion?: boolean;
   day?: number;
-  status?: 'active' | 'sold';
+  status?: FacilityStatus;
   sold_at?: string | null;
   notes?: string | null;
 }
+
+export type FacilityStatus = 'active' | 'shut_in' | 'sold';
 
 /**
  * One row per berm on a facility.

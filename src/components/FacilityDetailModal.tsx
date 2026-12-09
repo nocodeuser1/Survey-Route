@@ -47,7 +47,12 @@ import {
   GripVertical,
   Copy,
 } from 'lucide-react';
-import { supabase, Facility, FacilityComment, Inspection, UserSettings, SPCCPlan } from '../lib/supabase';
+import { supabase, Facility, FacilityComment, FacilityStatus, Inspection, UserSettings, SPCCPlan } from '../lib/supabase';
+import {
+  FACILITY_STATUS_OPTIONS,
+  normalizeFacilityStatus,
+  buildFacilityStatusPatch,
+} from '../utils/facilityStatus';
 import BermPlanCard from './BermPlanCard';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import InspectionForm from './InspectionForm';
@@ -230,6 +235,8 @@ export default function FacilityDetailModal({
   const [workflowStatus, setWorkflowStatus] = useState<SPCCWorkflowStatus | ''>(facility.spcc_workflow_status || '');
   const [workflowOverridden, setWorkflowOverridden] = useState<boolean>(!!facility.spcc_workflow_status_overridden);
   const [savingWorkflow, setSavingWorkflow] = useState(false);
+  const [savingFacilityStatus, setSavingFacilityStatus] = useState(false);
+  const [facilityStatusError, setFacilityStatusError] = useState<string | null>(null);
   const [editingOil, setEditingOil] = useState(false);
   const [oilValue, setOilValue] = useState(facility.estimated_oil_per_day?.toString() || '');
   const [editingVisitDate, setEditingVisitDate] = useState(false);
@@ -254,6 +261,7 @@ export default function FacilityDetailModal({
 
   useEffect(() => {
     setActiveTab(initialTab);
+    setFacilityStatusError(null);
   }, [initialTab, facility.id]);
 
   // When opened via the row "View comments" action, land on the General tab
@@ -823,6 +831,59 @@ export default function FacilityDetailModal({
       alert(err?.message || 'Could not create berm 1. Please try again.');
     } finally {
       setCreatingFirstBerm(false);
+    }
+  };
+
+  const handleFacilityStatusChange = async (newStatus: FacilityStatus) => {
+    const currentStatus = normalizeFacilityStatus(facility.status);
+    if (newStatus === currentStatus || savingFacilityStatus) return;
+
+    setSavingFacilityStatus(true);
+    setFacilityStatusError(null);
+    const patch = buildFacilityStatusPatch(newStatus);
+
+    const applyLocal = () => {
+      facility.status = patch.status;
+      facility.sold_at = patch.sold_at;
+      bumpFacilityRender();
+      onInspectionCompleted?.();
+    };
+
+    try {
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || accountId || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Update status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+
+      const { error } = await supabase
+        .from('facilities')
+        .update(patch)
+        .eq('id', facility.id);
+      if (error) throw error;
+      applyLocal();
+    } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || accountId || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Update status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+      console.error('[FacilityDetailModal] Error updating facility status:', err);
+      setFacilityStatusError(err?.message || 'Failed to update facility status');
+    } finally {
+      setSavingFacilityStatus(false);
     }
   };
 
@@ -3468,6 +3529,63 @@ export default function FacilityDetailModal({
                     )}
                   </h2>
                   
+                  {/* Interactive Facility Status selector right in the top header */}
+                  {(() => {
+                    const currentStatus = normalizeFacilityStatus(facility.status);
+                    const pillClasses =
+                      currentStatus === 'shut_in'
+                        ? 'bg-amber-400/25 border-amber-300/70 text-amber-50 hover:bg-amber-400/35'
+                        : currentStatus === 'sold'
+                          ? 'bg-gray-100 border-gray-300 text-gray-800 hover:bg-gray-200'
+                          : 'bg-emerald-500/25 border-emerald-300/60 text-white hover:bg-emerald-500/35';
+                    const dotClass =
+                      currentStatus === 'shut_in'
+                        ? 'bg-amber-300'
+                        : currentStatus === 'sold'
+                          ? 'bg-gray-500'
+                          : 'bg-emerald-300';
+                    const chevronClass =
+                      currentStatus === 'sold' ? 'text-gray-600' : 'text-white/80';
+
+                    return (
+                      <div className="relative inline-flex items-center">
+                        <span
+                          className={`pointer-events-none absolute left-2.5 w-2 h-2 rounded-full ${dotClass}`}
+                          aria-hidden="true"
+                        />
+                        <select
+                          aria-label="Facility status"
+                          title={
+                            currentStatus === 'sold' && facility.sold_at
+                              ? `Facility status: Sold on ${formatDate(facility.sold_at)}`
+                              : 'Change facility status'
+                          }
+                          value={currentStatus}
+                          disabled={savingFacilityStatus}
+                          onChange={(e) => handleFacilityStatusChange(e.target.value as FacilityStatus)}
+                          className={`appearance-none cursor-pointer rounded-full border pl-6 pr-7 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-white/60 disabled:opacity-60 ${pillClasses}`}
+                        >
+                          {FACILITY_STATUS_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value} className="text-gray-900 bg-white">
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown
+                          className={`pointer-events-none absolute right-2 w-3.5 h-3.5 ${chevronClass}`}
+                          aria-hidden="true"
+                        />
+                      </div>
+                    );
+                  })()}
+
+                  {facility.status === 'sold' && facility.sold_at && (
+                    <span className="flex items-center gap-1 px-2 py-1 bg-gray-100/90 text-gray-800 rounded-full text-xs font-medium border border-gray-300 whitespace-nowrap">
+                      <DollarSign className="w-3 h-3" />
+                      {formatDate(facility.sold_at)}
+                    </span>
+                  )}
+
                   {onViewSPCCPlan ? (
                     <button 
                       onClick={onViewSPCCPlan}
@@ -3487,14 +3605,12 @@ export default function FacilityDetailModal({
                   >
                     {renderInspectionBadge()}
                   </button>
-
-                  {facility.status === 'sold' && (
-                    <span className="flex items-center gap-1 px-2 py-1 bg-gray-100 text-gray-800 rounded-full text-xs font-semibold border border-gray-300 whitespace-nowrap">
-                      <DollarSign className="w-3 h-3" />
-                      Sold {facility.sold_at ? `on ${formatDate(facility.sold_at)}` : ''}
-                    </span>
-                  )}
                 </div>
+                {facilityStatusError && (
+                  <p className="mt-1.5 text-xs text-red-200 bg-red-900/40 border border-red-400/40 rounded px-2.5 py-1 inline-block">
+                    {facilityStatusError}
+                  </p>
+                )}
                 <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-blue-100">
                   {facility.address && (
                     <span className="inline-flex items-center gap-1.5">

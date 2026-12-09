@@ -28,6 +28,7 @@ import LDARLeakModal from './LDARLeakModal';
 import {
   supabase,
   type Facility,
+  type FacilityStatus,
   type LDARSurvey,
   type LDARLeak,
   type LDARSurveyFrequency,
@@ -55,6 +56,11 @@ import {
   normalizeLdarInventory,
 } from '../utils/ldar';
 import { formatDate } from '../utils/dateUtils';
+import {
+  FACILITY_STATUS_OPTIONS,
+  normalizeFacilityStatus,
+  buildFacilityStatusPatch,
+} from '../utils/facilityStatus';
 import {
   enqueueFacilityPatch,
   getCachedAccountLdarLeaks,
@@ -164,6 +170,7 @@ export default function LDARFacilityDetailModal({
       : ['EPA NSPS OOOOb'],
   );
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [savingFacilityStatus, setSavingFacilityStatus] = useState(false);
   const [scheduleSavedToast, setScheduleSavedToast] = useState(false);
   const [showAllRegulations, setShowAllRegulations] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -330,6 +337,54 @@ export default function LDARFacilityDetailModal({
     if (nextDate && frequency !== 'exempt') {
       const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
       setNextSurveyDue(addDaysToIso(nextDate, cfg.dueDays));
+    }
+  };
+
+  const handleFacilityStatusChange = async (newStatus: FacilityStatus) => {
+    const currentStatus = normalizeFacilityStatus(facility.status);
+    if (newStatus === currentStatus || savingFacilityStatus) return;
+
+    setSavingFacilityStatus(true);
+    setSaveError(null);
+    const patch = buildFacilityStatusPatch(newStatus);
+
+    const applyLocal = () => {
+      Object.assign(facility, patch);
+      setRenderBump(n => n + 1);
+      onFacilityUpdated(patch);
+    };
+
+    try {
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Facility status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+
+      const { error } = await supabase.from('facilities').update(patch).eq('id', facility.id);
+      if (error) throw error;
+      applyLocal();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Facility status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+      setSaveError(err instanceof Error ? err.message : 'Unable to update facility status.');
+    } finally {
+      setSavingFacilityStatus(false);
     }
   };
 
@@ -579,6 +634,51 @@ export default function LDARFacilityDetailModal({
                     <h2 className="text-sm sm:text-base font-bold tracking-tight truncate">
                       {facility.name}
                     </h2>
+                    {(() => {
+                      const currentStatus = normalizeFacilityStatus(facility.status);
+                      const pillClasses =
+                        currentStatus === 'shut_in'
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                          : currentStatus === 'sold'
+                            ? 'bg-slate-200/80 border-slate-300 text-slate-700 dark:bg-white/[0.08] dark:border-white/[0.16] dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.12]'
+                            : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25';
+                      const dotClass =
+                        currentStatus === 'shut_in'
+                          ? 'bg-amber-500'
+                          : currentStatus === 'sold'
+                            ? 'bg-slate-500'
+                            : 'bg-emerald-500';
+                      return (
+                        <div className="relative inline-flex items-center">
+                          <span
+                            className={`pointer-events-none absolute left-2 w-1.5 h-1.5 rounded-full ${dotClass}`}
+                            aria-hidden="true"
+                          />
+                          <select
+                            aria-label="Facility status"
+                            title="Change facility status"
+                            value={currentStatus}
+                            disabled={savingFacilityStatus}
+                            onChange={e => handleFacilityStatusChange(e.target.value as FacilityStatus)}
+                            className={`appearance-none cursor-pointer rounded-md border pl-5 pr-6 py-0.5 text-[11px] font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-teal-500/50 disabled:opacity-60 ${pillClasses}`}
+                          >
+                            {FACILITY_STATUS_OPTIONS.map(opt => (
+                              <option
+                                key={opt.value}
+                                value={opt.value}
+                                className="text-slate-900 bg-white dark:bg-slate-900 dark:text-slate-100"
+                              >
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown
+                            className="pointer-events-none absolute right-1.5 w-3 h-3 opacity-75"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      );
+                    })()}
                     <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${statusBadgeTone}`}>
                       {compliance.label}
                     </span>
