@@ -5199,22 +5199,25 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           );
         }
         return (
-          <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-1.5 min-w-0">
             <div
-              className="cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 p-1 rounded min-h-[1.5rem] whitespace-pre-wrap break-words"
+              className={`flex-1 min-w-0 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 px-1 py-0.5 rounded ${
+                effectiveNotes ? 'whitespace-pre-wrap break-words' : 'truncate'
+              }`}
               onClick={() => handleNotesEdit(facility.id, effectiveNotes || '')}
-              title="Click to edit notes"
+              title={effectiveNotes ? `${effectiveNotes} (click to edit)` : 'Click to edit notes'}
             >
-              {effectiveNotes || <span className="text-gray-400 italic text-sm">Click to add notes...</span>}
+              {effectiveNotes || <span className="text-gray-400 italic text-xs">Click to add notes...</span>}
             </div>
-            <div className="px-1">
+            {effectiveGate.has_gate_lock && (
               <GateCodeField
                 hasGateLock={effectiveGate.has_gate_lock}
                 gateCode={effectiveGate.gate_code}
                 onChange={(next) => handleGateCodeChange(facility.id, next)}
                 size="compact"
+                className="shrink-0"
               />
-            </div>
+            )}
           </div>
         );
       }
