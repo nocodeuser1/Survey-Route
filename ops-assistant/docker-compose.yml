@@ -1,0 +1,27 @@
+# Open WebUI bound strictly to 127.0.0.1:3000 (ONLY reachable through auth-proxy)
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: sr-ops-webui
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - WEBUI_NAME=Survey-Route Assistant
+      - WEBUI_AUTH=true
+      - WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Auth-Email
+      - WEBUI_AUTH_TRUSTED_NAME_HEADER=X-Auth-Name
+      - ENABLE_SIGNUP=false
+      - ENABLE_LOGIN_FORM=false
+      - ENABLE_OLLAMA_API=false
+      - OPENAI_API_BASE_URL=http://host.docker.internal:8001/v1
+      - OPENAI_API_KEY=${BRIDGE_API_KEY:-local-bridge-key}
+      - DEFAULT_MODELS=survey-route-assistant
+      - DEFAULT_PROMPT_SUGGESTIONS=[{"title":["Check Survey-Route health",""],"content":"Is Survey-Route running okay right now?"},{"title":["Look up a site or due date",""],"content":"Can you check which facilities have upcoming or overdue SPCC or LDAR deadlines?"},{"title":["I can't reach Israel",""],"content":"I can't reach Israel right now and need help making a change."}]
+    volumes:
+      - open_webui_data:/app/backend/data
+
+volumes:
+  open_webui_data:
