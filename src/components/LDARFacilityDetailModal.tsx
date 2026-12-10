@@ -28,6 +28,7 @@ import LDARLeakModal from './LDARLeakModal';
 import {
   supabase,
   type Facility,
+  type FacilityStatus,
   type LDARSurvey,
   type LDARLeak,
   type LDARSurveyFrequency,
@@ -48,6 +49,8 @@ import {
   LDAR_FACILITY_TYPES,
   getFacilityLdarCompliance,
   calculateStrictestLeakDeadlines,
+  computeFacilityLdarScheduleDates,
+  getLdarPlanFileHref,
   getLeakStatusMeta,
   getNextActionDeadlineForLeak,
   addDaysToIso,
@@ -55,6 +58,11 @@ import {
   normalizeLdarInventory,
 } from '../utils/ldar';
 import { formatDate } from '../utils/dateUtils';
+import {
+  FACILITY_STATUS_OPTIONS,
+  normalizeFacilityStatus,
+  buildFacilityStatusPatch,
+} from '../utils/facilityStatus';
 import {
   enqueueFacilityPatch,
   getCachedAccountLdarLeaks,
@@ -164,6 +172,7 @@ export default function LDARFacilityDetailModal({
       : ['EPA NSPS OOOOb'],
   );
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [savingFacilityStatus, setSavingFacilityStatus] = useState(false);
   const [scheduleSavedToast, setScheduleSavedToast] = useState(false);
   const [showAllRegulations, setShowAllRegulations] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -327,39 +336,89 @@ export default function LDARFacilityDetailModal({
 
   const handleLastSurveyDateChange = (nextDate: string) => {
     setLastSurveyDate(nextDate);
-    if (nextDate && frequency !== 'exempt') {
+    if (!nextDate) {
+      setNextSurveyDue('');
+    } else if (frequency !== 'exempt') {
       const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
       setNextSurveyDue(addDaysToIso(nextDate, cfg.dueDays));
+    }
+  };
+
+  const buildSchedulePatch = (): Partial<Facility> => {
+    const schedule = computeFacilityLdarScheduleDates({
+      frequency,
+      lastSurveyDate: lastSurveyDate || null,
+      manualNextSurveyDue: nextSurveyDue || null,
+    });
+    if (schedule.nextSurveyDue && schedule.nextSurveyDue !== nextSurveyDue) {
+      setNextSurveyDue(schedule.nextSurveyDue);
+    }
+    return {
+      ldar_survey_frequency: frequency,
+      ldar_primary_method: primaryMethod,
+      ldar_facility_type: facilityType,
+      ldar_region_basin: regionBasin.trim() || null,
+      ldar_last_survey_date: schedule.lastSurveyDate,
+      ldar_next_survey_due: schedule.nextSurveyDue,
+      ldar_earliest_window_date: schedule.earliestWindowDate,
+      ldar_planned_shutdown_date: plannedShutdownDate || null,
+      ldar_applicable_regulations: regulations,
+    };
+  };
+
+  const handleFacilityStatusChange = async (newStatus: FacilityStatus) => {
+    const currentStatus = normalizeFacilityStatus(facility.status);
+    if (newStatus === currentStatus || savingFacilityStatus) return;
+
+    setSavingFacilityStatus(true);
+    setSaveError(null);
+    const patch = buildFacilityStatusPatch(newStatus);
+
+    const applyLocal = () => {
+      Object.assign(facility, patch);
+      setRenderBump(n => n + 1);
+      onFacilityUpdated(patch);
+    };
+
+    try {
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Facility status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+
+      const { error } = await supabase.from('facilities').update(patch).eq('id', facility.id);
+      if (error) throw error;
+      applyLocal();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId,
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Facility status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+      setSaveError(err instanceof Error ? err.message : 'Unable to update facility status.');
+    } finally {
+      setSavingFacilityStatus(false);
     }
   };
 
   const handleSaveSchedule = async () => {
     setSavingSchedule(true);
     setSaveError(null);
+    const patch = buildSchedulePatch();
     try {
-      let computedNext = nextSurveyDue || null;
-      let computedWindow: string | null = null;
-      if (frequency !== 'exempt' && lastSurveyDate) {
-        const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
-        if (!computedNext) {
-          computedNext = addDaysToIso(lastSurveyDate, cfg.dueDays);
-          setNextSurveyDue(computedNext);
-        }
-        computedWindow = addDaysToIso(lastSurveyDate, cfg.windowOpenDays);
-      }
-
-      const patch: Partial<Facility> = {
-        ldar_survey_frequency: frequency,
-        ldar_primary_method: primaryMethod,
-        ldar_facility_type: facilityType,
-        ldar_region_basin: regionBasin.trim() || null,
-        ldar_last_survey_date: lastSurveyDate || null,
-        ldar_next_survey_due: frequency === 'exempt' ? null : computedNext,
-        ldar_earliest_window_date: frequency === 'exempt' ? null : computedWindow,
-        ldar_planned_shutdown_date: plannedShutdownDate || null,
-        ldar_applicable_regulations: regulations,
-      };
-
       const applyScheduleSaved = () => {
         Object.assign(facility, patch);
         onFacilityUpdated(patch);
@@ -384,24 +443,6 @@ export default function LDARFacilityDetailModal({
       applyScheduleSaved();
     } catch (err) {
       if (isOfflineOrNetworkError(err)) {
-        let computedNext = nextSurveyDue || null;
-        let computedWindow: string | null = null;
-        if (frequency !== 'exempt' && lastSurveyDate) {
-          const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
-          if (!computedNext) computedNext = addDaysToIso(lastSurveyDate, cfg.dueDays);
-          computedWindow = addDaysToIso(lastSurveyDate, cfg.windowOpenDays);
-        }
-        const patch: Partial<Facility> = {
-          ldar_survey_frequency: frequency,
-          ldar_primary_method: primaryMethod,
-          ldar_facility_type: facilityType,
-          ldar_region_basin: regionBasin.trim() || null,
-          ldar_last_survey_date: lastSurveyDate || null,
-          ldar_next_survey_due: frequency === 'exempt' ? null : computedNext,
-          ldar_earliest_window_date: frequency === 'exempt' ? null : computedWindow,
-          ldar_planned_shutdown_date: plannedShutdownDate || null,
-          ldar_applicable_regulations: regulations,
-        };
         await enqueueFacilityPatch({
           accountId,
           facilityId: facility.id,
@@ -493,8 +534,7 @@ export default function LDARFacilityDetailModal({
             ? 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
             : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300';
 
-  const publishedWalkingPathUrl =
-    facility.ldar_observation_path_data?.annotated_pdf_url || facility.ldar_site_plan_url || null;
+  const publishedWalkingPathUrl = getLdarPlanFileHref(facility);
 
   const cardClass = darkMode
     ? 'rounded-xl border border-white/[0.08] bg-[#111827] p-5 sm:p-6 shadow-sm'
@@ -579,6 +619,51 @@ export default function LDARFacilityDetailModal({
                     <h2 className="text-sm sm:text-base font-bold tracking-tight truncate">
                       {facility.name}
                     </h2>
+                    {(() => {
+                      const currentStatus = normalizeFacilityStatus(facility.status);
+                      const pillClasses =
+                        currentStatus === 'shut_in'
+                          ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
+                          : currentStatus === 'sold'
+                            ? 'bg-slate-200/80 border-slate-300 text-slate-700 dark:bg-white/[0.08] dark:border-white/[0.16] dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-white/[0.12]'
+                            : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/25';
+                      const dotClass =
+                        currentStatus === 'shut_in'
+                          ? 'bg-amber-500'
+                          : currentStatus === 'sold'
+                            ? 'bg-slate-500'
+                            : 'bg-emerald-500';
+                      return (
+                        <div className="relative inline-flex items-center">
+                          <span
+                            className={`pointer-events-none absolute left-2 w-1.5 h-1.5 rounded-full ${dotClass}`}
+                            aria-hidden="true"
+                          />
+                          <select
+                            aria-label="Facility status"
+                            title="Change facility status"
+                            value={currentStatus}
+                            disabled={savingFacilityStatus}
+                            onChange={e => handleFacilityStatusChange(e.target.value as FacilityStatus)}
+                            className={`appearance-none cursor-pointer rounded-md border pl-5 pr-6 py-0.5 text-[11px] font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-teal-500/50 disabled:opacity-60 ${pillClasses}`}
+                          >
+                            {FACILITY_STATUS_OPTIONS.map(opt => (
+                              <option
+                                key={opt.value}
+                                value={opt.value}
+                                className="text-slate-900 bg-white dark:bg-slate-900 dark:text-slate-100"
+                              >
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown
+                            className="pointer-events-none absolute right-1.5 w-3 h-3 opacity-75"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      );
+                    })()}
                     <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${statusBadgeTone}`}>
                       {compliance.label}
                     </span>
@@ -795,6 +880,41 @@ export default function LDARFacilityDetailModal({
 
                   {activeTab === 'schedule' && (
                     <div className="space-y-5">
+                      {(facility.ldar_external_source || facility.ldar_external_status || facility.ldar_startup_date) && (
+                        <div
+                          className={`rounded-xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                            /deactiv/i.test(facility.ldar_external_status || '')
+                              ? 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                              : darkMode
+                                ? 'bg-[#111827] border-white/[0.08] text-slate-300'
+                                : 'bg-slate-100/80 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            {facility.ldar_external_source && (
+                              <span>
+                                <strong>Source:</strong> {facility.ldar_external_source}
+                                {facility.ldar_external_id ? ` (${facility.ldar_external_id})` : ''}
+                              </span>
+                            )}
+                            {facility.ldar_external_status && (
+                              <span>
+                                <strong>Imported Status:</strong> {facility.ldar_external_status}
+                              </span>
+                            )}
+                            {facility.ldar_startup_date && (
+                              <span>
+                                <strong>LDAR Startup:</strong> {formatDate(facility.ldar_startup_date)}
+                              </span>
+                            )}
+                          </div>
+                          {/deactiv/i.test(facility.ldar_external_status || '') && frequency !== 'exempt' && (
+                            <span className="font-semibold">
+                              Marked deactivated in imported history — set frequency to Exempt if inactive.
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {/* Compliance Window KPI Strip */}
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
                         <div
@@ -2010,6 +2130,17 @@ export default function LDARFacilityDetailModal({
             }
             void loadRecords();
           }}
+          onDeleted={
+            editingSurvey &&
+            (isAccountAdmin ||
+              (editingSurvey.status === 'draft' &&
+                (!editingSurvey.created_by || editingSurvey.created_by === authUserId)))
+              ? () => {
+                  void loadRecords();
+                  onFacilityUpdated();
+                }
+              : undefined
+          }
         />
       )}
 

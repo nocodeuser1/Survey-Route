@@ -24,7 +24,7 @@ function makeFacility(overrides = {}) {
     id: 'fac-1',
     user_id: 'user-1',
     account_id: 'acc-1',
-    name: 'LTP HQ',
+    name: 'North Basin HQ',
     latitude: 41.29944,
     longitude: -105.611313,
     visit_duration_minutes: 30,
@@ -157,7 +157,7 @@ test('parent + sub-facility grouping builds count badges, type chips, pad offset
   const todayIso = '2026-11-01';
   const parent = makeFacility({
     id: 'fac-hq',
-    name: 'LTP HQ',
+    name: 'North Basin HQ',
     ldar_facility_type: 'Compressor Station',
     ldar_next_survey_due: '2026-11-05', // 4 days -> due_soon
     ldar_equipment_inventory: {

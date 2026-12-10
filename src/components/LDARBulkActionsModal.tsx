@@ -27,6 +27,7 @@ import {
   LDAR_FACILITY_TYPES,
   LDAR_REGULATIONS_CATALOG,
   addDaysToIso,
+  computeFacilityLdarScheduleDates,
   getTodayInAccountTimeZone,
   loadLdarShiftPrefs,
   saveLdarShiftPrefs,
@@ -85,11 +86,11 @@ export default function LDARBulkActionsModal({
   const [surveyNotes, setSurveyNotes] = useState('');
 
   // Tab 2: Bulk Configure Schedule & Rules state
-  const [frequency, setFrequency] = useState<LDARSurveyFrequency>('quarterly');
-  const [primaryMethod, setPrimaryMethod] = useState<LDARSurveyMethod>('OGI');
+  const [frequency, setFrequency] = useState<LDARSurveyFrequency | '__keep__'>('__keep__');
+  const [primaryMethod, setPrimaryMethod] = useState<LDARSurveyMethod | '__keep__'>('__keep__');
   const [facilityType, setFacilityType] = useState<string>('__keep__');
   const [regionBasin, setRegionBasin] = useState<string>('');
-  const [updateRegulations, setUpdateRegulations] = useState(true);
+  const [updateRegulations, setUpdateRegulations] = useState(false);
   const [regulations, setRegulations] = useState<string[]>(['EPA NSPS OOOOb']);
   const [showAllRegulations, setShowAllRegulations] = useState(false);
   const [bulkLastSurveyDate, setBulkLastSurveyDate] = useState<string>('');
@@ -296,24 +297,33 @@ export default function LDARBulkActionsModal({
     setSaving(true);
     setError(null);
     const buildPatch = (fac: Facility): Partial<Facility> => {
-      const effectiveLastDate = bulkLastSurveyDate || fac.ldar_last_survey_date || null;
-      let nextDue: string | null = null;
-      let earliestWin: string | null = null;
-      if (frequency !== 'exempt' && effectiveLastDate) {
-        const cfg = LDAR_FREQUENCY_DAYS[frequency] || LDAR_FREQUENCY_DAYS.quarterly;
-        nextDue = addDaysToIso(effectiveLastDate, cfg.dueDays);
-        earliestWin = addDaysToIso(effectiveLastDate, cfg.windowOpenDays);
-      }
+      const patch: Partial<Facility> = {};
+      const nextFreq: LDARSurveyFrequency =
+        frequency === '__keep__' ? fac.ldar_survey_frequency || 'quarterly' : frequency;
 
-      const patch: Partial<Facility> = {
-        ldar_survey_frequency: frequency,
-        ldar_primary_method: primaryMethod,
-        ldar_next_survey_due: frequency === 'exempt' ? null : nextDue,
-        ldar_earliest_window_date: frequency === 'exempt' ? null : earliestWin,
-      };
+      if (frequency !== '__keep__') {
+        patch.ldar_survey_frequency = frequency;
+      }
+      if (primaryMethod !== '__keep__') {
+        patch.ldar_primary_method = primaryMethod;
+      }
       if (bulkLastSurveyDate) {
         patch.ldar_last_survey_date = bulkLastSurveyDate;
       }
+
+      if (frequency !== '__keep__' || bulkLastSurveyDate) {
+        const effectiveLastDate = bulkLastSurveyDate || fac.ldar_last_survey_date || null;
+        const schedule = computeFacilityLdarScheduleDates({
+          frequency: nextFreq,
+          lastSurveyDate: effectiveLastDate,
+          // Preserve a manually scheduled initial due date when the pad has no last survey date
+          manualNextSurveyDue:
+            !effectiveLastDate && nextFreq !== 'exempt' ? fac.ldar_next_survey_due : null,
+        });
+        patch.ldar_next_survey_due = schedule.nextSurveyDue;
+        patch.ldar_earliest_window_date = schedule.earliestWindowDate;
+      }
+
       if (facilityType !== '__keep__') {
         patch.ldar_facility_type = facilityType;
       }
@@ -329,6 +339,7 @@ export default function LDARBulkActionsModal({
     const queueScheduleOffline = async () => {
       for (const fac of selectedFacilities) {
         const patch = buildPatch(fac);
+        if (Object.keys(patch).length === 0) continue;
         await enqueueFacilityPatch({
           accountId,
           facilityId: fac.id,
@@ -342,17 +353,30 @@ export default function LDARBulkActionsModal({
     };
 
     try {
+      const actionable = selectedFacilities
+        .map(fac => ({ fac, patch: buildPatch(fac) }))
+        .filter(item => Object.keys(item.patch).length > 0);
+
+      if (actionable.length === 0) {
+        setError('Select at least one schedule, classification, basin, or regulation field to update.');
+        setSaving(false);
+        return;
+      }
+
       if (isOfflineNow()) {
         await queueScheduleOffline();
         return;
       }
-      await Promise.all(
-        selectedFacilities.map(async fac => {
-          const patch = buildPatch(fac);
-          const { error: upErr } = await supabase.from('facilities').update(patch).eq('id', fac.id);
-          if (upErr) throw upErr;
-        }),
-      );
+      const BATCH_SIZE = 20;
+      for (let i = 0; i < actionable.length; i += BATCH_SIZE) {
+        const chunk = actionable.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          chunk.map(async ({ fac, patch }) => {
+            const { error: upErr } = await supabase.from('facilities').update(patch).eq('id', fac.id);
+            if (upErr) throw upErr;
+          }),
+        );
+      }
 
       onCompleted();
       onClose();
@@ -599,9 +623,10 @@ export default function LDARBulkActionsModal({
                       <label className={labelClass}>Monitoring Frequency</label>
                       <select
                         value={frequency}
-                        onChange={e => setFrequency(e.target.value as LDARSurveyFrequency)}
+                        onChange={e => setFrequency(e.target.value as LDARSurveyFrequency | '__keep__')}
                         className={inputClass}
                       >
+                        <option value="__keep__">(Keep Existing Frequency)</option>
                         {Object.entries(LDAR_FREQUENCY_LABELS).map(([k, lbl]) => (
                           <option key={k} value={k}>
                             {lbl}
@@ -613,9 +638,10 @@ export default function LDARBulkActionsModal({
                       <label className={labelClass}>Primary Survey Method</label>
                       <select
                         value={primaryMethod}
-                        onChange={e => setPrimaryMethod(e.target.value as LDARSurveyMethod)}
+                        onChange={e => setPrimaryMethod(e.target.value as LDARSurveyMethod | '__keep__')}
                         className={inputClass}
                       >
+                        <option value="__keep__">(Keep Existing Method)</option>
                         {LDAR_SURVEY_METHODS.map(m => (
                           <option key={m} value={m}>
                             {m}

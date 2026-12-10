@@ -1,7 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { X, AlertTriangle, CheckCircle, Clock, ShieldCheck, Edit2, ClipboardList, MapPin, Camera, Droplets, Ruler, Calendar, FileText, Plus, Droplet, Trash2, Copy, Check } from 'lucide-react';
-import { Facility, SPCCPlan, MAX_BERMS_PER_FACILITY, supabase } from '../lib/supabase';
+import { X, AlertTriangle, CheckCircle, Clock, ShieldCheck, Edit2, ClipboardList, MapPin, Camera, Droplets, Ruler, Calendar, FileText, Plus, Droplet, Trash2, Copy, Check, ChevronDown } from 'lucide-react';
+import { Facility, FacilityStatus, SPCCPlan, MAX_BERMS_PER_FACILITY, supabase } from '../lib/supabase';
+import {
+  FACILITY_STATUS_OPTIONS,
+  normalizeFacilityStatus,
+  buildFacilityStatusPatch,
+} from '../utils/facilityStatus';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import SiteVisitChecklist from './SiteVisitChecklist';
 import { getSPCCPlanStatus, getSPCCWorkflowBadgeConfig, getStatusBadgeConfig, formatDayCount, type SPCCPlanStatus, type SPCCWorkflowStatus } from '../utils/spccStatus';
@@ -536,6 +541,11 @@ export default function SPCCPlanDetailModal({ facility, onClose, onFacilitiesCha
   const [savedRecertDate, setSavedRecertDate] = useState<string | null | undefined>(undefined);
   const [workflowStatus, setWorkflowStatus] = useState<SPCCWorkflowStatus | ''>(facility.spcc_workflow_status || '');
   const [savingWorkflow, setSavingWorkflow] = useState(false);
+  const [facilityStatus, setFacilityStatus] = useState<FacilityStatus>(() =>
+    normalizeFacilityStatus(facility.status),
+  );
+  const [savingFacilityStatus, setSavingFacilityStatus] = useState(false);
+  const [facilityStatusError, setFacilityStatusError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedIpDate, setSavedIpDate] = useState<string | null>(null);
   const [savedPeDate, setSavedPeDate] = useState<string | null>(null);
@@ -600,6 +610,63 @@ export default function SPCCPlanDetailModal({ facility, onClose, onFacilitiesCha
       setPlansLoading(false);
     }
   }, [facility.account_id, facility.id]);
+
+  useEffect(() => {
+    setFacilityStatus(normalizeFacilityStatus(facility.status));
+    setFacilityStatusError(null);
+  }, [facility.id, facility.status]);
+
+  const handleFacilityStatusChange = async (newStatus: FacilityStatus) => {
+    if (newStatus === facilityStatus || savingFacilityStatus) return;
+
+    setSavingFacilityStatus(true);
+    setFacilityStatusError(null);
+    const patch = buildFacilityStatusPatch(newStatus);
+
+    const applyLocal = () => {
+      facility.status = patch.status;
+      facility.sold_at = patch.sold_at;
+      setFacilityStatus(newStatus);
+      onFacilitiesChange();
+    };
+
+    try {
+      if (isOfflineNow()) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Update status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+
+      const { error } = await supabase
+        .from('facilities')
+        .update(patch)
+        .eq('id', facility.id);
+      if (error) throw error;
+      applyLocal();
+    } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `Update status · ${facility.name}`,
+        });
+        applyLocal();
+        return;
+      }
+      console.error('[SPCCPlanDetailModal] Error updating facility status:', err);
+      setFacilityStatusError(err?.message || 'Failed to update facility status');
+    } finally {
+      setSavingFacilityStatus(false);
+    }
+  };
 
   useEffect(() => {
     setPlansLoading(true);
@@ -912,9 +979,56 @@ export default function SPCCPlanDetailModal({ facility, onClose, onFacilitiesCha
         <div className={`bg-gradient-to-r ${getStatusGradient(status.status, darkMode)} text-white p-5`}>
           <div className="flex items-start justify-between">
             <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 mb-1">
+              <div className="flex items-center flex-wrap gap-2 mb-1">
                 <ShieldCheck className="w-5 h-5 flex-shrink-0 opacity-80" />
                 <span className="text-xs font-medium uppercase tracking-wider opacity-80">SPCC Plan</span>
+                {(() => {
+                  const pillClasses =
+                    facilityStatus === 'shut_in'
+                      ? 'bg-amber-400/25 border-amber-300/70 text-amber-50 hover:bg-amber-400/35'
+                      : facilityStatus === 'sold'
+                        ? 'bg-gray-100 border-gray-300 text-gray-800 hover:bg-gray-200'
+                        : 'bg-white/15 border-white/30 text-white hover:bg-white/25';
+                  const dotClass =
+                    facilityStatus === 'shut_in'
+                      ? 'bg-amber-300'
+                      : facilityStatus === 'sold'
+                        ? 'bg-gray-500'
+                        : 'bg-emerald-300';
+                  return (
+                    <div className="relative inline-flex items-center ml-1">
+                      <span
+                        className={`pointer-events-none absolute left-2 w-1.5 h-1.5 rounded-full ${dotClass}`}
+                        aria-hidden="true"
+                      />
+                      <select
+                        aria-label="Facility status"
+                        title="Change facility status (applies across all modes)"
+                        value={facilityStatus}
+                        disabled={savingFacilityStatus}
+                        onChange={(e) => handleFacilityStatusChange(e.target.value as FacilityStatus)}
+                        className={`appearance-none cursor-pointer rounded-full border pl-5 pr-6 py-0.5 text-[11px] font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-white/60 disabled:opacity-60 ${pillClasses}`}
+                      >
+                        {FACILITY_STATUS_OPTIONS.map((opt) => (
+                          <option
+                            key={opt.value}
+                            value={opt.value}
+                            className="text-gray-900 bg-white dark:bg-gray-800 dark:text-gray-100"
+                          >
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-1.5 w-3 h-3 opacity-80"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  );
+                })()}
+                {facilityStatusError && (
+                  <span className="text-[11px] text-red-200 font-medium">{facilityStatusError}</span>
+                )}
               </div>
               {/* Facility name. Click does TWO things at once:
                     1. Copy the full name to the OS clipboard.

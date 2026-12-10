@@ -93,15 +93,22 @@ function resolveLdarPlanDateMMDDYY(facility: Facility, kind: 'path' | 'plan' = '
         const y = m[3].length === 4 ? m[3].slice(2) : m[3].padStart(2, '0');
         return `${mo}-${d}-${y}`;
       }
-      // Non-standard custom text — make it filename-safe and use as-is.
-      return override.replace(/[/\\:*?"<>|]/g, '-').trim();
+      // Non-standard custom text — make it filename- and storage-URL-safe and use as-is.
+      return override.replace(/[/\\:*?"<>|#%&]/g, '-').replace(/\s+/g, ' ').trim();
     }
   }
   const iso =
     kind === 'plan'
       ? facility.ldar_site_plan_uploaded_at ?? data?.annotated_pdf_uploaded_at ?? null
       : data?.annotated_pdf_uploaded_at ?? facility.ldar_site_plan_uploaded_at ?? null;
-  const dm = iso ? String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/) : null;
+  if (!iso) return '';
+  const raw = String(iso).trim();
+  // Pure YYYY-MM-DD calendar date stays as-is; full ISO timestamps resolve in
+  // the account timezone so evening saves match the title-block date.
+  const datePart = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+    ? raw
+    : instantToZonedParts(raw).date || raw;
+  const dm = datePart.match(/^(\d{4})-(\d{2})-(\d{2})/);
   return dm ? `${dm[2]}-${dm[3]}-${dm[1].slice(2)}` : '';
 }
 
@@ -151,7 +158,7 @@ export function buildLdarSitePlanFilename(
   kind: 'path' | 'plan' = 'path',
 ): string {
   const sanitize = (s: string) =>
-    s.replace(/[/\\:*?"<>|]/g, '').replace(/\s+/g, ' ').trim();
+    s.replace(/[/\\:*?"<>|#%&]/g, '').replace(/\s+/g, ' ').trim();
   const name = sanitize(pickFacilityFilenameName(facility)) || 'Unnamed Facility';
   const id = facility.camino_facility_id
     ? sanitize(facility.camino_facility_id) || 'NoID'
@@ -160,6 +167,29 @@ export function buildLdarSitePlanFilename(
   const datePart = dateStr ? ` (${dateStr})` : '';
   const label = kind === 'plan' ? 'LDAR Site Plan' : 'LDAR Site Path';
   return `${name} - ${id} - ${label}${datePart}.pdf`;
+}
+
+/**
+ * Resolves the active LDAR Site Plan / Walking Path PDF URL for viewing,
+ * preferring the flattened annotated walking-path PDF over the raw source PDF
+ * and appending a timestamp cache-buster so re-bakes and replacements show immediately.
+ */
+export function getLdarPlanFileHref(
+  facility: Pick<
+    Facility,
+    'ldar_site_plan_url' | 'ldar_site_plan_uploaded_at' | 'ldar_observation_path_data'
+  >,
+): string | null {
+  const annotatedUrl = facility.ldar_observation_path_data?.annotated_pdf_url || null;
+  const baseUrl = annotatedUrl ?? facility.ldar_site_plan_url ?? null;
+  if (!baseUrl) return null;
+  if (baseUrl.startsWith('blob:') || baseUrl.startsWith('data:')) return baseUrl;
+  const ts = annotatedUrl
+    ? facility.ldar_observation_path_data?.annotated_pdf_uploaded_at
+    : facility.ldar_site_plan_uploaded_at;
+  if (!ts) return baseUrl;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}t=${encodeURIComponent(ts)}`;
 }
 
 // ============================================================================
@@ -462,7 +492,7 @@ export function diffDaysFromToday(isoDate: string | null | undefined): number | 
 }
 
 /**
- * Multi-Regulation Strictness Calculator (LeakTracker Pro parity).
+ * Multi-Regulation Strictness Calculator.
  * Evaluates all applicable regulations on a facility/leak and returns the
  * most restrictive (earliest) FAAR, Final Repair, Confirmation, and DOR deadlines.
  */
@@ -602,6 +632,173 @@ export function estimateLeakEmissions(params: {
   return { scfh: Number(scfh.toFixed(2)), mtCo2ePerYear };
 }
 
+/**
+ * 40 CFR 98.233(q)(2) Equation W-30 Calendar-Year Fugitive Leak Emissions Calculator.
+ * Includes carryover open leaks from prior years and computes actual leaking hours T_{p,z}
+ * within [Jan 1, Dec 31] of `reportingYear` rather than assuming 8,760 unmitigated hours.
+ */
+export function calculateSubpartWLeakPeriodEmissions(
+  leak: Pick<
+    LDARLeak,
+    | 'component_type'
+    | 'flow_rate_value'
+    | 'flow_rate_unit'
+    | 'detected_at'
+    | 'status'
+    | 'repaired_date'
+    | 'confirmed_date'
+  >,
+  reportingYear: number,
+): {
+  activeInPeriod: boolean;
+  scfh: number;
+  annualizedMtCo2ePerYear: number;
+  leakingHours: number;
+  periodTotalGasScf: number;
+  periodCh4Scf: number;
+  periodCh4Mt: number;
+  periodCo2eMt: number;
+  effectiveStartIso: string | null;
+  effectiveEndIso: string | null;
+} {
+  const startIso = `${reportingYear}-01-01`;
+  const endIso = `${reportingYear}-12-31`;
+  const rate = estimateLeakEmissions({
+    componentType: leak.component_type,
+    flowRateValue: leak.flow_rate_value,
+    flowRateUnit: leak.flow_rate_unit,
+  });
+
+  const detectedIso = (leak.detected_at || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(detectedIso) || detectedIso > endIso) {
+    return {
+      activeInPeriod: false,
+      scfh: rate.scfh,
+      annualizedMtCo2ePerYear: rate.mtCo2ePerYear,
+      leakingHours: 0,
+      periodTotalGasScf: 0,
+      periodCh4Scf: 0,
+      periodCh4Mt: 0,
+      periodCo2eMt: 0,
+      effectiveStartIso: null,
+      effectiveEndIso: null,
+    };
+  }
+
+  // A leak stops emitting once confirmed repaired (using physical repair date when recorded, or confirmation date).
+  const rawResolvedIso =
+    leak.status === 'repaired'
+      ? (leak.repaired_date || leak.confirmed_date || '').slice(0, 10)
+      : '';
+  const resolvedIso = /^\d{4}-\d{2}-\d{2}$/.test(rawResolvedIso) ? rawResolvedIso : null;
+
+  if (resolvedIso && resolvedIso < startIso) {
+    return {
+      activeInPeriod: false,
+      scfh: rate.scfh,
+      annualizedMtCo2ePerYear: rate.mtCo2ePerYear,
+      leakingHours: 0,
+      periodTotalGasScf: 0,
+      periodCh4Scf: 0,
+      periodCh4Mt: 0,
+      periodCo2eMt: 0,
+      effectiveStartIso: null,
+      effectiveEndIso: null,
+    };
+  }
+
+  const effectiveStartIso = detectedIso > startIso ? detectedIso : startIso;
+  const closedWithinYear = Boolean(resolvedIso && resolvedIso <= endIso);
+  const rawEffectiveEnd = closedWithinYear ? resolvedIso! : endIso;
+  const effectiveEndIso = rawEffectiveEnd < effectiveStartIso ? effectiveStartIso : rawEffectiveEnd;
+
+  const sDate = parseLocalDate(effectiveStartIso);
+  const eDate = parseLocalDate(effectiveEndIso);
+  const sUtc = Date.UTC(sDate.getFullYear(), sDate.getMonth(), sDate.getDate());
+  const eUtc = Date.UTC(eDate.getFullYear(), eDate.getMonth(), eDate.getDate());
+  const diffDays = Math.max(0, Math.round((eUtc - sUtc) / 86_400_000));
+
+  // If repaired within the reporting year, count elapsed 24h days (minimum 1h for same-day survey repair).
+  // If still open through Dec 31 24:00, include the final day (+1) so a full year equals 8,760h (or 8,784h in leap yr).
+  const leakingHours = closedWithinYear ? Math.max(1, diffDays * 24) : (diffDays + 1) * 24;
+
+  const periodTotalGasScf = Number((rate.scfh * leakingHours).toFixed(2));
+  const periodCh4Scf = Number((periodTotalGasScf * 0.78).toFixed(2));
+  const periodCh4Mt = Number((periodCh4Scf * 0.0192 * 0.001).toFixed(4));
+  const periodCo2eMt = Number((periodCh4Mt * 28).toFixed(3));
+
+  return {
+    activeInPeriod: true,
+    scfh: rate.scfh,
+    annualizedMtCo2ePerYear: rate.mtCo2ePerYear,
+    leakingHours,
+    periodTotalGasScf,
+    periodCh4Scf,
+    periodCh4Mt,
+    periodCo2eMt,
+    effectiveStartIso,
+    effectiveEndIso,
+  };
+}
+
+/**
+ * Canonical facility LDAR schedule calculator used across single-facility edits,
+ * bulk schedule actions, and survey completions so due dates and window dates
+ * never drift or invert (`earliestWindowDate <= nextSurveyDue`).
+ */
+export function computeFacilityLdarScheduleDates(params: {
+  frequency: LDARSurveyFrequency;
+  lastSurveyDate?: string | null;
+  manualNextSurveyDue?: string | null;
+}): {
+  lastSurveyDate: string | null;
+  nextSurveyDue: string | null;
+  earliestWindowDate: string | null;
+} {
+  const normalizedLast = params.lastSurveyDate?.trim() || null;
+  const normalizedManualNext = params.manualNextSurveyDue?.trim() || null;
+
+  if (params.frequency === 'exempt') {
+    return {
+      lastSurveyDate: normalizedLast,
+      nextSurveyDue: null,
+      earliestWindowDate: null,
+    };
+  }
+
+  const cfg = LDAR_FREQUENCY_DAYS[params.frequency] || LDAR_FREQUENCY_DAYS.quarterly;
+  const nextSurveyDue =
+    normalizedManualNext || (normalizedLast ? addDaysToIso(normalizedLast, cfg.dueDays) : null);
+
+  if (!nextSurveyDue) {
+    return {
+      lastSurveyDate: normalizedLast,
+      nextSurveyDue: null,
+      earliestWindowDate: null,
+    };
+  }
+
+  const windowSpanDays = Math.max(0, cfg.dueDays - cfg.windowOpenDays);
+  let earliestWindowDate = normalizedManualNext
+    ? addDaysToIso(normalizedManualNext, -windowSpanDays)
+    : normalizedLast
+      ? addDaysToIso(normalizedLast, cfg.windowOpenDays)
+      : addDaysToIso(nextSurveyDue, -windowSpanDays);
+
+  if (normalizedLast && earliestWindowDate < normalizedLast && nextSurveyDue >= normalizedLast) {
+    earliestWindowDate = normalizedLast;
+  }
+  if (earliestWindowDate > nextSurveyDue) {
+    earliestWindowDate = nextSurveyDue;
+  }
+
+  return {
+    lastSurveyDate: normalizedLast,
+    nextSurveyDue,
+    earliestWindowDate,
+  };
+}
+
 export type FacilityLdarComplianceStatus =
   | 'overdue'
   | 'due_soon_30'
@@ -632,7 +829,7 @@ export interface FacilityLdarComplianceResult {
 
 /**
  * Computes a facility's real-time LDAR schedule & leak compliance summary
- * (mirrors LeakTracker Pro's Overdue / <30d / 30-60d / >60d / Exempt windows).
+ * (Overdue / <30d / 30-60d / >60d / Exempt compliance windows).
  */
 export function getFacilityLdarCompliance(facility: Facility): FacilityLdarComplianceResult {
   const frequency: LDARSurveyFrequency = facility.ldar_survey_frequency || 'quarterly';
@@ -646,6 +843,31 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
     facility.ldar_applicable_regulations && facility.ldar_applicable_regulations.length > 0
       ? facility.ldar_applicable_regulations
       : defaultRegs;
+
+  if (facility.status === 'shut_in' || facility.status === 'sold') {
+    const isShutIn = facility.status === 'shut_in';
+    return {
+      status: 'exempt',
+      label: isShutIn ? 'Shut-in' : 'Sold',
+      shortLabel: isShutIn ? 'Shut-in' : 'Sold',
+      detail: isShutIn
+        ? 'Facility is shut-in — routine LDAR requirements paused'
+        : 'Facility marked sold — no active LDAR requirements',
+      frequency,
+      method,
+      lastSurveyDate: facility.ldar_last_survey_date ?? null,
+      nextDueDate: null,
+      windowStartDate: null,
+      daysUntilDue: null,
+      openLeaksCount,
+      dorLeaksCount,
+      sitePlanState,
+      applicableRegulations,
+      isUrgent: false,
+      needsRouting: false,
+      severityRank: 6,
+    };
+  }
 
   if (frequency === 'exempt') {
     return {
@@ -682,10 +904,16 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
     windowStartDate = addDaysToIso(lastSurveyDate, freqCfg.windowOpenDays);
   }
 
-  // If no survey has ever been recorded, check initial OOOOb 90-day startup deadline from IP date
-  if (!nextDueDate && !lastSurveyDate && facility.first_prod_date && isLdarSitePlanRequired(facility)) {
-    nextDueDate = addDaysToIso(facility.first_prod_date, 90);
-    windowStartDate = addDaysToIso(facility.first_prod_date, 30);
+  // If no survey has ever been recorded, check initial OOOOb 90-day startup deadline from startup or IP date
+  const startupAnchor = facility.ldar_startup_date || facility.first_prod_date || null;
+  if (
+    !nextDueDate &&
+    !lastSurveyDate &&
+    startupAnchor &&
+    (Boolean(facility.ldar_startup_date) || isLdarSitePlanRequired(facility))
+  ) {
+    nextDueDate = addDaysToIso(startupAnchor, 90);
+    windowStartDate = addDaysToIso(startupAnchor, 30);
   }
 
   const daysUntilDue = diffDaysFromToday(nextDueDate);
@@ -806,6 +1034,7 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
  * survey, open leaks requiring repair/re-monitoring, or missing required Quad Ob site plan.
  */
 export function facilityNeedsLdarAttention(facility: Facility): boolean {
+  if (facility.status === 'shut_in' || facility.status === 'sold') return false;
   const compliance = getFacilityLdarCompliance(facility);
   if (compliance.needsRouting) return true;
   if (compliance.sitePlanState === 'needed') return true;

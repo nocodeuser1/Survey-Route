@@ -57,6 +57,7 @@ import {
   cacheAccountLdarLeaks,
   cacheAccountLdarSurveys,
   enqueueLdarLeakSave,
+  enqueueLdarSurveyDelete,
   flushAllOfflineQueues,
   getCachedAccountBranding,
   getCachedAccountLdarEquipment,
@@ -281,33 +282,49 @@ export default function LDAROverviewModal({
   const handleDeleteDraft = async (draft: LDARSurvey) => {
     setDraftBusyId(draft.id);
     setActionError(null);
+    const facName = facilities.find(f => f.id === draft.facility_id)?.name;
+    const finishLocalDelete = async () => {
+      await enqueueLdarSurveyDelete({
+        accountId,
+        surveyId: draft.id,
+        facilityName: facName,
+      });
+      setSurveys(prev => prev.filter(s => s.id !== draft.id));
+      setConfirmDeleteDraftId(null);
+    };
     try {
+      if (isOfflineNow()) {
+        await finishLocalDelete();
+        return;
+      }
       const { error: delErr } = await supabase
         .from('ldar_surveys')
         .delete()
         .eq('id', draft.id)
         .eq('status', 'draft');
       if (delErr) throw delErr;
-      setSurveys(prev => prev.filter(s => s.id !== draft.id));
-      setConfirmDeleteDraftId(null);
+      await finishLocalDelete();
     } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await finishLocalDelete();
+        return;
+      }
       setActionError(
-        isOfflineOrNetworkError(err)
-          ? 'You are offline. Delete the draft when you are back online.'
-          : `Could not delete the draft${err && typeof err === 'object' && 'message' in err ? `: ${(err as { message: string }).message}` : '.'}`,
+        `Could not delete the draft${err && typeof err === 'object' && 'message' in err ? `: ${(err as { message: string }).message}` : '.'}`,
       );
     } finally {
       setDraftBusyId(null);
     }
   };
 
-  // Pads that are active here but that the source system (LeakTracker)
+  // Pads that are active here but that the imported source system
   // lists as deactivated: someone should decide which is right.
   const statusReviewPads = useMemo(
     () =>
       facilities.filter(
         f =>
           f.status !== 'sold' &&
+          f.status !== 'shut_in' &&
           /deactiv/i.test(f.ldar_external_status || '') &&
           !(f.ldar_source_metadata as { status_reviewed_at?: string } | null | undefined)?.status_reviewed_at &&
           !reviewedPadIds.includes(f.id),
@@ -341,7 +358,7 @@ export default function LDAROverviewModal({
   };
 
   const activeFacilities = useMemo(
-    () => facilities.filter(f => f.status !== 'sold'),
+    () => facilities.filter(f => f.status !== 'sold' && f.status !== 'shut_in'),
     [facilities],
   );
 
@@ -389,7 +406,7 @@ export default function LDAROverviewModal({
   );
 
   const scopedSurveys = useMemo(
-    () => surveys.filter(s => scopedFacilityIds.has(s.facility_id)),
+    () => surveys.filter(s => scopedFacilityIds.has(s.facility_id) && s.status === 'completed'),
     [surveys, scopedFacilityIds],
   );
 
@@ -853,7 +870,7 @@ export default function LDAROverviewModal({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/[0.14] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] text-xs font-semibold transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5 text-teal-500" />
-                  Import LTP
+                  Import LDAR
                 </button>
                 <button
                   type="button"
@@ -1099,7 +1116,7 @@ export default function LDAROverviewModal({
                               {statusReviewPads.length} active pad{statusReviewPads.length === 1 ? '' : 's'} to review
                             </div>
                             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                              LeakTracker lists {statusReviewPads.length === 1 ? 'this pad' : 'these pads'} as
+                              Imported source records list {statusReviewPads.length === 1 ? 'this pad' : 'these pads'} as
                               deactivated, but {statusReviewPads.length === 1 ? 'it is' : 'they are'} active here and
                               still on a survey schedule. Keep a pad active if you still survey it; otherwise open it
                               and mark it sold.

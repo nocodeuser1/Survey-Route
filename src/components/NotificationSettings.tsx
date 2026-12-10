@@ -35,13 +35,18 @@ export default function NotificationSettings({ userId, accountId }: Notification
       }
 
       if (data) {
-        setPreferences({ ...data, deadline_digest_enabled: data.deadline_digest_enabled ?? true });
+        setPreferences({
+          ...data,
+          receive_ldar_reminders: Boolean(data.receive_ldar_reminders),
+          deadline_digest_enabled: data.deadline_digest_enabled ?? true,
+        });
       } else {
         const defaultPrefs: Partial<NotificationPreferences> = {
           user_id: userId,
           account_id: accountId,
           receive_spcc_reminders: true,
           receive_inspection_reminders: true,
+          receive_ldar_reminders: false,
           reminder_days_before: DEFAULT_REMINDER_DAYS,
           email_enabled: true,
           in_app_enabled: true,
@@ -72,6 +77,7 @@ export default function NotificationSettings({ userId, accountId }: Notification
         account_id: accountId,
         receive_spcc_reminders: preferences.receive_spcc_reminders,
         receive_inspection_reminders: preferences.receive_inspection_reminders,
+        receive_ldar_reminders: Boolean(preferences.receive_ldar_reminders),
         reminder_days_before: preferences.reminder_days_before,
         email_enabled: preferences.email_enabled,
         in_app_enabled: preferences.in_app_enabled,
@@ -177,9 +183,24 @@ export default function NotificationSettings({ userId, accountId }: Notification
               className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
             />
             <div>
-              <div className="font-medium text-gray-900 dark:text-white">Inspection &amp; LDAR Compliance Reminders</div>
+              <div className="font-medium text-gray-900 dark:text-white">Annual SPCC Inspection Reminders</div>
               <div className="text-sm text-gray-500 dark:text-gray-400">
-                Annual SPCC inspections, LDAR survey windows, leak repair/confirmation/DOR deadlines, and expiring OGI cameras or certifications
+                Receive notifications for annual SPCC inspection due dates and overdue inspections
+              </div>
+            </div>
+          </label>
+
+          <label className="flex items-center gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(preferences.receive_ldar_reminders)}
+              onChange={(e) => setPreferences({ ...preferences, receive_ldar_reminders: e.target.checked })}
+              className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+            />
+            <div>
+              <div className="font-medium text-gray-900 dark:text-white">LDAR Compliance Reminders</div>
+              <div className="text-sm text-gray-500 dark:text-gray-400">
+                Opt in to alerts for LDAR survey windows, leak repair/confirmation/DOR deadlines, and expiring OGI cameras or certifications
               </div>
             </div>
           </label>

@@ -364,7 +364,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
 
   for (const f of input.facilities) {
     byId.set(f.id, f);
-    if (f.status === "sold") continue;
+    if (f.status === "sold" || f.status === "shut_in") continue;
     const name = f.name || "Facility";
     const team = f.team_assignment == null ? null : String(f.team_assignment);
 
@@ -421,7 +421,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
 
   for (const leak of input.leaks ?? []) {
     const f = byId.get(leak.facility_id);
-    if (!f || f.status === "sold") continue;
+    if (!f || f.status === "sold" || f.status === "shut_in") continue;
     const d = leakDeadline(leak);
     const due = d ? toIsoDate(d.due) : null;
     if (!d || !due) continue;
@@ -469,6 +469,8 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
 export interface RecipientPrefs {
   receive_spcc_reminders?: boolean | null;
   receive_inspection_reminders?: boolean | null;
+  /** LDAR reminders are opt-in app-wide (migration 20261209193000). */
+  receive_ldar_reminders?: boolean | null;
   notify_for_team_only?: boolean | null;
 }
 
@@ -482,7 +484,7 @@ export function filterForRecipient(
   return items.filter((item) => {
     if (item.category === "spcc_plan" && !spcc) return false;
     if (item.category === "spcc_inspection" && !inspections) return false;
-    if ((item.category === "ldar" || item.category === "equipment") && !spcc && !inspections) return false;
+    if ((item.category === "ldar" || item.category === "equipment") && prefs.receive_ldar_reminders !== true) return false;
     if (prefs.notify_for_team_only && item.facilityId && item.teamAssignment !== userTeam) return false;
     return true;
   });

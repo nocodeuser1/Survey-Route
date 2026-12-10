@@ -48,12 +48,12 @@ interface LDARImportModalProps {
 type ImportDatasetKind = 'facilities' | 'surveys' | 'leaks' | 'equipment';
 
 /** Source-system tag stored in external_source on imported rows. */
-const EXTERNAL_SOURCE = 'LeakTracker Pro';
+const EXTERNAL_SOURCE = 'Legacy LDAR Import';
 
 // Same placeholder owner FacilitiesManager uses when it creates facilities.
 const DEMO_USER_ID = '00000000-0000-0000-0000-000000000001';
 
-/** A saved "LeakTracker site -> Survey Route pad" match. */
+/** A saved "external LDAR site -> Survey Route pad" match. */
 interface ExternalFacilityLink {
   external_name: string;
   external_sub_facility: string;
@@ -66,7 +66,7 @@ interface ExternalFacilityLink {
 }
 
 /** How a site name was matched: chosen here, remembered from before,
- *  LeakTracker / Camino id, exact name, partial-name guess, or not at all. */
+ *  external / Camino id, exact name, partial-name guess, or not at all. */
 type MatchHow = 'manual' | 'saved' | 'unloaded' | 'id' | 'exact' | 'guess' | 'none' | 'skip' | 'create' | 'wrong';
 
 interface Resolution {
@@ -106,7 +106,7 @@ const SUGGEST_RADIUS_M = 2000;
 // "Use nearest pad" bulk action only takes suggestions this close.
 const AUTO_NEAREST_M = 500;
 
-/** Pads a site moved off, with the LeakTracker ids of the records that left. */
+/** Pads a site moved off, with the external ids of the records that left. */
 type LeftPads = Map<string, Set<string>>;
 
 function addLeft(map: LeftPads, padId: string, externalId: string | null) {
@@ -163,10 +163,10 @@ function normalizeHeader(raw: string): string {
     .trim();
 }
 
-/** Identity of a LeakTracker site name in saved matches: case and extra
+/** Identity of an imported site name in saved matches: case and extra
  *  spaces ignored, punctuation kept ("Federal 1-12H" and "Federal 11-2H"
  *  stay two sites). Same as ldar_site_key() in the database. */
-function siteKey(raw: string): string {
+export function siteKey(raw: string): string {
   return String(raw || '')
     .toLowerCase()
     .replace(/[ \t\n\r\f\v]+/g, ' ')
@@ -241,29 +241,53 @@ function getField(row: Record<string, unknown>, candidates: string[]): string {
   return '';
 }
 
-function parseIsoDate(raw: unknown): string | null {
+function getExternalFacilityId(row: Record<string, unknown>): string {
+  const keys = Object.keys(row);
+  const key = keys.find(k => {
+    const nh = normalizeHeader(k);
+    return /^.+\s+facility id$/.test(nh) && !/^(state|camino)\b/.test(nh);
+  });
+  if (key === undefined) return '';
+  const val = row[key];
+  return val !== null && val !== undefined && String(val).trim() !== '' ? String(val).trim() : '';
+}
+
+export function parseIsoDate(raw: unknown): string | null {
   if (raw === null || raw === undefined || raw === '') return null;
-  if (typeof raw === 'number' && raw > 20000 && raw < 80000) {
-    // Excel serial date
-    const parsed = XLSX.SSF.parse_date_code(raw);
+  const str = typeof raw === 'string' ? raw.trim() : String(raw).trim();
+  if (!str) return null;
+
+  // Handle Excel numeric serial dates whether passed as a raw number OR stringified via getField().
+  const serialCandidate =
+    typeof raw === 'number'
+      ? raw
+      : /^\d{5}(?:\.\d+)?$/.test(str)
+        ? Number(str)
+        : NaN;
+  if (Number.isFinite(serialCandidate) && serialCandidate > 20000 && serialCandidate < 80000) {
+    const parsed = XLSX.SSF.parse_date_code(serialCandidate);
     if (parsed && parsed.y && parsed.m && parsed.d) {
       return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
     }
   }
-  const str = String(raw).trim();
-  if (!str) return null;
+
   const isoMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
   if (isoMatch) {
     return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
   }
-  const usMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  const usMatch = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
   if (usMatch) {
     const yr = usMatch[3].length === 2 ? `20${usMatch[3]}` : usMatch[3];
     return `${yr}-${usMatch[1].padStart(2, '0')}-${usMatch[2].padStart(2, '0')}`;
   }
+  // Reject bare numeric strings so Safari/WebKit doesn't parse "45427" as Year +045427.
+  if (/^\d+(?:\.\d+)?$/.test(str)) return null;
   const d = new Date(str);
-  if (!Number.isNaN(d.getTime())) {
-    return d.toISOString().slice(0, 10);
+  if (!Number.isNaN(d.getTime()) && d.getFullYear() >= 1900 && d.getFullYear() <= 2150) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   }
   return null;
 }
@@ -276,25 +300,87 @@ function parseOptionalNumber(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** "12/8/2017 9:30:00 AM" (or ISO) -> ISO timestamp in the browser's zone. */
-function parseDateTime(raw: unknown): string | null {
+/**
+ * Parses timestamps ("12/8/2017 9:30:00 AM", ISO, Excel serial date+time "45427.39583",
+ * Excel time fraction "0.39583", or time-only "9:30 AM" / "14:15" anchored to `anchorIsoDate`).
+ */
+export function parseDateTime(raw: unknown, anchorIsoDate?: string | null): string | null {
   if (raw === null || raw === undefined || raw === '') return null;
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw.toISOString();
   const str = String(raw).trim();
-  const m = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
+  if (!str) return null;
+
+  // 1. Excel serial datetime (e.g. 45427.395833) or Excel time-only fraction (0 <= n < 1)
+  if (/^\d+(?:\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    if (Number.isFinite(num) && num > 20000 && num < 80000) {
+      const parsed = XLSX.SSF.parse_date_code(num);
+      if (parsed && parsed.y && parsed.m && parsed.d) {
+        const d = new Date(
+          parsed.y,
+          parsed.m - 1,
+          parsed.d,
+          parsed.H || 0,
+          parsed.M || 0,
+          Math.floor(parsed.S || 0),
+        );
+        return Number.isNaN(d.getTime()) ? null : d.toISOString();
+      }
+    }
+    if (Number.isFinite(num) && num >= 0 && num < 1 && anchorIsoDate) {
+      const dm = anchorIsoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (dm) {
+        const totalSeconds = Math.round(num * 86_400);
+        const hr = Math.floor(totalSeconds / 3600) % 24;
+        const min = Math.floor((totalSeconds % 3600) / 60);
+        const sec = totalSeconds % 60;
+        const d = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]), hr, min, sec);
+        return Number.isNaN(d.getTime()) ? null : d.toISOString();
+      }
+    }
+    return null;
+  }
+
+  // 2. US date + time ("12/8/2017 9:30:00 AM")
+  const m = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i);
   if (m) {
+    const yr = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     let hr = Number(m[4]);
     const ampm = (m[7] || '').toUpperCase();
     if (ampm === 'PM' && hr < 12) hr += 12;
     if (ampm === 'AM' && hr === 12) hr = 0;
-    const d = new Date(Number(m[3]), Number(m[1]) - 1, Number(m[2]), hr, Number(m[5]), Number(m[6] || 0));
+    const d = new Date(yr, Number(m[1]) - 1, Number(m[2]), hr, Number(m[5]), Number(m[6] || 0));
     return Number.isNaN(d.getTime()) ? null : d.toISOString();
   }
+
+  // 3. Time-only string ("9:30 AM", "09:30:00", "14:15") combined with anchorIsoDate
+  const tm = str.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (tm && anchorIsoDate) {
+    const dm = anchorIsoDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (dm) {
+      let hr = Number(tm[1]);
+      const ampm = (tm[4] || '').toUpperCase();
+      if (ampm === 'PM' && hr < 12) hr += 12;
+      if (ampm === 'AM' && hr === 12) hr = 0;
+      const d = new Date(
+        Number(dm[1]),
+        Number(dm[2]) - 1,
+        Number(dm[3]),
+        hr,
+        Number(tm[2]),
+        Number(tm[3] || 0),
+      );
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
+  }
+
   const d = new Date(str);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  return !Number.isNaN(d.getTime()) && d.getFullYear() >= 1900 && d.getFullYear() <= 2150
+    ? d.toISOString()
+    : null;
 }
 
-/** Map LeakTracker regulation text ("OOOOa, OOOOb Well Site ... (Quarterly OGI)")
+/** Map imported regulation text ("OOOOa, OOOOb Well Site ... (Quarterly OGI)")
  *  onto Survey Route's regulation codes. Unknown programs are dropped here
  *  but kept verbatim in source metadata / the regulation schedule. */
 function mapRegulationCodes(raw: string): string[] {
@@ -317,9 +403,9 @@ function mapRegulationCodes(raw: string): string[] {
   return Array.from(out);
 }
 
-/** Survey cadence from LeakTracker regulation text. The OGI program sets
+/** Survey cadence from imported regulation text. The OGI program sets
  *  the schedule when there is one; plain OOOOa is semi-annual. Keep this
- *  in step with the SQL in supabase/scripts/ldar_leaktracker_post_import.sql. */
+ *  in step with the post-import SQL helper script. */
 function deriveLdarFrequency(text: string, deactivated: boolean): string | null {
   if (deactivated) return 'exempt';
   const v = text.toLowerCase();
@@ -348,6 +434,7 @@ async function fetchAllRows<T>(
       .from(table)
       .select(columns)
       .eq('account_id', accountId)
+      .order('id', { ascending: true })
       .range(from, from + page - 1);
     if (error) throw error;
     out.push(...((data || []) as T[]));
@@ -385,7 +472,7 @@ function detectSheetKind(sheetName: string, headers: string[]): ImportDatasetKin
   const normHeaders = headers.map(normalizeHeader);
   const joined = normHeaders.join(' | ');
 
-  // A Leaks or Surveys sheet may carry the LeakTracker facility id as a
+  // A Leaks or Surveys sheet may carry the external facility id as a
   // plain column, so the row-level columns are checked first. "Survey
   // Date" is matched whole: the Facilities sheet has First / Last Survey Date.
   const rowLevel = normHeaders.some(
@@ -393,7 +480,7 @@ function detectSheetKind(sheetName: string, headers: string[]): ImportDatasetKin
   );
   if (
     (!rowLevel &&
-      normHeaders.some(h => h.includes('leaktracker facility id') || h === 'startup date' || h === 'regulation 1')) ||
+      normHeaders.some(h => (/^.+\s+facility id$/.test(h) && !/^(state|camino)\b/.test(h)) || h === 'startup date' || h === 'regulation 1')) ||
     (normName.includes('facilit') && !rowLevel)
   ) {
     return 'facilities';
@@ -486,7 +573,7 @@ export default function LDARImportModal({
   const [kindOverride, setKindOverride] = useState<ImportDatasetKind | null>(null);
   const [manualFacilityMap, setManualFacilityMap] = useState<Record<string, string>>({});
   const [importing, setImporting] = useState(false);
-  // Facility master only: create LeakTracker facilities with history that
+  // Facility master only: create imported facilities with history that
   // don't exist in Survey Route yet (retired ones are created as sold).
   const [createMissingFacilities, setCreateMissingFacilities] = useState(false);
   // With the box above: also create pads for unmatched sites that have no
@@ -522,7 +609,7 @@ export default function LDARImportModal({
   const effectiveKind: ImportDatasetKind =
     kindOverride || (activeSheet && activeSheet.kind !== 'unknown' ? activeSheet.kind : 'surveys');
 
-  // Build lookup maps for matching LeakTracker Pro facility names -> Survey-Route Facility
+  // Build lookup maps for matching imported facility names -> Survey-Route Facility
   const facilityLookups = useMemo(() => {
     const bySiteKey = new Map<string, Facility>();
     const nameCandidates = new Map<string, Facility[]>();
@@ -540,7 +627,7 @@ export default function LDARImportModal({
       const nk = normalizeFacilityKey(f.name);
       nameCandidates.set(nk, [...(nameCandidates.get(nk) ?? []), f]);
       if (f.camino_facility_id) addId(normalizeFacilityKey(f.camino_facility_id), f);
-      if (f.ldar_external_id) addId(normalizeFacilityKey(`ltp${f.ldar_external_id}`), f);
+      if (f.ldar_external_id) addId(normalizeFacilityKey(`ext${f.ldar_external_id}`), f);
     }
     // An id carried by more than one pad (e.g. left behind on a pad after a
     // site was re-matched) is ambiguous: one active pad wins over sold ones,
@@ -586,7 +673,7 @@ export default function LDARImportModal({
   // True until the saved matches for this account are loaded (and while
   // they reload after a save), so nothing is imported against stale ones.
   const [linksLoading, setLinksLoading] = useState(true);
-  // How much LeakTracker history the account already holds, for the steps.
+  // How much imported LDAR history the account already holds, for the steps.
   const [importedCounts, setImportedCounts] = useState<{ surveys: number; leaks: number } | null>(null);
 
   useEffect(() => {
@@ -725,7 +812,7 @@ export default function LDARImportModal({
     if (first) setSelectedSheetIdx(first.sheetIdx);
   }, [steps, sheets, autoPickedSheets, linksLoading, importedCounts]);
 
-  // A LeakTracker site name is the unit of matching: its sub-facility
+  // An external site name is the unit of matching: its sub-facility
   // records (CVS, flare...) always follow the site. One best saved link per
   // name, ranked like ldar_relink_external_history() ranks them:
   // "don't import" > manual > created > automatic > guess, site record first.
@@ -751,9 +838,9 @@ export default function LDARImportModal({
   }, [savedLinks]);
 
   /** Order: choice made in this dialog → saved "don't import" → saved
-   *  manual / created / automatic match → LeakTracker id → Camino id →
+   *  manual / created / automatic match → external id → Camino id →
    *  exact name → saved guess → unique partial-name guess. */
-  const resolveDetailed = (rawName: string, rawCode?: string, ltpFacilityId?: string): Resolution => {
+  const resolveDetailed = (rawName: string, rawCode?: string, extFacilityId?: string): Resolution => {
     const manual = rawName ? manualFacilityMap[rawName] || '' : '';
     if (manual === SKIP_SITE) return { facility: null, how: 'skip' };
     if (manual === WRONG_SITE) return { facility: null, how: 'wrong' };
@@ -788,9 +875,9 @@ export default function LDARImportModal({
         }
       }
     }
-    if (ltpFacilityId) {
-      const byLtp = facilityLookups.byIdCode.get(`ltp${normalizeFacilityKey(ltpFacilityId)}`);
-      if (byLtp) return { facility: byLtp, how: 'id' };
+    if (extFacilityId) {
+      const byExt = facilityLookups.byIdCode.get(`ext${normalizeFacilityKey(extFacilityId)}`);
+      if (byExt) return { facility: byExt, how: 'id' };
     }
     const normCode = rawCode ? normalizeFacilityKey(rawCode) : '';
     if (normCode && facilityLookups.byIdCode.has(normCode)) {
@@ -807,12 +894,12 @@ export default function LDARImportModal({
     return partials.length === 1 ? { facility: partials[0], how: 'guess' } : { facility: null, how: 'none' };
   };
 
-  /** Resolve one sheet row on its own ids. LeakTracker's numeric facility
+  /** Resolve one sheet row on its own ids. The external numeric facility
    *  id is only ever compared against ldar_external_id, never Camino IDs. */
   const resolveRowOwn = (row: Record<string, unknown>): Resolution => {
-    const ltpId = getField(row, ['LeakTracker Facility ID']);
-    const rawCode = ltpId ? getField(row, ['Camino ID']) : getField(row, ['Facility ID', 'Site ID', 'External ID', 'Camino ID']);
-    return resolveDetailed(rowFacilityName(row), rawCode, ltpId);
+    const extId = getExternalFacilityId(row);
+    const rawCode = extId ? getField(row, ['Camino ID']) : getField(row, ['Facility ID', 'Site ID', 'External ID', 'Camino ID']);
+    return resolveDetailed(rowFacilityName(row), rawCode, extId);
   };
 
   /** The create-unmatched box covers this unmatched site: it has history
@@ -829,17 +916,24 @@ export default function LDARImportModal({
     if (!activeSheet || effectiveKind === 'equipment') {
       return { matchedRows: activeSheet?.rows.length || 0, entries: [] as MatchEntry[], createRows: 0, siteRes };
     }
-    const rowsByName = new Map<string, Record<string, unknown>[]>();
+    const rowsByKey = new Map<string, { displayName: string; rows: Record<string, unknown>[] }>();
     for (const row of activeSheet.rows) {
-      const name = rowFacilityName(row);
-      if (!name) continue;
-      const arr = rowsByName.get(name) ?? [];
-      arr.push(row);
-      rowsByName.set(name, arr);
+      const rawName = rowFacilityName(row);
+      const key = siteKey(rawName);
+      if (!key) continue;
+      const existing = rowsByKey.get(key);
+      if (existing) {
+        if (!rowSubFacility(row) && rowSubFacility(existing.rows[0])) {
+          existing.displayName = rawName;
+        }
+        existing.rows.push(row);
+      } else {
+        rowsByKey.set(key, { displayName: rawName, rows: [row] });
+      }
     }
     let matchedRows = 0;
     const entries: MatchEntry[] = [];
-    for (const [name, rows] of rowsByName) {
+    for (const [k, { displayName: name, rows }] of rowsByKey) {
       const ordered = [...rows.filter(r => !rowSubFacility(r)), ...rows.filter(r => rowSubFacility(r))];
       // Choices and saved matches are per name, so the site's own record
       // says it; an id match on any record upgrades a name-only match.
@@ -858,7 +952,7 @@ export default function LDARImportModal({
           }
         }
       }
-      siteRes.set(name, resolution);
+      siteRes.set(k, resolution);
       if (resolution.facility) matchedRows += rows.length;
       const e: MatchEntry = {
         name,
@@ -947,7 +1041,7 @@ export default function LDARImportModal({
   ]);
 
   const siteResolution = (row: Record<string, unknown>): Resolution =>
-    matchPreview.siteRes.get(rowFacilityName(row)) ?? { facility: null, how: 'none' };
+    matchPreview.siteRes.get(siteKey(rowFacilityName(row))) ?? { facility: null, how: 'none' };
 
   const needsAttention = matchPreview.entries.filter(
     e =>
@@ -963,7 +1057,7 @@ export default function LDARImportModal({
   const matchedEntries = matchPreview.entries.filter(e => !!e.resolution.facility);
   const fuzzyEntries = matchedEntries.filter(isFuzzy);
   const wrongEntries = matchPreview.entries.filter(e => e.resolution.how === 'wrong');
-  // Which Survey Route pads have at least one LeakTracker site pointing at them.
+  // Which Survey Route pads have at least one imported site pointing at them.
   const coveredPadIds = new Set(matchedEntries.map(e => e.resolution.facility!.id));
   const activePads = facilities.filter(f => f.status !== 'sold');
   const uncoveredActivePads = activePads
@@ -996,7 +1090,7 @@ export default function LDARImportModal({
         });
       }
       if (parsed.length === 0) {
-        setError('No data rows were found in that file. Export as Excel (.xlsx) or CSV from LeakTracker Pro.');
+        setError('No data rows were found in that file. Upload a non-empty Excel (.xlsx) or CSV spreadsheet.');
         return;
       }
       setFileName(file.name);
@@ -1132,7 +1226,7 @@ export default function LDARImportModal({
   };
 
   /** A pad that no saved match points at any more stops carrying the
-   *  LeakTracker id of the site that left it, so a later id match can't send
+   *  external id of the site that left it, so a later id match can't send
    *  the site back. Only that site's own ids are cleared; ids of other sites
    *  and the pad's LDAR schedule are left alone. */
   const releasePads = async (left: LeftPads): Promise<number> => {
@@ -1170,7 +1264,7 @@ export default function LDARImportModal({
     return (r?.surveys_moved ?? 0) + (r?.leaks_moved ?? 0);
   };
 
-  /** Stamp the LeakTracker site name on rows imported before that column
+  /** Stamp the external site name on rows imported before that column
    *  existed, so later match changes can move them. */
   const stampSourceNames = async (
     table: 'ldar_surveys' | 'ldar_leaks',
@@ -1247,7 +1341,7 @@ export default function LDARImportModal({
       const leftPads: LeftPads = new Map();
 
       if (effectiveKind === 'facilities') {
-        // Facility master. Every LeakTracker record is saved as a link
+        // Facility master. Every imported record is saved as a link
         // (matched or not, with its full source row). Records that belong
         // to a pad fill that pad's LDAR fields — several records on one pad
         // (the pad and its CVS / flare) are merged, not overwritten.
@@ -1257,7 +1351,7 @@ export default function LDARImportModal({
           row: Record<string, unknown>;
           name: string;
           sub: string;
-          ltpId: string;
+          extId: string;
           status: string;
           lat: number | null;
           lng: number | null;
@@ -1275,7 +1369,7 @@ export default function LDARImportModal({
         for (const row of activeSheet.rows) {
           const name = rowFacilityName(row);
           if (!name) continue;
-          const ltpId = getField(row, ['LeakTracker Facility ID']);
+          const extId = getExternalFacilityId(row);
           const regText = getField(row, ['Regulation(s)', 'Regulations']);
           const schedule: FacRow['schedule'] = [];
           for (const n of [1, 2, 3]) {
@@ -1316,7 +1410,7 @@ export default function LDARImportModal({
             const v = getExactField(row, [header]);
             if (v) metadata[key] = v;
           }
-          const ltpStatus = getField(row, ['LeakTracker Status', 'Status']);
+          const extStatus = getField(row, ['External Status', 'Source Status', 'Status']);
           const scheduleText = [regText, ...schedule.map(x => `${x.regulation} ${x.survey_method || ''}`)].join(', ');
           const lat = parseOptionalNumber(getField(row, ['Latitude', 'Lat']));
           const lng = parseOptionalNumber(getField(row, ['Longitude', 'Long', 'Lng']));
@@ -1324,8 +1418,8 @@ export default function LDARImportModal({
             row,
             name,
             sub: rowSubFacility(row),
-            ltpId,
-            status: ltpStatus,
+            extId,
+            status: extStatus,
             lat,
             lng,
             history:
@@ -1333,12 +1427,12 @@ export default function LDARImportModal({
               (parseOptionalNumber(getField(row, ['Leak Count'])) ?? 0),
             schedule,
             regs,
-            frequency: deriveLdarFrequency(scheduleText, /deactiv/i.test(ltpStatus)),
+            frequency: deriveLdarFrequency(scheduleText, /deactiv/i.test(extStatus)),
             frequencyIfActive: deriveLdarFrequency(scheduleText, false),
             metadata,
             base: {
               ldar_external_source: EXTERNAL_SOURCE,
-              ldar_external_status: ltpStatus || null,
+              ldar_external_status: extStatus || null,
               ldar_startup_date: parseIsoDate(getField(row, ['Startup Date'])),
               ldar_facility_type: getField(row, ['Facility Type']) || 'Well Site',
               ldar_region_basin: getField(row, ['Region']) || null,
@@ -1348,13 +1442,13 @@ export default function LDARImportModal({
         }
 
         /** One patch from every record that lands on a pad. The main record
-         *  (no sub-facility, has a LeakTracker id) supplies the ids and
+         *  (no sub-facility, has an external id) supplies the ids and
          *  status; schedules and regulations are combined; the tightest
          *  survey cadence wins. A pad that is active in Survey Route is
-         *  never made exempt because LeakTracker retired its record. */
+         *  never made exempt because the external record was retired. */
         const mergePatch = (group: FacRow[], target: Facility | null, padActive: boolean): Record<string, unknown> => {
           const primary =
-            group.find(r => !r.sub && r.ltpId) ||
+            group.find(r => !r.sub && r.extId) ||
             group.find(r => !r.sub) ||
             [...group].sort((a, b) => b.history - a.history)[0];
           const seen = new Set<string>();
@@ -1373,7 +1467,7 @@ export default function LDARImportModal({
           const cadence = freqs.filter(f => f !== 'exempt').sort((a, b) => (FREQ_RANK[a] ?? 9) - (FREQ_RANK[b] ?? 9))[0];
           let frequency = cadence || (freqs.includes('exempt') ? 'exempt' : null);
           // An active pad an earlier import made exempt goes back on a
-          // schedule (quarterly, the default) when LeakTracker gives none.
+          // schedule (quarterly, the default) when the import gives none.
           if (!frequency && padActive && target?.ldar_survey_frequency === 'exempt') frequency = 'quarterly';
           const methods = schedule.map(x => (x.survey_method || '').toUpperCase());
           const metadata: Record<string, unknown> = { ...primary.metadata };
@@ -1381,7 +1475,7 @@ export default function LDARImportModal({
             metadata.linked_source_records = group.map(r => ({
               name: r.name,
               sub_facility: r.sub || null,
-              leaktracker_id: r.ltpId || null,
+              external_facility_id: r.extId || null,
               status: r.status || null,
             }));
           }
@@ -1398,7 +1492,7 @@ export default function LDARImportModal({
           }
           return {
             ...primary.base,
-            ldar_external_id: primary.ltpId || target?.ldar_external_id || null,
+            ldar_external_id: primary.extId || target?.ldar_external_id || null,
             ldar_regulation_schedule: schedule,
             ldar_source_metadata: metadata,
             ...(regs.length ? { ldar_applicable_regulations: regs } : {}),
@@ -1433,35 +1527,38 @@ export default function LDARImportModal({
 
         // New pads: per site name, when chosen ("Create") or when the
         // create-unmatched box is ticked and the site has history.
-        const entryByName = new Map(matchPreview.entries.map(e => [e.name, e]));
-        const toCreate = new Map<string, FacRow[]>();
+        const entryByKey = new Map(matchPreview.entries.map(e => [siteKey(e.name), e]));
+        const toCreate = new Map<string, { displayName: string; rows: FacRow[] }>();
         for (const r of parsedRows) {
           if (r.res.facility) continue;
-          const e = entryByName.get(r.name);
+          const k = siteKey(r.name);
+          const e = entryByKey.get(k);
           const wanted =
             r.res.how === 'create' || (r.res.how === 'none' && !!e && autoCreates(e));
           if (!wanted) {
             skippedUnmatched++;
             continue;
           }
-          const arr = toCreate.get(r.name) ?? [];
-          arr.push(r);
-          toCreate.set(r.name, arr);
+          const existing = toCreate.get(k);
+          if (existing) {
+            if (!r.sub && existing.rows[0]?.sub) existing.displayName = r.name;
+            existing.rows.push(r);
+          } else {
+            toCreate.set(k, { displayName: r.name, rows: [r] });
+          }
         }
         const createdIds = new Map<string, string>();
-        // Required on every pad. Same rule as the general facility import:
-        // join the account's existing batch, or start one.
         const uploadBatchId = facilities.find(f => f.upload_batch_id)?.upload_batch_id || crypto.randomUUID();
         const newRows: Record<string, unknown>[] = [];
-        const newNames: string[] = [];
-        for (const [name, group] of toCreate) {
+        const newKeys: string[] = [];
+        for (const [k, { displayName: name, rows: group }] of toCreate) {
           const located = group.find(r => !r.sub && r.lat !== null) || group.find(r => r.lat !== null);
           if (!located || located.lat === null || located.lng === null) {
             skippedUnmatched += group.length;
             continue;
           }
           const anyActive = group.some(r => r.status.trim().toLowerCase() === 'active');
-          newNames.push(name);
+          newKeys.push(k);
           newRows.push({
             user_id: DEMO_USER_ID,
             account_id: accountId,
@@ -1469,47 +1566,36 @@ export default function LDARImportModal({
             name,
             latitude: located.lat,
             longitude: located.lng,
-            // Retired sites are created as sold so the history has a home
-            // without putting them on anyone's route.
             status: anyActive ? 'active' : 'sold',
-            // Without this the pad would inherit the account's default state.
-            // Always present: a bulk insert needs the same keys on every row.
-            state_code: entryByName.get(name)?.state || null,
+            state_code: entryByKey.get(k)?.state || null,
             ...mergePatch(group, null, anyActive),
           });
         }
-        // Rows are inserted in groups that share the same set of columns. A
-        // mixed batch would send NULL for every column a row leaves out,
-        // which overrides column defaults and fails NOT NULL columns.
-        const batches: Array<{ rows: Record<string, unknown>[]; names: string[] }> = [];
-        const bySignature = new Map<string, { rows: Record<string, unknown>[]; names: string[] }>();
+        const batches: Array<{ rows: Record<string, unknown>[]; keys: string[] }> = [];
+        const bySignature = new Map<string, { rows: Record<string, unknown>[]; keys: string[] }>();
         newRows.forEach((row, idx) => {
           const sig = Object.keys(row).sort().join(',');
           let b = bySignature.get(sig);
           if (!b || b.rows.length >= 100) {
-            b = { rows: [], names: [] };
+            b = { rows: [], keys: [] };
             bySignature.set(sig, b);
             batches.push(b);
           }
           b.rows.push(row);
-          b.names.push(newNames[idx]);
+          b.keys.push(newKeys[idx]);
         });
         for (const batch of batches) {
           const chunk = batch.rows;
           const { data: inserted, error: insErr } = await supabase.from('facilities').insert(chunk).select('id, name');
           if (insErr) throw insErr;
-          for (const f of inserted || []) createdIds.set(f.name as string, f.id as string);
-          // A pad whose sheet row has no state was just given the account's
-          // default state by the database; clear it rather than guess.
+          for (const f of inserted || []) createdIds.set(siteKey(f.name as string), f.id as string);
           const noStateIds = (inserted || [])
-            .filter(f => !entryByName.get(f.name as string)?.state)
+            .filter(f => !entryByKey.get(siteKey(f.name as string))?.state)
             .map(f => f.id as string);
           if (noStateIds.length) {
             const { error: stErr } = await supabase.from('facilities').update({ state_code: null }).in('id', noStateIds);
             if (stErr) throw stErr;
           }
-          // Save the new pads' matches straight away, so a retry after a
-          // later failure finds them instead of creating them again.
           const createdLinks = (inserted || []).map(f => ({
             account_id: accountId,
             external_source: EXTERNAL_SOURCE,
@@ -1526,14 +1612,14 @@ export default function LDARImportModal({
             if (clErr) throw clErr;
           }
           facilitiesCreated += chunk.length;
-          for (const n of batch.names) imported += toCreate.get(n)?.length ?? 0;
+          for (const k of batch.keys) imported += toCreate.get(k)?.rows.length ?? 0;
         }
 
         // Save every record as a link — matched, created, skipped or not.
         const linkRows = new Map<string, Record<string, unknown>>();
         const savedByKey = new Map(savedLinks.map(l => [`${l.external_name}\u0000${l.external_sub_facility}`, l]));
         for (const r of parsedRows) {
-          const createdId = createdIds.get(r.name) ?? null;
+          const createdId = createdIds.get(siteKey(r.name)) ?? null;
           // A chosen "create" that could not happen (no coordinates) keeps
           // whatever was saved before.
           if (r.res.how === 'create' && !createdId && linkIndex.byName.has(siteKey(r.name))) continue;
@@ -1550,7 +1636,7 @@ export default function LDARImportModal({
             external_source: EXTERNAL_SOURCE,
             external_name: r.name,
             external_sub_facility: r.sub,
-            external_id: r.ltpId || null,
+            external_id: r.extId || null,
             external_status: r.status || null,
             latitude: r.lat,
             longitude: r.lng,
@@ -1597,8 +1683,8 @@ export default function LDARImportModal({
         for (const row of activeSheet.rows) {
           const siteName = rowFacilityName(row);
           const siteSub = rowSubFacility(row);
-          const externalRef = getField(row, ['LeakTracker Survey Ref', 'Survey Ref', 'External Ref']);
-          // Already imported: just record which LeakTracker site it came
+          const externalRef = getField(row, ['Survey Ref', 'External Ref']);
+          // Already imported: just record which external site it came
           // from, so a changed match can move it.
           if (externalRef && existingRefs.has(`${EXTERNAL_SOURCE}|${externalRef}`)) {
             if (siteName) toStamp.push({ ref: externalRef, name: siteName, sub: siteSub });
@@ -1642,12 +1728,16 @@ export default function LDARImportModal({
           const inspectorParts = inspectorRaw.split(/\s*[,;&]\s*/).filter(Boolean);
           const qaRaw = getField(row, ['Daily QA', 'QA Passed', 'Verification', 'Calibration Check']).toLowerCase();
           const dailyQa = qaRaw ? !qaRaw.includes('fail') && !qaRaw.includes('no') : true;
-          const startedAt = parseDateTime(getField(row, ['Start Time', 'Started At'])) || new Date(`${surveyDate}T08:00:00`).toISOString();
-          const endedAt = parseDateTime(getField(row, ['End Time', 'Ended At'])) || new Date(`${surveyDate}T09:00:00`).toISOString();
-          const regText = getField(row, ['LeakTracker Regulations', 'Regulations', 'Regulation']);
+          const startedAt =
+            parseDateTime(getField(row, ['Start Time', 'Started At']), surveyDate) ||
+            new Date(`${surveyDate}T08:00:00`).toISOString();
+          const endedAt =
+            parseDateTime(getField(row, ['End Time', 'Ended At']), surveyDate) ||
+            new Date(`${surveyDate}T09:00:00`).toISOString();
+          const regText = getField(row, ['Regulations', 'Regulation']);
           const metadata: Record<string, unknown> = {};
           for (const [key, header] of [
-            ['regulations_text', 'LeakTracker Regulations'],
+            ['regulations_text', 'Regulations'],
             ['inspector_login', 'Inspector'],
             ['site_photo_file', 'Site Photo File'],
             ['previous_survey_same_method', 'Previous Survey (same method)'],
@@ -1717,6 +1807,43 @@ export default function LDARImportModal({
         await stampSourceNames('ldar_surveys', toStamp);
         rowsMoved += await relinkHistory();
 
+        // Backfill survey_id on any leaks that were imported before their parent surveys
+        try {
+          const unlinkedLeaks = await fetchAllRows<{
+            id: string;
+            external_survey_ref: string | null;
+          }>('ldar_leaks', 'id, external_survey_ref', accountId);
+          const needSurveyLink = unlinkedLeaks.filter(l => Boolean(l.external_survey_ref));
+          if (needSurveyLink.length > 0) {
+            const allSurvs = await fetchAllRows<{
+              id: string;
+              external_ref: string | null;
+            }>('ldar_surveys', 'id, external_ref', accountId);
+            const surveyIdByRef = new Map<string, string>();
+            for (const s of allSurvs) {
+              if (s.external_ref) surveyIdByRef.set(s.external_ref, s.id);
+            }
+            const leakIdsBySurveyId = new Map<string, string[]>();
+            for (const l of needSurveyLink) {
+              const sid = l.external_survey_ref ? surveyIdByRef.get(l.external_survey_ref) : undefined;
+              if (sid) {
+                const list = leakIdsBySurveyId.get(sid) ?? [];
+                list.push(l.id);
+                leakIdsBySurveyId.set(sid, list);
+              }
+            }
+            for (const [sid, leakIds] of leakIdsBySurveyId) {
+              await supabase
+                .from('ldar_leaks')
+                .update({ survey_id: sid })
+                .in('id', leakIds)
+                .is('survey_id', null);
+            }
+          }
+        } catch {
+          // Non-fatal best-effort survey backfill
+        }
+
         // Facility last-survey / next-due dates are rolled up by the
         // database trigger on ldar_surveys (once per insert batch), so the
         // importer no longer writes each facility itself.
@@ -1755,7 +1882,7 @@ export default function LDARImportModal({
         for (const row of activeSheet.rows) {
           const siteName = rowFacilityName(row);
           const siteSub = rowSubFacility(row);
-          const externalRef = getField(row, ['LeakTracker Leak Ref', 'Leak Ref', 'External Ref']);
+          const externalRef = getField(row, ['Leak Ref', 'External Ref']);
           if (externalRef && existingRefs.has(`${EXTERNAL_SOURCE}|${externalRef}`)) {
             if (siteName) toStamp.push({ ref: externalRef, name: siteName, sub: siteSub });
             skippedDuplicates++;
@@ -1767,12 +1894,12 @@ export default function LDARImportModal({
             continue;
           }
 
-          const externalSurveyRef = getField(row, ['LeakTracker Survey Ref', 'Survey Ref']);
+          const externalSurveyRef = getField(row, ['Survey Ref', 'External Survey Ref']);
           const linkedSurvey = externalSurveyRef ? surveyByRef.get(externalSurveyRef) : undefined;
 
           const rawTag =
             getField(row, ['Leak Tag ID', 'Leak Tag', 'Tag ID', 'Leak ID', 'Tag #', 'Tag Number', 'ID']) ||
-            `LTP-${Date.now().toString().slice(-4)}-${autoTagSeq++}`;
+            `LDAR-${Date.now().toString().slice(-4)}-${autoTagSeq++}`;
           const dedupeKey = `${fac.id}|${rawTag.toLowerCase()}`;
           const refKey = externalRef ? `${EXTERNAL_SOURCE}|${externalRef}` : '';
           if (refKey ? existingRefs.has(refKey) : existingKeys.has(dedupeKey)) {
@@ -1825,20 +1952,22 @@ export default function LDARImportModal({
             const v = getField(row, [header]);
             if (v) leakMetadata[key] = v;
           }
-          // Full LeakTracker timestamps (the date columns keep the day only).
+          // Full source timestamps (the date columns keep the day only).
           for (const [key, header] of [
             ['detected_at_source', 'Detected At'],
             ['first_attempt_at_source', 'First Attempt At'],
             ['repaired_at_source', 'Repaired At'],
             ['confirmed_at_source', 'Confirmed At'],
             ['leak_repair_id', 'Leak Repair Id'],
-            ['leaktracker_updated_at', 'LeakTracker Updated At'],
             ['designated_facility_type', 'Designated Facility Type'],
-            ['leaktracker_facility_id', 'LeakTracker Facility ID'],
           ] as const) {
             const v = getExactField(row, [header]);
             if (v) leakMetadata[key] = v;
           }
+          const srcUpdatedAt = getField(row, ['Updated At']);
+          if (srcUpdatedAt) leakMetadata.source_updated_at = srcUpdatedAt;
+          const srcExtFacId = getExternalFacilityId(row);
+          if (srcExtFacId) leakMetadata.external_facility_id = srcExtFacId;
 
           const deadlines = calculateStrictestLeakDeadlines({
             detectedAt,
@@ -1920,7 +2049,7 @@ export default function LDARImportModal({
             dor_reviewed_by: onDelay ? getField(row, ['DOR Authorized By']) || null : null,
             dor_reason_code: dorReason || null,
             dor_justification: getField(row, ['DOR Justification', 'Justification']) || null,
-            dor_planned_shutdown_date: plannedShutdown,
+            dor_planned_shutdown_date: onDelay ? plannedShutdown : null,
             dor_extended_due_date: dorRepairDue || (status === 'dor_approved' ? deadlines.dorExtendedDueDate : null),
             notes: getField(row, ['Notes', 'Comments']) || null,
             updated_at: nowIso,
@@ -2044,7 +2173,7 @@ export default function LDARImportModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Import from LeakTracker Pro"
+        aria-label="Import LDAR Data"
         className="fixed inset-0 z-[1000015] flex items-center justify-center p-0 sm:p-4 bg-slate-950/75 backdrop-blur-md"
         onClick={() => {
           if (!importing) onClose();
@@ -2063,36 +2192,36 @@ export default function LDARImportModal({
             <div
               role="status"
               aria-live="polite"
-              className={`ltp-splash absolute inset-0 z-20 flex flex-col items-center justify-center gap-6 px-6 text-center backdrop-blur-md ${
+              className={`ldar-imp-splash absolute inset-0 z-20 flex flex-col items-center justify-center gap-6 px-6 text-center backdrop-blur-md ${
                 darkMode ? 'bg-[#0B0F17]/90' : 'bg-slate-50/90'
               }`}
             >
               <style>{`
-                @keyframes ltp-fade { from { opacity: 0 } to { opacity: 1 } }
-                @keyframes ltp-ring { 0% { transform: scale(.35); opacity: .75 } 100% { transform: scale(1); opacity: 0 } }
-                @keyframes ltp-sweep { to { transform: rotate(360deg) } }
-                @keyframes ltp-float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-4px) } }
-                @keyframes ltp-bar { 0% { transform: translateX(-100%) } 100% { transform: translateX(250%) } }
-                .ltp-splash { animation: ltp-fade .25s ease-out both }
-                .ltp-ring { animation: ltp-ring 2.4s cubic-bezier(.2,.6,.3,1) infinite }
-                .ltp-sweep { animation: ltp-sweep 2.8s linear infinite }
-                .ltp-float { animation: ltp-float 2.4s ease-in-out infinite }
-                .ltp-bar { animation: ltp-bar 1.6s ease-in-out infinite }
+                @keyframes ldar-imp-fade { from { opacity: 0 } to { opacity: 1 } }
+                @keyframes ldar-imp-ring { 0% { transform: scale(.35); opacity: .75 } 100% { transform: scale(1); opacity: 0 } }
+                @keyframes ldar-imp-sweep { to { transform: rotate(360deg) } }
+                @keyframes ldar-imp-float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-4px) } }
+                @keyframes ldar-imp-bar { 0% { transform: translateX(-100%) } 100% { transform: translateX(250%) } }
+                .ldar-imp-splash { animation: ldar-imp-fade .25s ease-out both }
+                .ldar-imp-ring { animation: ldar-imp-ring 2.4s cubic-bezier(.2,.6,.3,1) infinite }
+                .ldar-imp-sweep { animation: ldar-imp-sweep 2.8s linear infinite }
+                .ldar-imp-float { animation: ldar-imp-float 2.4s ease-in-out infinite }
+                .ldar-imp-bar { animation: ldar-imp-bar 1.6s ease-in-out infinite }
                 @media (prefers-reduced-motion: reduce) {
-                  .ltp-ring, .ltp-sweep, .ltp-float, .ltp-bar { animation: none }
-                  .ltp-ring { opacity: .25; transform: none }
+                  .ldar-imp-ring, .ldar-imp-sweep, .ldar-imp-float, .ldar-imp-bar { animation: none }
+                  .ldar-imp-ring { opacity: .25; transform: none }
                 }
               `}</style>
               <div className="relative h-40 w-40">
                 {[0, 0.8, 1.6].map(delay => (
                   <span
                     key={delay}
-                    className="ltp-ring absolute inset-0 rounded-full border-2 border-teal-400/70"
+                    className="ldar-imp-ring absolute inset-0 rounded-full border-2 border-teal-400/70"
                     style={{ animationDelay: `${delay}s` }}
                   />
                 ))}
                 <span
-                  className="ltp-sweep absolute inset-3 rounded-full"
+                  className="ldar-imp-sweep absolute inset-3 rounded-full"
                   style={{
                     background:
                       'conic-gradient(from 0deg, rgba(45,212,191,0) 0deg, rgba(45,212,191,0) 250deg, rgba(45,212,191,.55) 360deg)',
@@ -2101,7 +2230,7 @@ export default function LDARImportModal({
                   }}
                 />
                 <span className="absolute inset-0 flex items-center justify-center">
-                  <span className="ltp-float flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-600 text-white shadow-lg shadow-teal-500/40">
+                  <span className="ldar-imp-float flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-600 text-white shadow-lg shadow-teal-500/40">
                     {effectiveKind === 'leaks' ? (
                       <Flame className="h-7 w-7" />
                     ) : effectiveKind === 'facilities' ? (
@@ -2131,7 +2260,7 @@ export default function LDARImportModal({
                 </div>
               </div>
               <div className={`h-1 w-56 overflow-hidden rounded-full ${darkMode ? 'bg-white/[0.08]' : 'bg-slate-200'}`}>
-                <div className="ltp-bar h-full w-2/5 rounded-full bg-gradient-to-r from-teal-400 to-emerald-500" />
+                <div className="ldar-imp-bar h-full w-2/5 rounded-full bg-gradient-to-r from-teal-400 to-emerald-500" />
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 Keep this window open. Large sheets can take a minute.
@@ -2143,22 +2272,22 @@ export default function LDARImportModal({
             <div
               role="status"
               aria-live="polite"
-              className={`ltp-done absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 px-6 text-center backdrop-blur-md ${
+              className={`ldar-imp-done absolute inset-0 z-20 flex flex-col items-center justify-center gap-5 px-6 text-center backdrop-blur-md ${
                 darkMode ? 'bg-[#0B0F17]/92' : 'bg-slate-50/92'
               }`}
             >
               <style>{`
-                @keyframes ltp-done-in { from { opacity: 0 } to { opacity: 1 } }
-                @keyframes ltp-pop { 0% { transform: scale(.6); opacity: 0 } 60% { transform: scale(1.08); opacity: 1 } 100% { transform: scale(1) } }
-                @keyframes ltp-count { from { transform: scaleX(0) } to { transform: scaleX(1) } }
-                .ltp-done { animation: ltp-done-in .2s ease-out both }
-                .ltp-pop { animation: ltp-pop .45s cubic-bezier(.2,.8,.3,1) both }
-                .ltp-count { transform-origin: left; animation: ltp-count ${AUTO_ADVANCE_MS}ms linear both }
+                @keyframes ldar-imp-done-in { from { opacity: 0 } to { opacity: 1 } }
+                @keyframes ldar-imp-pop { 0% { transform: scale(.6); opacity: 0 } 60% { transform: scale(1.08); opacity: 1 } 100% { transform: scale(1) } }
+                @keyframes ldar-imp-count { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+                .ldar-imp-done { animation: ldar-imp-done-in .2s ease-out both }
+                .ldar-imp-pop { animation: ldar-imp-pop .45s cubic-bezier(.2,.8,.3,1) both }
+                .ldar-imp-count { transform-origin: left; animation: ldar-imp-count ${AUTO_ADVANCE_MS}ms linear both }
                 @media (prefers-reduced-motion: reduce) {
-                  .ltp-done, .ltp-pop { animation: none }
+                  .ldar-imp-done, .ldar-imp-pop { animation: none }
                 }
               `}</style>
-              <div className="ltp-pop w-16 h-16 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30">
+              <div className="ldar-imp-pop w-16 h-16 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30">
                 <CheckCircle2 className="w-9 h-9" />
               </div>
               <div className="space-y-1.5 max-w-md">
@@ -2200,7 +2329,7 @@ export default function LDARImportModal({
                     <ArrowRight className="w-4 h-4" />
                   </button>
                   <div className={`w-40 h-1 rounded-full overflow-hidden ${darkMode ? 'bg-white/[0.08]' : 'bg-slate-200'}`}>
-                    <div className="ltp-count h-full bg-teal-500" />
+                    <div className="ldar-imp-count h-full bg-teal-500" />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Opening the next step…</div>
                 </div>
@@ -2208,8 +2337,7 @@ export default function LDARImportModal({
                 <div className="flex flex-col items-center gap-3 max-w-md">
                   {currentStep && (
                     <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      All {steps.length} steps are done. One thing left: run the post-import script in the Supabase SQL
-                      editor so dates and leak counts are recalculated.
+                      All {steps.length} steps are complete. Facility survey schedules and open leak counters have been updated automatically.
                     </div>
                   )}
                   <button
@@ -2233,10 +2361,10 @@ export default function LDARImportModal({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <Upload className="w-4 h-4 text-teal-500 shrink-0" />
-                <h2 className="text-base font-semibold tracking-tight">Import from LeakTracker Pro</h2>
+                <h2 className="text-base font-semibold tracking-tight">Import LDAR Data</h2>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                {fileName || 'Bring in facilities, surveys and leaks from a LeakTracker export.'}
+                {fileName || 'Bring in facilities, surveys, leaks, and equipment logs from Excel (.xlsx) or CSV.'}
               </p>
             </div>
             <button
@@ -2252,7 +2380,7 @@ export default function LDARImportModal({
           </div>
 
           <div ref={bodyRef} className="flex-1 overflow-y-auto p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
-            {/* Quick LeakTracker Pro Export Guide */}
+            {/* Quick LDAR Spreadsheet Format Guide */}
             {!activeSheet && <div
               className={`rounded-xl border px-4 py-3 text-xs space-y-1 ${
                 darkMode
@@ -2260,11 +2388,11 @@ export default function LDARImportModal({
                   : 'bg-teal-50/70 border-teal-200 text-teal-900'
               }`}
             >
-              <div className="font-semibold">Where to export in LeakTracker Pro:</div>
+              <div className="font-semibold">Supported LDAR workbook &amp; spreadsheet sheets:</div>
               <p className="opacity-90 leading-relaxed">
-                Open <strong>Reports → General Reports</strong> in LeakTracker Pro and download{' '}
-                <strong>Survey Master</strong>, <strong>Leak Master</strong>, and{' '}
-                <strong>Equipment Log</strong> as <strong>Excel (.xlsx)</strong> or <strong>CSV</strong>.
+                Upload multi-sheet workbooks or individual files containing{' '}
+                <strong>Facilities</strong>, <strong>Surveys</strong>, <strong>Leaks</strong>, or{' '}
+                <strong>Equipment Logs</strong> in <strong>Excel (.xlsx)</strong> or <strong>CSV</strong> format.
               </p>
             </div>}
 
@@ -2300,7 +2428,7 @@ export default function LDARImportModal({
                   <>
                     <FileSpreadsheet className="w-8 h-8 text-teal-500" />
                     <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      Choose a LeakTracker export
+                      Choose an LDAR spreadsheet
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">Excel (.xlsx, .xls) or CSV</div>
                   </>
@@ -2547,7 +2675,7 @@ export default function LDARImportModal({
                         onChange={e => setCreateMissingFacilities(e.target.checked)}
                       />
                       <span>
-                        Create a pad for unmatched sites that have LDAR surveys or leaks. Sites LeakTracker lists
+                        Create a pad for unmatched sites that have LDAR surveys or leaks. Sites listed
                         as deactivated are created as sold so they stay off routes; each new pad gets its state
                         from the sheet. Match your existing pads first (Use nearest pad), or they will be created
                         twice. Import this sheet first, then Surveys, then Leaks.
@@ -2680,12 +2808,12 @@ export default function LDARImportModal({
                     {effectiveKind === 'facilities' &&
                       (uncoveredActivePads.length === 0 ? (
                         <div className="text-xs text-emerald-600 dark:text-emerald-400">
-                          All {activePads.length} active pads have a LeakTracker site.
+                          All {activePads.length} active pads have a matched imported site.
                         </div>
                       ) : (
                         <details className="text-xs text-amber-700 dark:text-amber-300">
                           <summary className="cursor-pointer">
-                            {uncoveredActivePads.length} of {activePads.length} active pads have no LeakTracker site
+                            {uncoveredActivePads.length} of {activePads.length} active pads have no matched imported site
                           </summary>
                           <div className="pt-1 text-slate-600 dark:text-slate-300">
                             {uncoveredActivePads.map(f => f.name).join(' · ')}
@@ -2699,7 +2827,7 @@ export default function LDARImportModal({
                       <p className="pt-1">
                         Matches are saved to the account and used for every sheet and every later import. Changing a
                         match later moves that site's already-imported surveys and leaks to the new pad. Several
-                        LeakTracker sites (a pad and its CVS or flare) can point at one pad. Wrong holds a site back
+                        imported sites (a pad and its CVS or flare) can point at one pad. Wrong holds a site back
                         (nothing is imported for it) and lists it under Marked wrong until you pick its pad.
                       </p>
                     </details>
@@ -2917,7 +3045,7 @@ export default function LDARImportModal({
                                           : e.resolution.how === 'unloaded'
                                             ? 'Saved pad is not in this list (held back, not imported)'
                                           : e.resolution.how === 'create'
-                                            ? 'New pad at LeakTracker coordinates'
+                                            ? 'New pad at imported coordinates'
                                             : 'No pad yet'}
                                     </span>
                                     {apart !== null && (

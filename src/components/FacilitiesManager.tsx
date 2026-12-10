@@ -4,7 +4,14 @@ import { createPortal } from 'react-dom';
 import { useFacilityIdLabel } from '../hooks/useFacilityIdLabel';
 import { MapPin, Trash2, FileText, CheckCircle, AlertCircle, Plus, Edit2, X, Upload, Save, Filter, FileDown, Undo2, Columns, GripVertical, ChevronDown, ChevronUp, Database, DollarSign, ClipboardList, ShieldCheck, ArrowUp, ArrowDown, Loader2, Calendar, Eye, EyeOff, Clock, Route, Download, Link as LinkIcon, Copy, Check, MessageCircle, MoveHorizontal, MoreHorizontal, Tag as TagIcon, Wind, Flame } from 'lucide-react';
 import JSZip from 'jszip';
-import { Facility, FacilityComment, Inspection, SurveyType, SurveyField, FacilitySurveyData, type PhotoVisitEvent, type PhotoVisitEventRevision, supabase } from '../lib/supabase';
+import { Facility, FacilityComment, FacilityStatus, Inspection, SurveyType, SurveyField, FacilitySurveyData, type PhotoVisitEvent, type PhotoVisitEventRevision, supabase } from '../lib/supabase';
+import {
+  FACILITY_STATUS_OPTIONS,
+  normalizeFacilityStatus,
+  getFacilityStatusLabel,
+  getFacilityStatusTextColor,
+  buildFacilityStatusPatch,
+} from '../utils/facilityStatus';
 // SurveyTypeSelector was removed from this view 2026-05-21 — its functionality
 // merged into the All/Plans/Inspections + custom-type pill toggle in the
 // Facilities header (see setSpccMode / setCustomSurveyType below). The
@@ -1416,9 +1423,8 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const [isHeaderSticky, setIsHeaderSticky] = useState(false);
   const [editingNotesId, setEditingNotesId] = useState<string | null>(null);
   const [notesValue, setNotesValue] = useState('');
-  // Inline status-cell edit. 'active' | 'sold' is a binary flag with no
-  // automation backing it — purely a manual override — so the inline
-  // affordance is a tiny dropdown that saves immediately on change.
+  // Inline status-cell edit. 'active' | 'shut_in' | 'sold' is a manual override,
+  // so the inline affordance is a tiny dropdown that saves immediately on change.
   const [editingStatusId, setEditingStatusId] = useState<string | null>(null);
   const [stateOverrides, setStateOverrides] = useState<Record<string, string | null>>({});
   const [stateMenuOpen, setStateMenuOpen] = useState(false);
@@ -3659,7 +3665,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
     if (columnId === 'day_assignment') return facility.day_assignment != null ? String(facility.day_assignment) : '';
     if (columnId === 'team_assignment') return facility.team_assignment != null ? String(facility.team_assignment) : '';
-    if (columnId === 'status') return facility.status || 'active';
+    if (columnId === 'status') return getFacilityStatusLabel(facility.status);
     if (columnId === 'state_code') return getEffectiveStateCode(facility);
     if (columnId === 'created_at') return facility.created_at ? formatDate(facility.created_at) : '';
     const value = facility[columnId as keyof Facility];
@@ -4303,10 +4309,8 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       }
       return 'text-teal-600 dark:text-teal-400';
     }
-    // 'all' mode — mirror the Status column: Active = green, Sold = orange.
-    return facility.status === 'sold'
-      ? 'text-orange-600 dark:text-orange-400'
-      : 'text-green-600 dark:text-green-400';
+    // 'all' mode — mirror the Status column: Active = green, Shut-in = amber, Sold = orange.
+    return getFacilityStatusTextColor(facility.status);
   };
 
   const handleInlineStateChange = async (facilityId: string, rawCode: string) => {
@@ -4378,17 +4382,12 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     }
   };
 
-  const handleStatusSave = async (facilityId: string, newStatus: 'active' | 'sold') => {
+  const handleStatusSave = async (facilityId: string, newStatus: FacilityStatus) => {
     setEditingStatusId(null);
     try {
       const { error } = await supabase
         .from('facilities')
-        .update({
-          status: newStatus,
-          // sold_at mirrors the toggle — set today when flipping to sold,
-          // clear when reverting to active.
-          sold_at: newStatus === 'sold' ? new Date().toISOString().slice(0, 10) : null,
-        })
+        .update(buildFacilityStatusPatch(newStatus))
         .eq('id', facilityId);
       if (error) throw error;
       onFacilitiesChange();
@@ -4962,14 +4961,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       case 'team_assignment':
         return facility.team_assignment != null ? `Team ${facility.team_assignment}` : '-';
       case 'status': {
+        const currentStatus = normalizeFacilityStatus(facility.status);
         if (editingStatusId === facility.id) {
           return (
             <select
               autoFocus
-              value={facility.status || 'active'}
+              value={currentStatus}
               onClick={(e) => e.stopPropagation()}
               onChange={(e) =>
-                handleStatusSave(facility.id, e.target.value as 'active' | 'sold')
+                handleStatusSave(facility.id, e.target.value as FacilityStatus)
               }
               onBlur={() => setEditingStatusId(null)}
               onKeyDown={(e) => {
@@ -4977,12 +4977,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
               }}
               className="text-sm border rounded px-2 py-1 dark:bg-gray-700 dark:border-gray-600 dark:text-white"
             >
-              <option value="active">Active</option>
-              <option value="sold">Sold</option>
+              {FACILITY_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           );
         }
-        const isSold = facility.status === 'sold';
         return (
           <span
             onClick={(e) => {
@@ -4990,13 +4992,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
               setEditingStatusId(facility.id);
             }}
             title="Click to change status"
-            className={`cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 px-1.5 py-0.5 rounded font-medium ${
-              isSold
-                ? 'text-orange-600 dark:text-orange-400'
-                : 'text-green-600 dark:text-green-400'
-            }`}
+            className={`cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 px-1.5 py-0.5 rounded font-medium ${getFacilityStatusTextColor(currentStatus)}`}
           >
-            {isSold ? 'Sold' : 'Active'}
+            {getFacilityStatusLabel(currentStatus)}
           </span>
         );
       }
@@ -5788,7 +5786,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
               {spccMode === 'plan' && !invoiceView && !isLoading && (() => {
                 let oc = 0;
                 let cc = 0;
-                facilities.filter(f => f.status !== 'sold').forEach(facility => {
+                facilities.filter(f => f.status !== 'sold' && f.status !== 'shut_in').forEach(facility => {
                   const planStatus = getFacilityPlanStatus(facility);
                   if (planStatus === 'overdue') oc++; else cc++;
                 });
@@ -5894,7 +5892,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 let dueSoonCount = 0;
                 let leaksSitesCount = 0;
                 let currentCount = 0;
-                facilities.filter(f => f.status !== 'sold').forEach(f => {
+                facilities.filter(f => f.status !== 'sold' && f.status !== 'shut_in').forEach(f => {
                   const comp = getFacilityLdarCompliance(f);
                   if (comp.status === 'overdue') overdueCount++;
                   else if (comp.status === 'due_soon_30' || comp.status === 'pending_initial') dueSoonCount++;
@@ -6461,14 +6459,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                           type="button"
                           onClick={() => {
                             setShowMobileTools(false);
-                            // LDAR mode: the only import that belongs here is LeakTracker Pro.
+                            // LDAR mode: opens the multi-sheet LDAR Excel/CSV importer.
                             if (spccMode === 'ldar') setShowLdarImportModal(true);
                             else setShowUpload(true);
                           }}
                           className="flex min-h-12 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-left text-sm font-medium text-gray-700 hover:border-blue-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
                         >
                           <Upload className={`h-4 w-4 ${spccMode === 'ldar' ? 'text-teal-600 dark:text-teal-400' : 'text-blue-600 dark:text-blue-400'}`} />
-                          {spccMode === 'ldar' ? 'Import LeakTracker' : 'Import CSV'}
+                          {spccMode === 'ldar' ? 'Import LDAR Data' : 'Import CSV'}
                         </button>
                         {spccMode === 'plan' && (
                           <button
@@ -6579,18 +6577,18 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 <TouchTooltipButton
                   id="tb-import"
                   tooltip={spccMode === 'ldar'
-                    ? 'Import Facilities, Surveys & Leaks from LeakTracker Pro (.xlsx / .csv)'
+                    ? 'Import LDAR Facilities, Surveys & Leaks (.xlsx / .csv)'
                     : 'Import CSV'}
                   onClick={() => {
-                    // In LDAR mode this opens the LeakTracker importer; the general
-                    // facility import would add LeakTracker sites as new pads.
+                    // In LDAR mode this opens the LDAR multi-sheet importer so
+                    // imported records match existing pads instead of duplicating them.
                     if (spccMode === 'ldar') setShowLdarImportModal(true);
                     else setShowUpload(true);
                   }}
                   className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span className="hidden lg:inline">{spccMode === 'ldar' ? 'Import LTP' : 'Import'}</span>
+                  <span className="hidden lg:inline">{spccMode === 'ldar' ? 'Import LDAR' : 'Import'}</span>
                 </TouchTooltipButton>
                 {spccMode === 'plan' && (
                   <TouchTooltipButton
@@ -8354,7 +8352,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         onBulkDownloadPlans={() => handleBulkLdarDownload('plan')}
       />
 
-      {/* LeakTracker Pro Excel / CSV Importer */}
+      {/* LDAR Multi-Sheet Excel / CSV Importer */}
       <LDARImportModal
         isOpen={showLdarImportModal}
         onClose={() => setShowLdarImportModal(false)}

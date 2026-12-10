@@ -185,6 +185,8 @@ export default function LDARLeakModal({
   const [queuedMedia, setQueuedMedia] = useState<
     Partial<Record<'optical' | 'ir_photo' | 'ir_video', { id: string; previewUrl: string; fileName: string }>>
   >({});
+  const sessionEnqueuedMediaIdsRef = useRef<Set<string>>(new Set());
+  const didCommitSaveRef = useRef(false);
   const objectUrlsRef = useRef<string[]>([]);
   const [notes, setNotes] = useState(existingLeak?.notes || '');
 
@@ -192,6 +194,13 @@ export default function LDARLeakModal({
     return () => {
       objectUrlsRef.current.forEach(u => URL.revokeObjectURL(u));
       objectUrlsRef.current = [];
+      if (!didCommitSaveRef.current && sessionEnqueuedMediaIdsRef.current.size > 0) {
+        const idsToPurge = Array.from(sessionEnqueuedMediaIdsRef.current);
+        sessionEnqueuedMediaIdsRef.current.clear();
+        idsToPurge.forEach(id => {
+          void removeQueuedLdarMedia(id);
+        });
+      }
     };
   }, []);
 
@@ -395,22 +404,27 @@ export default function LDARLeakModal({
 
     const queueOffline = async () => {
       const prevQueued = queuedMedia[target];
-      if (prevQueued) {
+      if (prevQueued && sessionEnqueuedMediaIdsRef.current.has(prevQueued.id)) {
+        sessionEnqueuedMediaIdsRef.current.delete(prevQueued.id);
         await removeQueuedLdarMedia(prevQueued.id);
       }
       const { id, previewUrl } = await enqueueLdarMediaUpload({
         accountId,
         facilityId: selectedFacilityId,
         recordTable: 'ldar_leaks',
-        recordId: existingLeak?.id ?? null,
+        recordId: null,
         target,
         file,
       });
+      sessionEnqueuedMediaIdsRef.current.add(id);
       objectUrlsRef.current.push(previewUrl);
       setQueuedMedia(prev => ({
         ...prev,
         [target]: { id, previewUrl, fileName: file.name },
       }));
+      if (target === 'optical') setOpticalPhotoUrl('');
+      if (target === 'ir_photo') setInfraredPhotoUrl('');
+      if (target === 'ir_video') setInfraredVideoUrl('');
       setIsDirty(true);
     };
 
@@ -514,8 +528,9 @@ export default function LDARLeakModal({
 
       const shouldAutoAppendAttempt =
         Boolean(overrides?.appendCurrentRepairForm) ||
-        newAttemptNotes.trim() !== '' ||
-        repairFormTouched;
+        (!overrides?.dorStatusOverride &&
+          overrides?.confirmationPassedOverride === undefined &&
+          (newAttemptNotes.trim() !== '' || repairFormTouched));
 
       if (shouldAutoAppendAttempt) {
         const autoEntry: LDARRepairAttempt = {
@@ -543,21 +558,30 @@ export default function LDARLeakModal({
         }
       }
 
+      // Failed confirmation ("Failed — Rework") reopens the leak into Stage 2 (`repair_attempted`)
+      // and clears the invalidated `repaired_date` so confirmation deadlines recompute accurately.
+      if (overrides?.confirmationPassedOverride === false) {
+        finalRepairedDate = '';
+        finalRepairedBy = '';
+        finalRepairMethod = '';
+      }
+
       // Preserve typed DOR inputs as pending if user didn't click "Submit DOR Request" first
       const hasDorDraft = Boolean(dorJustification.trim() || dorPartsOrderNumber.trim());
       const baseDorStatus = overrides?.dorStatusOverride ?? dorStatus;
       const effectiveDorStatus =
-        baseDorStatus === 'none' && hasDorDraft ? 'pending' : baseDorStatus;
+        baseDorStatus === 'none' && hasDorDraft && finalStatus !== 'repaired'
+          ? 'pending'
+          : baseDorStatus;
       if (overrides?.dorStatusOverride === 'approved') {
         finalStatus = 'dor_approved';
       } else if (overrides?.dorStatusOverride === 'denied') {
         finalStatus = finalFirstAttemptDate ? 'repair_attempted' : 'detected';
       } else if (
         effectiveDorStatus === 'approved' &&
+        status === 'dor_approved' &&
         !overrides?.statusOverride &&
-        !shouldAutoAppendAttempt &&
-        finalStatus !== 'repaired' &&
-        finalStatus !== 'pending_confirmation'
+        !shouldAutoAppendAttempt
       ) {
         finalStatus = 'dor_approved';
       } else if (baseDorStatus === 'none' && hasDorDraft && finalStatus !== 'repaired') {
@@ -572,6 +596,28 @@ export default function LDARLeakModal({
         finalStatus === 'repaired' ||
         overrides?.confirmationPassedOverride !== undefined ||
         hasRecordedConfirmation;
+
+      const recomputedDeadlines = calculateStrictestLeakDeadlines({
+        detectedAt,
+        applicableRegulations: selectedRegulations,
+        firstAttemptDate: finalFirstAttemptDate || null,
+        repairedDate: finalRepairedDate || null,
+        dorApproved: effectiveDorStatus === 'approved',
+        plannedShutdownDate:
+          dorPlannedShutdownDate || activeFacility?.ldar_planned_shutdown_date || null,
+      });
+
+      const currentActorName =
+        authUser?.fullName?.trim() ||
+        defaultInspectorName.trim() ||
+        authUser?.email ||
+        supabaseUser?.email ||
+        resolvedDefaultInspector;
+      const dorTransitionedToReviewed =
+        (effectiveDorStatus === 'approved' || effectiveDorStatus === 'denied') &&
+        existingLeak?.dor_status !== effectiveDorStatus;
+      const dorTransitionedToPending =
+        effectiveDorStatus === 'pending' && existingLeak?.dor_status !== 'pending';
 
       const payload = {
         account_id: accountId,
@@ -598,9 +644,9 @@ export default function LDARLeakModal({
         infrared_video_url: infraredVideoUrl.trim() || null,
         status: finalStatus,
         applicable_regulations: selectedRegulations,
-        faar_due_date: computedDeadlines.faarDueDate,
-        final_repair_due_date: computedDeadlines.finalRepairDueDate,
-        confirmation_due_date: computedDeadlines.confirmationDueDate,
+        faar_due_date: recomputedDeadlines.faarDueDate,
+        final_repair_due_date: recomputedDeadlines.finalRepairDueDate,
+        confirmation_due_date: recomputedDeadlines.confirmationDueDate,
         first_attempt_date: finalFirstAttemptDate || null,
         first_attempt_by: finalFirstAttemptBy || null,
         repaired_date: finalRepairedDate || null,
@@ -623,11 +669,15 @@ export default function LDARLeakModal({
         dor_status: effectiveDorStatus,
         dor_requested_at:
           effectiveDorStatus !== 'none'
-            ? existingLeak?.dor_requested_at || new Date().toISOString()
+            ? dorTransitionedToPending
+              ? new Date().toISOString()
+              : existingLeak?.dor_requested_at || new Date().toISOString()
             : null,
         dor_requested_by:
           effectiveDorStatus !== 'none'
-            ? existingLeak?.dor_requested_by || detectedBy || defaultInspectorName || null
+            ? dorTransitionedToPending
+              ? currentActorName
+              : existingLeak?.dor_requested_by || currentActorName || null
             : null,
         dor_reason_code: effectiveDorStatus !== 'none' ? dorReasonCode : null,
         dor_justification: effectiveDorStatus !== 'none' ? dorJustification.trim() || null : null,
@@ -636,14 +686,18 @@ export default function LDARLeakModal({
         dor_planned_shutdown_date:
           effectiveDorStatus !== 'none' && dorPlannedShutdownDate ? dorPlannedShutdownDate : null,
         dor_extended_due_date:
-          effectiveDorStatus === 'approved' ? computedDeadlines.dorExtendedDueDate : null,
+          effectiveDorStatus === 'approved' ? recomputedDeadlines.dorExtendedDueDate : null,
         dor_reviewed_by:
           effectiveDorStatus === 'approved' || effectiveDorStatus === 'denied'
-            ? existingLeak?.dor_reviewed_by || defaultInspectorName || 'Admin'
+            ? dorTransitionedToReviewed
+              ? currentActorName
+              : existingLeak?.dor_reviewed_by || currentActorName || 'Admin'
             : null,
         dor_reviewed_at:
           effectiveDorStatus === 'approved' || effectiveDorStatus === 'denied'
-            ? existingLeak?.dor_reviewed_at || new Date().toISOString()
+            ? dorTransitionedToReviewed
+              ? new Date().toISOString()
+              : existingLeak?.dor_reviewed_at || new Date().toISOString()
             : null,
         dor_review_notes: dorReviewNotes.trim() || null,
         notes: notes.trim() || null,
@@ -677,6 +731,8 @@ export default function LDARLeakModal({
           payload: offlineRowPayload,
           snapshotLeak,
         });
+        didCommitSaveRef.current = true;
+        sessionEnqueuedMediaIdsRef.current.clear();
         if (pendingMediaIds.length > 0) {
           await attachRecordIdToQueuedMedia(pendingMediaIds, localLeakId);
         }
@@ -698,6 +754,8 @@ export default function LDARLeakModal({
             .select('*')
             .single();
           if (updateErr) throw updateErr;
+          didCommitSaveRef.current = true;
+          sessionEnqueuedMediaIdsRef.current.clear();
           if (pendingMediaIds.length > 0) {
             await attachRecordIdToQueuedMedia(pendingMediaIds, (data as LDARLeak).id);
           }
@@ -711,6 +769,8 @@ export default function LDARLeakModal({
             .select('*')
             .single();
           if (insertErr) throw insertErr;
+          didCommitSaveRef.current = true;
+          sessionEnqueuedMediaIdsRef.current.clear();
           if (pendingMediaIds.length > 0) {
             await attachRecordIdToQueuedMedia(pendingMediaIds, (data as LDARLeak).id);
           }
@@ -1050,23 +1110,7 @@ export default function LDARLeakModal({
                                   <input
                                     type="text"
                                     value={facilityQuery}
-                                    onChange={e => {
-                                      const nextQ = e.target.value;
-                                      setFacilityQuery(nextQ);
-                                      const q = nextQ.trim().toLowerCase();
-                                      if (q) {
-                                        const firstMatch = facilities
-                                          .filter(f => f.status !== 'sold')
-                                          .find(f =>
-                                            `${f.name} ${f.county || ''} ${f.camino_facility_id || ''}`
-                                              .toLowerCase()
-                                              .includes(q),
-                                          );
-                                        if (firstMatch && firstMatch.id !== selectedFacilityId) {
-                                          handleSelectFacility(firstMatch.id);
-                                        }
-                                      }
-                                    }}
+                                    onChange={e => setFacilityQuery(e.target.value)}
                                     placeholder="Search name, county, or facility ID..."
                                     className={`${inputClass} pl-8`}
                                   />
@@ -1080,6 +1124,12 @@ export default function LDARLeakModal({
                                 onChange={e => handleSelectFacility(e.target.value)}
                                 className={inputClass}
                               >
+                                {activeFacility &&
+                                  !filteredPickerFacilities.some(f => f.id === activeFacility.id) && (
+                                    <option value={activeFacility.id}>
+                                      {activeFacility.name}
+                                    </option>
+                                  )}
                                 {filteredPickerFacilities.map(f => (
                                   <option key={f.id} value={f.id}>
                                     {f.name}
@@ -1791,6 +1841,9 @@ export default function LDARLeakModal({
                             onClick={() => {
                               setConfirmationPassed(false);
                               setHasRecordedConfirmation(true);
+                              setRepairedDate('');
+                              setRepairedBy('');
+                              setRepairMethod('');
                               setStatus('repair_attempted');
                               void handleSave({
                                 statusOverride: 'repair_attempted',
@@ -1901,56 +1954,62 @@ export default function LDARLeakModal({
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
-                        <button
-                          type="button"
-                          disabled={saving}
-                          onClick={() => {
-                            setDorStatus('pending');
-                            setStatus('dor_pending');
-                            void handleSave({
-                              statusOverride: 'dor_pending',
-                              dorStatusOverride: 'pending',
-                            });
-                          }}
-                          className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
-                        >
-                          Submit DOR Request &amp; Save
-                        </button>
+                      {status === 'repaired' ? (
+                        <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] text-xs text-slate-500 dark:text-slate-400">
+                          Delay of Repair actions are locked because this leak is confirmed repaired and closed.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => {
+                              setDorStatus('pending');
+                              setStatus('dor_pending');
+                              void handleSave({
+                                statusOverride: 'dor_pending',
+                                dorStatusOverride: 'pending',
+                              });
+                            }}
+                            className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                          >
+                            Submit DOR Request &amp; Save
+                          </button>
 
-                        {canApproveDor && (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => {
-                                setDorStatus('approved');
-                                setStatus('dor_approved');
-                                void handleSave({
-                                  statusOverride: 'dor_approved',
-                                  dorStatusOverride: 'approved',
-                                });
-                              }}
-                              className="px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
-                            >
-                              Approve DOR &amp; Save
-                            </button>
-                            <button
-                              type="button"
-                              disabled={saving}
-                              onClick={() => {
-                                setDorStatus('denied');
-                                void handleSave({
-                                  dorStatusOverride: 'denied',
-                                });
-                              }}
-                              className="px-3.5 py-2 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-xs font-semibold transition-colors disabled:opacity-50"
-                            >
-                              Deny DOR
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                          {canApproveDor && (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => {
+                                  setDorStatus('approved');
+                                  setStatus('dor_approved');
+                                  void handleSave({
+                                    statusOverride: 'dor_approved',
+                                    dorStatusOverride: 'approved',
+                                  });
+                                }}
+                                className="px-3.5 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                              >
+                                Approve DOR &amp; Save
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => {
+                                  setDorStatus('denied');
+                                  void handleSave({
+                                    dorStatusOverride: 'denied',
+                                  });
+                                }}
+                                className="px-3.5 py-2 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-xs font-semibold transition-colors disabled:opacity-50"
+                              >
+                                Deny DOR
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </section>
                 )}

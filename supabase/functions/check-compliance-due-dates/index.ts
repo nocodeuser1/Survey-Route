@@ -130,6 +130,9 @@ function renderLdarEmailHtml(alert: LdarAlertItem, accountId: string): string {
               <p style="margin: 0 0 8px; color: #6b7280; font-size: 12px;">
                 You are receiving this LDAR compliance alert based on your Survey-Route notification preferences.
               </p>
+              <p style="margin: 0 0 8px; color: #9ca3af; font-size: 11px;">
+                Survey-Route is a scheduling and recordkeeping aid; operators remain responsible for verifying all EPA and state regulatory deadlines.
+              </p>
               <p style="margin: 0; color: #9ca3af; font-size: 12px;">
                 © ${new Date().getFullYear()} Survey-Route. All rights reserved.
               </p>
@@ -163,24 +166,30 @@ async function buildLdarAlertsForAccount(
 
   const facilityMap = new Map<
     string,
-    { id: string; name: string; team_assignment: string | null }
+    { id: string; name: string; status: string | null; team_assignment: string | null }
   >();
 
   for (const fac of facilities || []) {
     facilityMap.set(fac.id, {
       id: fac.id,
       name: fac.name || "Facility",
+      status: fac.status ?? null,
       team_assignment: fac.team_assignment ?? null,
     });
 
-    if (fac.status === "sold" || fac.ldar_survey_frequency === "exempt" || !fac.ldar_next_survey_due) {
+    if (
+      fac.status === "sold" ||
+      fac.status === "shut_in" ||
+      fac.ldar_survey_frequency === "exempt" ||
+      !fac.ldar_next_survey_due
+    ) {
       continue;
     }
     const days = diffDaysFromTodayUtc(fac.ldar_next_survey_due);
     if (days === null) continue;
 
     const shouldNotify =
-      [14, 7, 1, 0].includes(days) ||
+      [30, 14, 7, 1, 0].includes(days) ||
       (days < 0 && (Math.abs(days) === 1 || Math.abs(days) % 7 === 0));
 
     if (!shouldNotify) continue;
@@ -233,6 +242,10 @@ async function buildLdarAlertsForAccount(
     console.warn(`[LDAR] Skipping LDAR leaks check for ${accountId}:`, leaksErr.message);
   } else {
     for (const leak of openLeaks || []) {
+      const parentFac = facilityMap.get(leak.facility_id);
+      if (parentFac?.status === "sold" || parentFac?.status === "shut_in") {
+        continue;
+      }
       let stage = "";
       let dueDate: string | null = null;
       let reminderDays: number[] = [];
@@ -246,10 +259,10 @@ async function buildLdarAlertsForAccount(
         stage = "Re-Monitor Confirmation (15d)";
         dueDate = leak.confirmation_due_date;
         reminderDays = [3, 1, 0];
-      } else if (!leak.first_attempt_date && leak.faar_due_date) {
+      } else if (leak.status === "detected" && !leak.first_attempt_date && leak.faar_due_date) {
         stage = "First Attempt at Repair (FAAR)";
         dueDate = leak.faar_due_date;
-        reminderDays = [3, 1, 0];
+        reminderDays = [5, 3, 1, 0];
         dailyOverdue = true;
       } else if (leak.final_repair_due_date) {
         stage = "Final Repair Deadline";
@@ -502,7 +515,20 @@ Deno.serve(async (req: Request) => {
       } else if (upcomingDue && upcomingDue.length > 0) {
         console.log(`Found ${upcomingDue.length} facilities with upcoming SPCC/inspection due dates`);
 
+        // Defensive check: never send SPCC/inspection reminders for sold or shut-in facilities
+        const upcomingFacilityIds = Array.from(new Set(upcomingDue.map((f: { facility_id: string }) => f.facility_id)));
+        const { data: upcomingFacStatuses } = await supabase
+          .from("facilities")
+          .select("id, status")
+          .in("id", upcomingFacilityIds);
+        const inactiveFacilityIds = new Set(
+          (upcomingFacStatuses || [])
+            .filter((row: { status: string | null }) => row.status === "sold" || row.status === "shut_in")
+            .map((row: { id: string }) => row.id)
+        );
+
         for (const facility of upcomingDue) {
+          if (inactiveFacilityIds.has(facility.facility_id)) continue;
           let reminderDays: number[] = [];
           if (facility.notification_type === "spcc") {
             if (facility.status === "initial_due") reminderDays = spccCreationReminders;
@@ -768,7 +794,12 @@ Deno.serve(async (req: Request) => {
           const emailHtml = renderLdarEmailHtml(alert, account.id);
 
           for (const pref of preferences) {
-            if (!pref.receive_inspection_reminders && !pref.receive_spcc_reminders) {
+            // Opt-in only: users must explicitly enable LDAR Compliance Reminders
+            // in Notification Settings (defaults to false).
+            if (!pref.receive_ldar_reminders) {
+              continue;
+            }
+            if (!pref.in_app_enabled && (!pref.email_enabled || pref.email_unsubscribed)) {
               continue;
             }
             if (pref.notify_for_team_only && alert.facilityId) {
@@ -812,6 +843,14 @@ Deno.serve(async (req: Request) => {
               if (email === undefined) {
                 const { data: userData } = await supabase.auth.admin.getUserById(pref.user_id);
                 email = userData?.user?.email ?? null;
+                if (!email) {
+                  const { data: profileRow } = await supabase
+                    .from("users")
+                    .select("email")
+                    .or(`auth_user_id.eq.${pref.user_id},id.eq.${pref.user_id}`)
+                    .maybeSingle();
+                  email = profileRow?.email ?? null;
+                }
                 userEmailCache.set(pref.user_id, email);
               }
 

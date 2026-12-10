@@ -20,6 +20,7 @@ import {
   FileText,
   Clock,
   CloudOff,
+  Trash2,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
 import LDARLeakModal from './LDARLeakModal';
@@ -38,13 +39,14 @@ import {
   LDAR_SURVEY_METHODS,
   LDAR_FREQUENCY_DAYS,
   addDaysToIso,
+  getLdarPlanFileHref,
   getLeakStatusMeta,
   getTodayInAccountTimeZone,
   loadLdarShiftPrefs,
   saveLdarShiftPrefs,
   normalizeLdarInventory,
 } from '../utils/ldar';
-import { formatDate, instantToZonedParts } from '../utils/dateUtils';
+import { formatDate, instantToZonedParts, zonedPartsToInstant } from '../utils/dateUtils';
 import {
   enqueueLdarMediaUpload,
   attachRecordIdToQueuedMedia,
@@ -54,6 +56,8 @@ import {
 } from '../lib/ldarOfflineMedia';
 import {
   cacheAccountLdarEquipment,
+  enqueueFacilityPatch,
+  enqueueLdarSurveyDelete,
   enqueueLdarSurveySave,
   generateOfflineUuid,
   getCachedAccountLdarEquipment,
@@ -74,6 +78,7 @@ interface LDARSurveyModalProps {
   existingSurvey?: LDARSurvey | null;
   initialSubFacilityName?: string | null;
   onSaved: (survey: LDARSurvey, facilityPatch?: Partial<Facility>) => void;
+  onDeleted?: (deletedSurveyId: string) => void;
 }
 
 function degreesToCompass(deg: number): string {
@@ -102,6 +107,7 @@ export default function LDARSurveyModal({
   existingSurvey = null,
   initialSubFacilityName = null,
   onSaved,
+  onDeleted,
 }: LDARSurveyModalProps) {
   const { darkMode } = useDarkMode();
   const { user: authUser, supabaseUser } = useAuth();
@@ -169,8 +175,53 @@ export default function LDARSurveyModal({
       : shiftPrefs.additionalInspectorsText || '',
   );
   const [surveyDate, setSurveyDate] = useState(existingSurvey?.survey_date || todayIso);
+
+  // Regulatory minimum-interval guard (40 CFR 60.5397a/b): warn if a Routine
+  // survey is logged before the facility's earliest allowed window date.
+  const earlyWindowWarning = useMemo(() => {
+    if (!activeFacility || existingSurvey || surveyReason !== 'Routine' || !surveyDate) {
+      return null;
+    }
+    const trimmedSub = subFacilityName.trim().toLowerCase();
+    const matchedSub =
+      trimmedSub && Array.isArray(activeFacility.ldar_equipment_inventory?.sub_facilities)
+        ? activeFacility.ldar_equipment_inventory.sub_facilities.find(
+            sf => sf.name.trim().toLowerCase() === trimmedSub,
+          )
+        : null;
+
+    let lastSurveyDate: string | null = null;
+    let earliestWindow: string | null = null;
+
+    if (matchedSub) {
+      const subFreq = matchedSub.frequency || activeFacility.ldar_survey_frequency || 'quarterly';
+      if (subFreq === 'exempt') return null;
+      lastSurveyDate = matchedSub.last_survey_date || null;
+      if (lastSurveyDate) {
+        const cfg = LDAR_FREQUENCY_DAYS[subFreq] || LDAR_FREQUENCY_DAYS.quarterly;
+        earliestWindow = addDaysToIso(lastSurveyDate, cfg.windowOpenDays);
+      }
+    } else {
+      const freq = activeFacility.ldar_survey_frequency || 'quarterly';
+      if (freq === 'exempt') return null;
+      lastSurveyDate = activeFacility.ldar_last_survey_date || null;
+      earliestWindow =
+        activeFacility.ldar_earliest_window_date ||
+        (lastSurveyDate
+          ? addDaysToIso(
+              lastSurveyDate,
+              (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).windowOpenDays,
+            )
+          : null);
+    }
+
+    if (!earliestWindow || surveyDate >= earliestWindow) return null;
+    return { earliestWindow, lastSurveyDate };
+  }, [activeFacility, existingSurvey, subFacilityName, surveyDate, surveyReason]);
   const [startTime, setStartTime] = useState(() => {
     if (existingSurvey?.started_at) {
+      const zonedTime = instantToZonedParts(existingSurvey.started_at).time;
+      if (zonedTime) return zonedTime;
       const d = new Date(existingSurvey.started_at);
       if (!Number.isNaN(d.getTime())) return d.toTimeString().slice(0, 5);
     }
@@ -178,6 +229,8 @@ export default function LDARSurveyModal({
   });
   const [endTime, setEndTime] = useState(() => {
     if (existingSurvey?.ended_at) {
+      const zonedTime = instantToZonedParts(existingSurvey.ended_at).time;
+      if (zonedTime) return zonedTime;
       const d = new Date(existingSurvey.ended_at);
       if (!Number.isNaN(d.getTime())) return d.toTimeString().slice(0, 5);
     }
@@ -247,6 +300,9 @@ export default function LDARSurveyModal({
   );
   const [sitePhotoUrl, setSitePhotoUrl] = useState(existingSurvey?.site_photo_url || '');
   const [queuedSitePhoto, setQueuedSitePhoto] = useState<{ id: string; previewUrl: string; fileName: string } | null>(null);
+  const sessionEnqueuedMediaIdsRef = useRef<Set<string>>(new Set());
+  const didCommitSaveRef = useRef(false);
+  const didAutoSelectEquipmentRef = useRef(Boolean(existingSurvey?.equipment_id || shiftPrefs.equipmentId));
   const objectUrlsRef = useRef<string[]>([]);
   const [showSitePhotoUrlInput, setShowSitePhotoUrlInput] = useState(false);
   const [notes, setNotes] = useState(existingSurvey?.notes || '');
@@ -256,18 +312,27 @@ export default function LDARSurveyModal({
     return () => {
       objectUrlsRef.current.forEach(u => URL.revokeObjectURL(u));
       objectUrlsRef.current = [];
+      if (!didCommitSaveRef.current && sessionEnqueuedMediaIdsRef.current.size > 0) {
+        const idsToPurge = Array.from(sessionEnqueuedMediaIdsRef.current);
+        sessionEnqueuedMediaIdsRef.current.clear();
+        idsToPurge.forEach(id => {
+          void removeQueuedLdarMedia(id);
+        });
+      }
     };
   }, []);
 
   // Facility Leaks & Inline Tagging
   const [facilityLeaks, setFacilityLeaks] = useState<LDARLeak[]>([]);
   const [sessionTaggedLeaks, setSessionTaggedLeaks] = useState<LDARLeak[]>([]);
+  const [deletedExistingLeaksCount, setDeletedExistingLeaksCount] = useState(0);
   const [sessionRepairedIds, setSessionRepairedIds] = useState<Set<string>>(new Set());
   const [showLeakModal, setShowLeakModal] = useState(false);
   const [editingLeak, setEditingLeak] = useState<LDARLeak | null>(null);
   const [leakModalInitialTab, setLeakModalInitialTab] = useState<'details' | 'repair' | 'confirm' | 'dor'>('details');
 
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
 
@@ -291,6 +356,15 @@ export default function LDARSurveyModal({
   }, [isOpen, showLeakModal, saving, isDirty, onClose]);
 
   const handleSelectFacility = (nextId: string) => {
+    if (nextId === selectedFacilityId) return;
+    if (
+      sessionTaggedLeaks.length > 0 &&
+      !window.confirm(
+        'Switching facilities will detach leaks already tagged in this survey session. Continue?',
+      )
+    ) {
+      return;
+    }
     setSelectedFacilityId(nextId);
     setIsDirty(true);
     if (!existingSurvey) {
@@ -329,7 +403,8 @@ export default function LDARSurveyModal({
           c => c.item_category === 'ogi_camera' || c.item_category === 'method21_analyzer',
         );
         setEquipmentCatalog(filtered);
-        if (!existingSurvey && !equipmentId && filtered.length > 0) {
+        if (!existingSurvey && !didAutoSelectEquipmentRef.current && filtered.length > 0) {
+          didAutoSelectEquipmentRef.current = true;
           setEquipmentId(filtered[0].id);
           setCameraModel(filtered[0].model || filtered[0].name);
           setCameraSerial(filtered[0].serial_number || '');
@@ -346,7 +421,8 @@ export default function LDARSurveyModal({
         const items = data as LDAREquipmentCertification[];
         setEquipmentCatalog(items);
         void cacheAccountLdarEquipment(accountId, items);
-        if (!existingSurvey && !equipmentId && items.length > 0) {
+        if (!existingSurvey && !didAutoSelectEquipmentRef.current && items.length > 0) {
+          didAutoSelectEquipmentRef.current = true;
           setEquipmentId(items[0].id);
           setCameraModel(items[0].model || items[0].name);
           setCameraSerial(items[0].serial_number || '');
@@ -354,7 +430,7 @@ export default function LDARSurveyModal({
       }
     })();
     return () => { cancelled = true; };
-  }, [isOpen, accountId, existingSurvey, equipmentId]);
+  }, [isOpen, accountId, existingSurvey]);
 
   useEffect(() => {
     if (!isOpen || !selectedFacilityId) return;
@@ -424,10 +500,7 @@ export default function LDARSurveyModal({
   if (!isOpen) return null;
 
   const openFacilityLeaks = facilityLeaks.filter(l => l.status !== 'repaired');
-  const annotatedWalkingPathUrl =
-    activeFacility?.ldar_observation_path_data?.annotated_pdf_url ||
-    activeFacility?.ldar_site_plan_url ||
-    null;
+  const annotatedWalkingPathUrl = activeFacility ? getLdarPlanFileHref(activeFacility) : null;
 
   const handleAutoFillWeather = async () => {
     if (!activeFacility?.latitude || !activeFacility?.longitude) {
@@ -469,19 +542,22 @@ export default function LDARSurveyModal({
     setError(null);
 
     const queueOffline = async () => {
-      if (queuedSitePhoto) {
+      if (queuedSitePhoto && sessionEnqueuedMediaIdsRef.current.has(queuedSitePhoto.id)) {
+        sessionEnqueuedMediaIdsRef.current.delete(queuedSitePhoto.id);
         await removeQueuedLdarMedia(queuedSitePhoto.id);
       }
       const { id, previewUrl } = await enqueueLdarMediaUpload({
         accountId,
         facilityId: selectedFacilityId,
         recordTable: 'ldar_surveys',
-        recordId: existingSurvey?.id ?? null,
+        recordId: null,
         target: 'site_photo',
         file,
       });
+      sessionEnqueuedMediaIdsRef.current.add(id);
       objectUrlsRef.current.push(previewUrl);
       setQueuedSitePhoto({ id, previewUrl, fileName: file.name });
+      setSitePhotoUrl('');
       setIsDirty(true);
     };
 
@@ -535,13 +611,19 @@ export default function LDARSurveyModal({
     setSaving(true);
     setError(null);
     try {
-      const startedIso = `${surveyDate}T${startTime || '08:00'}:00`;
-      const effectiveEndTime = endTime || new Date().toTimeString().slice(0, 5);
-      const endedIso = targetStatus === 'completed' ? `${surveyDate}T${effectiveEndTime}:00` : null;
+      const effectiveStartTime = startTime || '08:00';
+      const effectiveEndTime =
+        endTime || instantToZonedParts(new Date()).time || new Date().toTimeString().slice(0, 5);
+      const startedInstant = zonedPartsToInstant(surveyDate, effectiveStartTime);
+      const endedInstant =
+        targetStatus === 'completed' ? zonedPartsToInstant(surveyDate, effectiveEndTime) : null;
 
       const leaksFoundCount =
         existingSurvey != null
-          ? existingSurvey.leaks_found_count + sessionTaggedLeaks.length
+          ? Math.max(
+              0,
+              existingSurvey.leaks_found_count - deletedExistingLeaksCount + sessionTaggedLeaks.length,
+            )
           : sessionTaggedLeaks.length;
       const leaksRepairedCount =
         existingSurvey != null
@@ -561,8 +643,8 @@ export default function LDARSurveyModal({
           .map(s => s.trim())
           .filter(Boolean),
         survey_date: surveyDate,
-        started_at: new Date(startedIso).toISOString(),
-        ended_at: endedIso ? new Date(endedIso).toISOString() : null,
+        started_at: startedInstant.toISOString(),
+        ended_at: endedInstant ? endedInstant.toISOString() : null,
         equipment_id: equipmentId || null,
         camera_model: cameraModel.trim() || null,
         camera_serial: cameraSerial.trim() || null,
@@ -588,30 +670,70 @@ export default function LDARSurveyModal({
         updated_at: new Date().toISOString(),
       };
 
-      // Compute optimistic facility patch when a Routine/Initial survey completes
+      // Compute facility / sub-facility schedule patch when a Routine/Initial survey completes
       let facilityPatch: Partial<Facility> | undefined;
+      const trimmedSub = subFacilityName.trim();
       if (
         targetStatus === 'completed' &&
         (surveyReason === 'Routine' || surveyReason === 'Initial') &&
-        activeFacility &&
-        (!activeFacility.ldar_last_survey_date || surveyDate >= activeFacility.ldar_last_survey_date)
+        activeFacility
       ) {
-        const freq = activeFacility.ldar_survey_frequency || 'quarterly';
-        if (freq !== 'exempt') {
-          const cfg = LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly;
-          facilityPatch = {
-            ldar_last_survey_date: surveyDate,
-            ldar_next_survey_due: addDaysToIso(surveyDate, cfg.dueDays),
-            ldar_earliest_window_date: addDaysToIso(surveyDate, cfg.windowOpenDays),
-          };
-        } else {
-          facilityPatch = {
-            ldar_last_survey_date: surveyDate,
-          };
+        const currentInv = normalizeLdarInventory(activeFacility.ldar_equipment_inventory);
+        const subIdx =
+          trimmedSub && Array.isArray(currentInv.sub_facilities)
+            ? currentInv.sub_facilities.findIndex(
+                sf => sf.name.trim().toLowerCase() === trimmedSub.toLowerCase(),
+              )
+            : -1;
+
+        if (subIdx >= 0 && Array.isArray(currentInv.sub_facilities)) {
+          // Scoped sub-facility survey: roll forward that sub-facility's schedule
+          // without pushing out the whole parent pad's due date.
+          const targetSub = currentInv.sub_facilities[subIdx];
+          if (!targetSub.last_survey_date || surveyDate >= targetSub.last_survey_date) {
+            const subFreq = targetSub.frequency || activeFacility.ldar_survey_frequency || 'quarterly';
+            const subNextDue =
+              subFreq === 'exempt'
+                ? null
+                : addDaysToIso(
+                    surveyDate,
+                    (LDAR_FREQUENCY_DAYS[subFreq] || LDAR_FREQUENCY_DAYS.quarterly).dueDays,
+                  );
+            const updatedSubs = currentInv.sub_facilities.map((sf, idx) =>
+              idx === subIdx
+                ? { ...sf, last_survey_date: surveyDate, next_survey_due: subNextDue }
+                : sf,
+            );
+            facilityPatch = {
+              ldar_equipment_inventory: {
+                ...currentInv,
+                sub_facilities: updatedSubs,
+              },
+            };
+          }
+        } else if (
+          !trimmedSub &&
+          (!activeFacility.ldar_last_survey_date || surveyDate >= activeFacility.ldar_last_survey_date)
+        ) {
+          const freq = activeFacility.ldar_survey_frequency || 'quarterly';
+          if (freq !== 'exempt') {
+            const cfg = LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly;
+            facilityPatch = {
+              ldar_last_survey_date: surveyDate,
+              ldar_next_survey_due: addDaysToIso(surveyDate, cfg.dueDays),
+              ldar_earliest_window_date: addDaysToIso(surveyDate, cfg.windowOpenDays),
+            };
+          } else {
+            facilityPatch = {
+              ldar_last_survey_date: surveyDate,
+            };
+          }
         }
       }
 
       const saveShiftAndFinish = async (savedSurvey: LDARSurvey) => {
+        didCommitSaveRef.current = true;
+        sessionEnqueuedMediaIdsRef.current.clear();
         if (queuedSitePhoto) {
           await attachRecordIdToQueuedMedia([queuedSitePhoto.id], savedSurvey.id);
         }
@@ -657,7 +779,17 @@ export default function LDARSurveyModal({
           snapshotSurvey,
           sessionLeakIds: sessionTaggedLeaks.map(l => l.id),
           facilityPatch,
+          isNewOfflineRecord: !existingSurvey,
         });
+        if (facilityPatch?.ldar_equipment_inventory) {
+          await enqueueFacilityPatch({
+            accountId,
+            facilityId: selectedFacilityId,
+            facilityName: activeFacility?.name || 'Facility',
+            patch: { ldar_equipment_inventory: facilityPatch.ldar_equipment_inventory },
+            label: `Sub-facility LDAR schedule · ${activeFacility?.name || 'Facility'}`,
+          });
+        }
         await saveShiftAndFinish(snapshotSurvey);
       };
 
@@ -687,16 +819,33 @@ export default function LDARSurveyModal({
             .single();
           if (insErr) throw insErr;
           savedSurvey = data as LDARSurvey;
+        }
 
-          // Link any leaks tagged during this new survey session to savedSurvey.id
-          if (sessionTaggedLeaks.length > 0) {
-            await supabase
-              .from('ldar_leaks')
-              .update({ survey_id: savedSurvey.id })
-              .in(
-                'id',
-                sessionTaggedLeaks.map(l => l.id),
-              );
+        // Link any leaks tagged during this survey session to savedSurvey.id
+        if (sessionTaggedLeaks.length > 0) {
+          await supabase
+            .from('ldar_leaks')
+            .update({ survey_id: savedSurvey.id })
+            .in(
+              'id',
+              sessionTaggedLeaks.map(l => l.id),
+            );
+        }
+
+        // Persist sub-facility schedule inventory roll-forward on facilities row
+        if (facilityPatch?.ldar_equipment_inventory) {
+          const { error: invErr } = await supabase
+            .from('facilities')
+            .update({ ldar_equipment_inventory: facilityPatch.ldar_equipment_inventory })
+            .eq('id', selectedFacilityId);
+          if (invErr && isOfflineOrNetworkError(invErr)) {
+            await enqueueFacilityPatch({
+              accountId,
+              facilityId: selectedFacilityId,
+              facilityName: activeFacility?.name || 'Facility',
+              patch: { ldar_equipment_inventory: facilityPatch.ldar_equipment_inventory },
+              label: `Sub-facility LDAR schedule · ${activeFacility?.name || 'Facility'}`,
+            });
           }
         }
       } catch (saveErr) {
@@ -735,8 +884,55 @@ export default function LDARSurveyModal({
 
   const labelClass = 'block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5';
 
+  const handleDeleteSurvey = async () => {
+    if (!existingSurvey || saving || deleting) return;
+    const label = existingSurvey.status === 'draft' ? 'draft LDAR survey' : 'LDAR survey';
+    if (!window.confirm(`Delete this ${label} (${existingSurvey.survey_date})? This cannot be undone.`)) {
+      return;
+    }
+    setDeleting(true);
+    setError(null);
+    const deleteOffline = async () => {
+      await enqueueLdarSurveyDelete({
+        accountId,
+        surveyId: existingSurvey.id,
+        facilityName: activeFacility?.name,
+      });
+      didCommitSaveRef.current = true;
+      onDeleted?.(existingSurvey.id);
+      onClose();
+    };
+    try {
+      if (isOfflineNow()) {
+        await deleteOffline();
+        return;
+      }
+      const { error: delErr } = await supabase
+        .from('ldar_surveys')
+        .delete()
+        .eq('id', existingSurvey.id);
+      if (delErr) throw delErr;
+      await enqueueLdarSurveyDelete({
+        accountId,
+        surveyId: existingSurvey.id,
+        facilityName: activeFacility?.name,
+      });
+      didCommitSaveRef.current = true;
+      onDeleted?.(existingSurvey.id);
+      onClose();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await deleteOffline();
+        return;
+      }
+      setError(err instanceof Error ? err.message : 'Failed to delete survey.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const handleRequestClose = () => {
-    if (saving) return;
+    if (saving || deleting) return;
     if ((isDirty || sessionTaggedLeaks.length > 0) && !window.confirm('Discard unsaved LDAR survey entry?')) {
       return;
     }
@@ -799,6 +995,17 @@ export default function LDARSurveyModal({
               </div>
 
               <div className="hidden sm:flex items-center gap-2 shrink-0">
+                {existingSurvey && onDeleted && (
+                  <button
+                    type="button"
+                    disabled={saving || deleting}
+                    onClick={handleDeleteSurvey}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 text-xs font-semibold transition-colors disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleRequestClose}
@@ -907,23 +1114,7 @@ export default function LDARSurveyModal({
                               <input
                                 type="text"
                                 value={facilityQuery}
-                                onChange={e => {
-                                  const nextQ = e.target.value;
-                                  setFacilityQuery(nextQ);
-                                  const q = nextQ.trim().toLowerCase();
-                                  if (q) {
-                                    const firstMatch = facilities.find(
-                                      f =>
-                                        f.status !== 'sold' &&
-                                        `${f.name} ${f.county || ''} ${f.camino_facility_id || ''}`
-                                          .toLowerCase()
-                                          .includes(q),
-                                    );
-                                    if (firstMatch && firstMatch.id !== selectedFacilityId) {
-                                      handleSelectFacility(firstMatch.id);
-                                    }
-                                  }
-                                }}
+                                onChange={e => setFacilityQuery(e.target.value)}
                                 placeholder="Filter site or county..."
                                 className={`${inputClass} pl-8`}
                               />
@@ -939,6 +1130,13 @@ export default function LDARSurveyModal({
                             onChange={e => handleSelectFacility(e.target.value)}
                             className={inputClass}
                           >
+                            {activeFacility &&
+                              !filteredPickerFacilities.some(f => f.id === activeFacility.id) && (
+                                <option value={activeFacility.id}>
+                                  {activeFacility.name}
+                                  {activeFacility.county ? ` (${activeFacility.county})` : ''}
+                                </option>
+                              )}
                             {filteredPickerFacilities.map(f => (
                               <option key={f.id} value={f.id}>
                                 {f.name}
@@ -1042,6 +1240,43 @@ export default function LDARSurveyModal({
                         />
                       </div>
                     </div>
+
+                    {earlyWindowWarning && (
+                      <div
+                        role="alert"
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 ${
+                          darkMode
+                            ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                            : 'bg-amber-50 border-amber-300 text-amber-900'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-semibold">
+                              Before minimum regulatory survey window ({formatDate(earlyWindowWarning.earliestWindow)})
+                            </p>
+                            <p className="opacity-90 mt-0.5">
+                              {earlyWindowWarning.lastSurveyDate
+                                ? `Last routine survey was ${formatDate(earlyWindowWarning.lastSurveyDate)}. `
+                                : ''}
+                              Logging a Routine survey before {formatDate(earlyWindowWarning.earliestWindow)} may not satisfy the next EPA OOOOa/OOOOb monitoring period.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSurveyReason('Non-Routine')}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap border transition-colors self-start sm:self-center ${
+                            darkMode
+                              ? 'bg-amber-500/20 border-amber-400/50 text-amber-100 hover:bg-amber-500/30'
+                              : 'bg-white border-amber-400 text-amber-900 hover:bg-amber-100'
+                          }`}
+                        >
+                          Switch to Non-Routine
+                        </button>
+                      </div>
+                    )}
 
                     {entryMode === 'full' && (
                       <div>
@@ -1899,13 +2134,37 @@ export default function LDARSurveyModal({
             });
             if (!editingLeak) {
               setSessionTaggedLeaks(prev => [...prev, savedLeak]);
+              if (savedLeak.status === 'repaired') {
+                setSessionRepairedIds(prev => new Set([...prev, savedLeak.id]));
+              }
             } else if (editingLeak.status !== 'repaired' && savedLeak.status === 'repaired') {
               setSessionRepairedIds(prev => new Set([...prev, savedLeak.id]));
+            } else if (editingLeak.status === 'repaired' && savedLeak.status !== 'repaired') {
+              setSessionRepairedIds(prev => {
+                const next = new Set(prev);
+                next.delete(savedLeak.id);
+                return next;
+              });
             }
           }}
           onDeleted={deletedId => {
+            const wasSessionTagged = sessionTaggedLeaks.some(l => l.id === deletedId);
+            const existingMatch = facilityLeaks.find(l => l.id === deletedId);
+            if (
+              !wasSessionTagged &&
+              existingSurvey &&
+              existingMatch?.survey_id === existingSurvey.id
+            ) {
+              setDeletedExistingLeaksCount(prev => prev + 1);
+            }
             setFacilityLeaks(prev => prev.filter(l => l.id !== deletedId));
             setSessionTaggedLeaks(prev => prev.filter(l => l.id !== deletedId));
+            setSessionRepairedIds(prev => {
+              if (!prev.has(deletedId)) return prev;
+              const next = new Set(prev);
+              next.delete(deletedId);
+              return next;
+            });
           }}
         />
       )}

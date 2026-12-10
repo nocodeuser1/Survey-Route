@@ -30,9 +30,11 @@ import { useFacilityIdLabel } from '../hooks/useFacilityIdLabel';
 import {
   getFacilityLdarCompliance,
   LDAR_FREQUENCY_LABELS,
+  calculateSubpartWLeakPeriodEmissions,
   estimateLeakEmissions,
   getLeakStatusMeta,
 } from '../utils/ldar';
+import { toCsv } from '../utils/csv';
 
 interface LDARReportsModalProps {
   isOpen: boolean;
@@ -194,6 +196,10 @@ export default function LDARReportsModal({
     return base;
   }, [leaks, scopedIds, periodScope, reportingYear]);
 
+  const completedScopedSurveys = useMemo(
+    () => scopedSurveys.filter(s => s.status === 'completed'),
+    [scopedSurveys],
+  );
   const allScopedSurveys = useMemo(
     () => visibleSurveys.filter(s => scopedIds.has(s.facility_id) && s.status === 'completed'),
     [visibleSurveys, scopedIds],
@@ -250,9 +256,19 @@ export default function LDARReportsModal({
     const periodSurveys = allScopedSurveys.filter(
       s => s.survey_date >= startIso && s.survey_date <= endIso && underRule(s.regulations, s.facility_id),
     );
-    const periodLeaks = allScopedLeaks.filter(
-      l => l.detected_at >= startIso && l.detected_at <= endIso && underRule(l.applicable_regulations, l.facility_id),
-    );
+    const periodLeaks =
+      rule === 'SubpartW'
+        ? allScopedLeaks.filter(
+            l =>
+              underRule(l.applicable_regulations, l.facility_id) &&
+              calculateSubpartWLeakPeriodEmissions(l, reportingYear).activeInPeriod,
+          )
+        : allScopedLeaks.filter(
+            l =>
+              l.detected_at >= startIso &&
+              l.detected_at <= endIso &&
+              underRule(l.applicable_regulations, l.facility_id),
+          );
     const periodFacilityIds = new Set([
       ...periodSurveys.map(s => s.facility_id),
       ...periodLeaks.map(l => l.facility_id),
@@ -269,13 +285,15 @@ export default function LDARReportsModal({
     );
 
     const wb = XLSX.utils.book_new();
+    const programLabel =
+      rule === 'SubpartW' ? 'EPA 40 CFR Part 98 Subpart W (GHGRP)' : `EPA NSPS ${rule}`;
 
     // Sheet 1: Facility Information
     const facRows = ruleFacilities.map(f => {
       const comp = getFacilityLdarCompliance(f);
       return {
         Operator_Name: companyName,
-        Reporting_Program: `EPA NSPS ${rule}`,
+        Reporting_Program: programLabel,
         Reporting_Period_Start: startIso,
         Reporting_Period_End: endIso,
         Facility_Name: f.name,
@@ -322,7 +340,7 @@ export default function LDARReportsModal({
       '2_Fugitive_Surveys',
     );
 
-    // Sheet 3: Leaks & Repairs
+    // Sheet 3: Leaks & Repairs (with actual Calendar-Year leaking hours & Subpart W Equation W-30 emissions for SubpartW)
     const leakRows = periodLeaks.map(l => {
       const f = facMap.get(l.facility_id);
       const em = estimateLeakEmissions({
@@ -330,6 +348,7 @@ export default function LDARReportsModal({
         flowRateValue: l.flow_rate_value,
         flowRateUnit: l.flow_rate_unit,
       });
+      const sw = rule === 'SubpartW' ? calculateSubpartWLeakPeriodEmissions(l, reportingYear) : null;
       return {
         Facility_Name: f?.name || '',
         Leak_Tag_ID: l.leak_tag_id,
@@ -350,7 +369,20 @@ export default function LDARReportsModal({
         Confirmation_Method: l.confirmation_method || '',
         Confirmation_Reading: l.confirmation_reading ?? '',
         Est_Flow_SCFH: em.scfh,
-        Est_MT_CO2e_Yr: em.mtCo2ePerYear,
+        ...(sw
+          ? {
+              CY_Period_Start: sw.effectiveStartIso || '',
+              CY_Period_End: sw.effectiveEndIso || '',
+              Leaking_Hours_CY: sw.leakingHours,
+              Period_Total_Gas_SCF: sw.periodTotalGasScf,
+              Period_CH4_SCF: sw.periodCh4Scf,
+              Period_CH4_MT: sw.periodCh4Mt,
+              Period_CO2e_MT: sw.periodCo2eMt,
+              Annualized_Rate_MT_CO2e_Yr: em.mtCo2ePerYear,
+            }
+          : {
+              Est_MT_CO2e_Yr: em.mtCo2ePerYear,
+            }),
       };
     });
     XLSX.utils.book_append_sheet(
@@ -358,6 +390,42 @@ export default function LDARReportsModal({
       XLSX.utils.json_to_sheet(leakRows.length ? leakRows : [{ Note: 'Zero fugitive leaks recorded in reporting window' }]),
       '3_Leaks_And_Repairs',
     );
+
+    if (rule === 'SubpartW') {
+      const ghgSummaryByFacility = ruleFacilities.map(f => {
+        const facLeaks = periodLeaks.filter(l => l.facility_id === f.id);
+        let totalHours = 0;
+        let totalCh4Scf = 0;
+        let totalCh4Mt = 0;
+        let totalCo2eMt = 0;
+        for (const l of facLeaks) {
+          const sw = calculateSubpartWLeakPeriodEmissions(l, reportingYear);
+          totalHours += sw.leakingHours;
+          totalCh4Scf += sw.periodCh4Scf;
+          totalCh4Mt += sw.periodCh4Mt;
+          totalCo2eMt += sw.periodCo2eMt;
+        }
+        return {
+          Reporting_Year: reportingYear,
+          Facility_Name: f.name,
+          Facility_ID: f.camino_facility_id || '',
+          Active_Leaks_In_CY: facLeaks.length,
+          Total_Leaking_Hours_CY: totalHours,
+          Total_CH4_SCF: Number(totalCh4Scf.toFixed(2)),
+          Total_CH4_Metric_Tons: Number(totalCh4Mt.toFixed(4)),
+          Total_CO2e_Metric_Tons: Number(totalCo2eMt.toFixed(3)),
+        };
+      });
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(
+          ghgSummaryByFacility.length
+            ? ghgSummaryByFacility
+            : [{ Note: `No Subpart W facility records for CY ${reportingYear}` }],
+        ),
+        '5_Subpart_W_GHG_Summary',
+      );
+    }
 
     // Sheet 4: Delay of Repair (DOR) active during the reporting period
     const dorRows = allScopedLeaks
@@ -414,7 +482,7 @@ export default function LDARReportsModal({
     XLSX.writeFile(wb, fileName);
   };
 
-  // Operational General Reports Exporter (all 9 LTP operational report formats)
+  // Operational LDAR General Reports Exporter (9 operational report formats)
   const handleExportGeneralReport = (kind: GeneralReportKind) => {
     // Master Consolidated Log in Excel outputs a complete 5-tab workbook
     if (kind === 'master_log' && exportFormat === 'xlsx') {
@@ -552,7 +620,7 @@ export default function LDARReportsModal({
       });
     } else if (kind === 'inspection_log') {
       title = 'LDAR_Inspection_Weather_And_Deviations_Log';
-      rows = scopedSurveys.map(s => {
+      rows = completedScopedSurveys.map(s => {
         const f = facMap.get(s.facility_id);
         return {
           Survey_Date: s.survey_date,
@@ -579,7 +647,7 @@ export default function LDARReportsModal({
       });
     } else if (kind === 'verification_check') {
       title = 'LDAR_Appendix_K_Daily_QA_Verification_Log';
-      rows = scopedSurveys.map(s => ({
+      rows = completedScopedSurveys.map(s => ({
         Date: s.survey_date,
         Facility_Name: facMap.get(s.facility_id)?.name || '',
         Inspector: s.inspector_name,
@@ -599,7 +667,7 @@ export default function LDARReportsModal({
       title = 'LDAR_Master_Consolidated_Summary';
       rows = scopedFacilities.map(f => {
         const comp = getFacilityLdarCompliance(f);
-        const facSurveys = scopedSurveys.filter(s => s.facility_id === f.id);
+        const facSurveys = completedScopedSurveys.filter(s => s.facility_id === f.id);
         const facLeaks = scopedLeaks.filter(l => l.facility_id === f.id);
         return {
           Facility_Name: f.name,
@@ -756,9 +824,20 @@ export default function LDARReportsModal({
       return;
     }
 
-    const ws = XLSX.utils.json_to_sheet(rows);
     if (exportFormat === 'csv') {
-      const csv = XLSX.utils.sheet_to_csv(ws);
+      const headers = rows.length > 0 ? Object.keys(rows[0]) : [];
+      const textCols = new Set<number>();
+      headers.forEach((h, idx) => {
+        const sample = rows.find(r => r[h] !== '' && r[h] !== null && r[h] !== undefined)?.[h];
+        if (typeof sample !== 'number') {
+          textCols.add(idx);
+        }
+      });
+      const matrix: unknown[][] =
+        headers.length > 0
+          ? [headers, ...rows.map(r => headers.map(h => r[h] ?? ''))]
+          : [];
+      const csv = toCsv(matrix, textCols);
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -767,6 +846,7 @@ export default function LDARReportsModal({
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } else {
+      const ws = XLSX.utils.json_to_sheet(rows);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Report');
       XLSX.writeFile(wb, `${title}.xlsx`);
@@ -861,7 +941,7 @@ export default function LDARReportsModal({
 
       setMediaProgress('Generating printable HTML Survey & Leak Details Report...');
       const scopeLabel = periodScope === 'year' ? `Calendar Year ${reportingYear}` : 'All Time';
-      const surveyCardsHtml = scopedSurveys
+      const surveyCardsHtml = completedScopedSurveys
         .map(s => {
           const facName = facMap.get(s.facility_id)?.name || 'Facility';
           const linkedLeaks = scopedLeaks.filter(

@@ -1,5 +1,5 @@
 /*
-  # LDAR history import fields (LeakTracker Pro and other outside systems)
+  # LDAR history import fields (external LDAR compliance systems)
 
   Gives every account a place to hold a full LDAR history brought over from
   another system, so it lands in the existing LDAR tables instead of in notes:

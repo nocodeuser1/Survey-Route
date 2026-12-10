@@ -97,21 +97,23 @@ export async function svgToPdfBlob(
         'image/png',
       );
     });
+    canvas.width = 0;
+    canvas.height = 0;
   } finally {
     URL.revokeObjectURL(url);
   }
 
   // 5. Wrap PNG in a single-page PDF.
+  // The source page is rendered at 2x scale (144 DPI), so sizing the PDF page
+  // to [pixelWidth / 2, pixelHeight / 2] PDF points (72 pt/in) preserves the
+  // true physical Letter/Ledger dimensions while keeping full 2x crispness.
   const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
   const pdfDoc = await PDFDocument.create();
-  // Use the pixel size as the page's PDF unit size (1 pt = 1 px). For
-  // letter-style PDFs this means a ~24" wide page at native 72dpi, but
-  // the on-screen / on-print rendering uses the embedded image's
-  // pixels directly and scales to the viewer's chosen size, so the
-  // result is crisp regardless of the abstract "page size".
-  const page = pdfDoc.addPage([pixelWidth, pixelHeight]);
+  const pageWidthPt = Math.max(72, Math.round(pixelWidth / 2));
+  const pageHeightPt = Math.max(72, Math.round(pixelHeight / 2));
+  const page = pdfDoc.addPage([pageWidthPt, pageHeightPt]);
   const pngImage = await pdfDoc.embedPng(pngBytes);
-  page.drawImage(pngImage, { x: 0, y: 0, width: pixelWidth, height: pixelHeight });
+  page.drawImage(pngImage, { x: 0, y: 0, width: pageWidthPt, height: pageHeightPt });
 
   const pdfBytes = await pdfDoc.save();
   return new Blob([pdfBytes as BlobPart], { type: 'application/pdf' });
@@ -160,13 +162,14 @@ function replaceForeignObjectsWithSvgText(clone: SVGSVGElement): void {
     // Word wrap based on the foreignObject width. 0.62 of font size is a
     // reasonable average glyph width for system-ui at semi-bold — slightly
     // generous so we don't overflow.
-    const charsPerLine = Math.max(6, Math.floor(w / (fontSize * 0.6)));
+    const charsPerLine = Math.max(6, Math.floor(w / (fontSize * 0.62)));
     const lines = wrapText(text, charsPerLine);
     const lineHeight = fontSize * 1.25;
     const totalTextHeight = lines.length * lineHeight;
-    // Vertical center within the foreignObject's height — same as the
-    // editor's flex-align-items-center div.
-    const firstLineBaseline = y + (h - totalTextHeight) / 2 + fontSize * 0.9;
+    // Vertical center within the foreignObject's height, clamped to top `y`
+    // so multi-line items never spill upward into the preceding item.
+    const topOffset = Math.max(0, (h - totalTextHeight) / 2);
+    const firstLineBaseline = y + topOffset + fontSize * 0.9;
 
     const isLeftAligned = textAlign !== 'center';
     const textX = isLeftAligned ? x : x + w / 2;
@@ -238,7 +241,7 @@ function extractFontStyle(inner: HTMLElement): {
  *  long single tokens (e.g. URLs) end up on their own line and may
  *  visually overflow the box, which matches the editor's CSS behavior
  *  with overflowWrap: break-word in practice for our short labels. */
-function wrapText(text: string, maxCharsPerLine: number): string[] {
+export function wrapText(text: string, maxCharsPerLine: number): string[] {
   const words = text.split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const lines: string[] = [];

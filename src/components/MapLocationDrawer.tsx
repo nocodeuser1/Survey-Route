@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Facility, LDARLeak, SPCCPlan } from '../lib/supabase';
 import { formatCardinalCoords } from '../utils/coordinates';
+import { getLdarPlanFileHref } from '../utils/ldar';
 import {
   BUCKET_SEVERITY_RANK,
   MAP_BUCKET_META,
@@ -635,10 +636,7 @@ function FocusedUnitView({
           ? (inspectionSummary.hasDraft ? 'Continue Inspection' : 'Add Inspection')
           : 'Inspect';
 
-  const pathPdfUrl =
-    selectedUnit.facility.ldar_observation_path_data?.annotated_pdf_url ||
-    selectedUnit.facility.ldar_site_plan_url ||
-    null;
+  const pathPdfUrl = getLdarPlanFileHref(selectedUnit.facility);
 
   const routeInfo = routeDayByFacilityId.get(selectedUnit.facility.id);
 

@@ -1,7 +1,7 @@
 /*
-  One-time clean-up after importing LeakTracker Pro history (Facilities,
+  One-time clean-up after importing legacy LDAR history (Facilities,
   Surveys, Leaks sheets). Safe to run more than once. Only touches
-  facilities the importer tagged with ldar_external_source = 'LeakTracker Pro'.
+  facilities the importer tagged with ldar_external_source = 'Legacy LDAR Import'.
 
   Needs migration 20261203150000_ldar_batch_facility_rollups.sql first
   (it adds the set-based roll-up functions used in steps 2 and 3).
@@ -10,20 +10,20 @@
   values actually change, so the whole script runs in seconds. If the SQL
   editor still times out, run the steps one at a time.
 
-  1. Survey frequency for pads that still have none, from the LeakTracker
+  1. Survey frequency for pads that still have none, from the imported
      regulation text (the OGI program wins; plain OOOOa = semi-annual).
      The importer already sets it (tightest cadence when several
-     LeakTracker records share a pad), so this only fills gaps and
+     imported records share a pad), so this only fills gaps and
      repairs active pads an earlier import made exempt (quarterly when
      the regulation text names no cadence). A record
-     LeakTracker lists as Deactivated makes the pad 'exempt' only when the
+     listed as Deactivated makes the pad 'exempt' only when the
      pad is sold in Survey Route; active pads keep a real cadence.
      Same rules as deriveLdarFrequency() in LDARImportModal.tsx.
   2. Recompute last survey / next due / window dates from the imported
      surveys (same rules as the ldar_surveys trigger).
   3. Recompute the open / DOR leak counters.
   4. A per-facility summary to eyeball.
-  5. LeakTracker sites still without a pad (needs migration
+  5. External sites still without a pad (needs migration
      20261203170000_ldar_external_facility_links.sql).
 */
 
@@ -41,7 +41,7 @@ WITH src AS (
       ), '')
     ) AS t
   FROM public.facilities f
-  WHERE f.ldar_external_source = 'LeakTracker Pro'
+  WHERE f.ldar_external_source = 'Legacy LDAR Import'
     AND (f.ldar_survey_frequency IS NULL
          -- active pads an earlier import wrongly made exempt
          OR (f.ldar_survey_frequency = 'exempt' AND f.status <> 'sold'))
@@ -80,12 +80,12 @@ WHERE f.id = m.id
 
 -- Step 2 ---------------------------------------------------------------------
 SELECT public._recompute_ldar_survey_dates_for(ARRAY(
-  SELECT id FROM public.facilities WHERE ldar_external_source = 'LeakTracker Pro'
+  SELECT id FROM public.facilities WHERE ldar_external_source = 'Legacy LDAR Import'
 ));
 
 -- Step 3 ---------------------------------------------------------------------
 SELECT public._recompute_ldar_leak_counts_for(ARRAY(
-  SELECT id FROM public.facilities WHERE ldar_external_source = 'LeakTracker Pro'
+  SELECT id FROM public.facilities WHERE ldar_external_source = 'Legacy LDAR Import'
 ));
 
 -- Step 4: summary ------------------------------------------------------------
@@ -113,14 +113,14 @@ LEFT JOIN (
   FROM public.ldar_leaks
   GROUP BY facility_id
 ) l ON l.facility_id = f.id
-WHERE f.ldar_external_source = 'LeakTracker Pro'
+WHERE f.ldar_external_source = 'Legacy LDAR Import'
 ORDER BY f.status, f.name;
 
--- Step 5: LeakTracker sites with no pad yet (their surveys and leaks were
+-- Step 5: External sites with no pad yet (their surveys and leaks were
 -- not imported). Match them in the importer, then re-run Surveys and Leaks.
 SELECT external_name, external_sub_facility, external_status, match_method,
        source_record->>'Survey Count' AS surveys, source_record->>'Leak Count' AS leaks
 FROM public.ldar_external_facility_links
-WHERE external_source = 'LeakTracker Pro'
+WHERE external_source = 'Legacy LDAR Import'
   AND facility_id IS NULL
 ORDER BY match_method, external_name;

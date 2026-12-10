@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Navigation, Trash2 } from 'lucide-react';
 import { supabase, type Facility } from '../lib/supabase';
+import { extractStoragePathFromPublicUrl } from '../utils/spccPlans';
 import LDARObservationPathEditor from './LDARObservationPathEditor';
 import LDARSourceSelector from './LDARSourceSelector';
 import { useAccount } from '../contexts/AccountContext';
@@ -63,7 +64,8 @@ export default function LDARObservationPathSection({
   const hasSpccPdf = !!facility.spcc_plan_url;
   const canOpen = hasLdarPdf || hasSpccPdf;
   const stopCount = facility.ldar_observation_path_data?.stops?.length ?? 0;
-  const hasExistingPath = stopCount > 0;
+  const hasExistingPath =
+    stopCount > 0 || Boolean(facility.ldar_observation_path_data?.annotated_pdf_url);
 
   const buttonLabel = hasExistingPath
     ? 'Open Walking Path Editor'
@@ -104,9 +106,7 @@ export default function LDARObservationPathSection({
       // clearing the JSON, but log it so we can debug.
       if (facility.ldar_observation_path_data?.annotated_pdf_url) {
         const rawAnnotatedUrl = facility.ldar_observation_path_data.annotated_pdf_url;
-        const extractedKey = decodeURIComponent(
-          rawAnnotatedUrl.replace(/^.*\/ldar-site-plans\//, '').split('?')[0].split('#')[0],
-        );
+        const extractedKey = extractStoragePathFromPublicUrl(rawAnnotatedUrl, 'ldar-site-plans');
         const keyToRemove = extractedKey || `${facility.id}/site-plan-annotated.pdf`;
         const { error: rmErr } = await supabase.storage
           .from('ldar-site-plans')
@@ -260,7 +260,7 @@ export default function LDARObservationPathSection({
           // source to choose from). Opens the picker over the editor; the
           // editor stays mounted underneath so cancelling loses nothing.
           onChangePage={
-            facility.spcc_plan_url
+            facility.spcc_plan_url && facility.ldar_site_plan_source_page != null
               ? () => {
                   setChangingPage(true);
                   setShowSourceSelector(true);
@@ -287,8 +287,19 @@ export default function LDARObservationPathSection({
               // for the wrong page, so clear it (auto-gen is gated on an empty
               // path) and let the editor regenerate on the chosen page.
               try {
+                const prevAnnotated = facility.ldar_observation_path_data?.annotated_pdf_url;
+                if (prevAnnotated) {
+                  const oldKey = extractStoragePathFromPublicUrl(prevAnnotated, 'ldar-site-plans');
+                  if (oldKey) {
+                    void supabase.storage.from('ldar-site-plans').remove([oldKey]).catch(() => {});
+                  }
+                }
                 const patch = { ldar_observation_path_data: null };
-                await supabase.from('facilities').update(patch).eq('id', facility.id);
+                const { error: clearErr } = await supabase
+                  .from('facilities')
+                  .update(patch)
+                  .eq('id', facility.id);
+                if (clearErr) throw clearErr;
                 Object.assign(facility, patch);
               } catch (err) {
                 console.error('Failed to clear path on page change:', err);

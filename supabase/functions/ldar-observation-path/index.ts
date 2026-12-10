@@ -301,11 +301,12 @@ function validatePath(raw: unknown): ValidatedPath {
   // fall back to the first stop so a stray value can't create an
   // orphaned segment.
   const firstStopNumber = stops[0].number;
-  const validStopNumbers = new Set(stops.map((s) => s.number));
+  // Final stop has no outgoing segment, so only stops[0 .. stops.length - 2] can own trailing waypoints.
+  const validOutgoingStopNumbers = new Set(stops.slice(0, -1).map((s) => s.number));
   const waypoints = (wpsIn as Array<Record<string, unknown>>)
     .map((w) => {
       const rawAfter = typeof w.afterStop === 'number' ? Math.round(w.afterStop) : firstStopNumber;
-      const afterStop = validStopNumbers.has(rawAfter) ? rawAfter : firstStopNumber;
+      const afterStop = validOutgoingStopNumbers.has(rawAfter) ? rawAfter : firstStopNumber;
       return {
         x: clamp01(w.x, 0.5),
         y: clamp01(w.y, 0.5),

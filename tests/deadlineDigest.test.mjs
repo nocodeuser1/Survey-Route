@@ -143,7 +143,7 @@ test('recipient filters: categories and team scope', () => {
     ldarEnabled: true,
   });
   assert.ok(!filterForRecipient(items, { receive_spcc_reminders: false }, null).some((i) => i.category === 'spcc_plan'));
-  const team1 = filterForRecipient(items, { notify_for_team_only: true }, '1');
+  const team1 = filterForRecipient(items, { notify_for_team_only: true, receive_ldar_reminders: true }, '1');
   assert.deepEqual([...new Set(team1.map((i) => i.facilityId))], ['a']);
 });
 
@@ -196,4 +196,15 @@ test('huge lists are capped so the email is not clipped', () => {
   assert.ok(html.includes(`${400 - MAX_ROWS_PER_SECTION} more not shown`));
   assert.ok(Buffer.byteLength(html) < 100_000, `email is ${Buffer.byteLength(html)} bytes`);
   assert.ok(html.includes('Manage these emails'));
+});
+
+test('LDAR items need the LDAR reminders opt-in; shut-in pads are skipped', () => {
+  const items = collectDeadlines({
+    facilities: [...facilities, { id: 'si', name: 'Shut-in Pad', status: 'shut_in', first_prod_date: '2026-10-03', ldar_next_survey_due: '2026-12-10' }],
+    ldarEnabled: true,
+  });
+  assert.ok(!items.some((i) => i.facilityId === 'si'));
+  assert.ok(!filterForRecipient(items, {}, null).some((i) => i.category === 'ldar'));
+  assert.ok(filterForRecipient(items, { receive_ldar_reminders: true }, null).some((i) => i.category === 'ldar'));
+  assert.ok(filterForRecipient(items, {}, null).some((i) => i.category === 'spcc_plan'));
 });
