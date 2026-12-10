@@ -1607,13 +1607,13 @@
     let advanceTimer = null;
     let settleUntil = 0;
     let selfCorrectCooldownUntil = 0;
+    let lastMoveWasAuto = false;
     let beatActivatedAt = Date.now();
 
     // Rock-solid iOS Safari + Chrome speech offset tracking (ZERO double-counting, ZERO cross-beat bleed)
     let liveSessionWords = [];     // full reconstructed words from current SpeechRecognition session
     let beatStartWordOffset = 0;   // index inside liveSessionWords where THIS beat started
     let bankedBeatWords = [];      // words banked from earlier recognition restarts on THIS beat
-    let recentGlobalWords = [];    // rolling last 30 words across beats (for self-correction only)
 
     // Per-idea/phrase completion state on the current beat
     let currentPhraseDone = [];    // boolean[] matching BEATS[beatIdx].display.length
@@ -1944,11 +1944,12 @@
       }).join('');
     }
 
-    function stepBeat(delta) {
+    function stepBeat(delta, isAuto = false) {
       const next = Math.max(0, Math.min(BEATS.length - 1, beatIdx + delta));
       if (next === beatIdx) return;
       beatIdx = next;
-      settleUntil = Date.now() + 900;
+      lastMoveWasAuto = Boolean(isAuto);
+      settleUntil = Date.now() + 1100;
       renderBeat(true);
     }
 
@@ -1956,8 +1957,9 @@
       if (beatIdx <= 0) return;
       cancelPendingAdvance(false);
       beatIdx = beatIdx - 1;
-      selfCorrectCooldownUntil = Date.now() + 4000;
-      settleUntil = Date.now() + 600;
+      lastMoveWasAuto = false;
+      selfCorrectCooldownUntil = Date.now() + 6000;
+      settleUntil = Date.now() + 700;
       renderBeat(true);
       if (Array.isArray(seedWords) && seedWords.length > 0) {
         bankedBeatWords = seedWords.slice(-16);
@@ -1967,7 +1969,8 @@
 
     function jumpToBeat(idx) {
       beatIdx = Math.max(0, Math.min(BEATS.length - 1, idx));
-      settleUntil = Date.now() + 900;
+      lastMoveWasAuto = false;
+      settleUntil = Date.now() + 1000;
       renderBeat(true);
       closeSheets();
     }
@@ -1978,9 +1981,9 @@
       currentPhraseDone = new Array(phraseCount).fill(false);
       currentPhraseSims = new Array(phraseCount).fill(0);
       beatActivatedAt = Date.now();
+      lastMoveWasAuto = false;
       bankedBeatWords = [];
       beatStartWordOffset = liveSessionWords.length;
-      recentGlobalWords = [];
       setAiMeaningMeter(0);
       renderWordsDOM();
       document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? `Ideas 0/${phraseCount}` : 'Loading AI…') : '';
@@ -2093,11 +2096,6 @@
             document.getElementById('heard-text').textContent = '“' + fullSessionStr.slice(-72) + '”';
           }
 
-          // Update rolling global tail (strictly for self-correction check)
-          if (newSessionWords.length > 0) {
-            recentGlobalWords = newSessionWords.slice(-28);
-          }
-
           // During the brief settle window right after a beat transition, advance beatStartWordOffset
           // past any tail words still arriving from the previous beat so ZERO prior words bleed in.
           if (Date.now() < settleUntil) {
@@ -2174,18 +2172,28 @@
       return bankedBeatWords.concat(liveSlice);
     }
 
-    function checkLexicalSelfCorrection() {
+    function canRunSelfCorrection() {
+      // ONLY allow self-correction right after an AI auto-advance (never override a manual tap!)
+      // and only within the first 12 seconds while 0 ideas on the new card have been covered.
+      if (!lastMoveWasAuto) return false;
       if (beatIdx <= 0 || Date.now() < selfCorrectCooldownUntil) return false;
-      // Only self-correct if none of the current beat's ideas have been checked off yet
+      if (Date.now() - beatActivatedAt > 12000) return false;
       if (currentPhraseDone.some(Boolean)) return false;
-      const recentWords = recentGlobalWords.slice(-14);
-      const recentTokens = normalizeTranscriptToTokens(recentWords.join(' '));
-      if (recentTokens.length < 5) return false;
+      return true;
+    }
 
-      const prevHits = countDistinctMatchesInText(recentTokens, BEATS[beatIdx - 1].text);
-      const currHits = countDistinctMatchesInText(recentTokens, BEATS[beatIdx].text);
-      if (prevHits >= 4 && prevHits >= currHits + 3) {
-        selfCorrectToPreviousBeat(recentWords);
+    function checkLexicalSelfCorrection() {
+      if (!canRunSelfCorrection()) return false;
+      // Strictly inspect ONLY brand-new words spoken AFTER arriving on this card (never prior card tail!)
+      const freshWords = getCurrentBeatWords();
+      if (freshWords.length < 6) return false;
+      const freshTokens = normalizeTranscriptToTokens(freshWords.slice(-14).join(' '));
+      if (freshTokens.length < 6) return false;
+
+      const prevHits = countDistinctMatchesInText(freshTokens, BEATS[beatIdx - 1].text);
+      const currHits = countDistinctMatchesInText(freshTokens, BEATS[beatIdx].text);
+      if (prevHits >= 5 && prevHits >= currHits + 4) {
+        selfCorrectToPreviousBeat(freshWords);
         return true;
       }
       return false;
@@ -2246,19 +2254,16 @@
         const latestVec = await embedText(latestWindowStr);
         if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused) return;
 
-        // A. AI SELF-CORRECTION CHECK (only if 0 ideas on current beat have been covered yet)
-        const doneBefore = currentPhraseDone.filter(Boolean).length;
+        // A. AI SELF-CORRECTION CHECK (strictly after an auto-advance, using ONLY fresh words on this card)
         if (
-          capturedBeat > 0 &&
-          doneBefore === 0 &&
-          Date.now() >= selfCorrectCooldownUntil &&
-          beatWords.length >= 6 &&
+          canRunSelfCorrection() &&
+          beatWords.length >= 7 &&
           beatWords.length < Math.floor(currentWordCount * 0.50) &&
           beatEmbeddings[capturedBeat - 1]?.full
         ) {
           const simPrev = dotProduct(latestVec, beatEmbeddings[capturedBeat - 1].full);
           const simCurr = dotProduct(latestVec, currEmb.full);
-          if (simPrev >= 0.60 && simPrev > simCurr + 0.14) {
+          if (simPrev >= 0.72 && simPrev > simCurr + 0.22) {
             selfCorrectToPreviousBeat(beatWords.slice(-14));
             return;
           }
@@ -2373,7 +2378,7 @@
         wrap.classList.remove('show');
         card.classList.remove('advancing');
         if (voiceEnabled && !voicePaused && beatIdx < BEATS.length - 1) {
-          stepBeat(1);
+          stepBeat(1, true);
         }
       }, delayMs);
     }
