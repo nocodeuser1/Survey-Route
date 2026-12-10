@@ -1219,35 +1219,71 @@
     ]);
 
     const PHONETIC_ALIASES = {
-      ldar: ['ldar','elder','lidar','l','d','a','r','dar','eldar','alder','el'],
-      spcc: ['spcc','spc','s','p','c'],
-      baber: ['baber','babers','baylor','favor','barber','baker','beaver','paper'],
+      ldar: ['ldar','elder','lidar','eldar','alder'],
+      spcc: ['spcc','spc'],
+      baber: ['baber','babers','baylor','barber','baker','beaver'],
       camino: ['camino','kamino','comino','caminos','kaminos'],
-      ogi: ['ogi','o','g','i','og','oggy','augie'],
-      avo: ['avo','a','v','o','aveo','ava'],
+      ogi: ['ogi','oggy','augie'],
+      avo: ['avo','aveo','ava'],
       quad: ['quad','quads','claude','squad','kwad'],
-      ob: ['ob','o','b','oooob','obe','oh','bee'],
-      oa: ['oa','o','a','ooooa','oh','ay'],
-      oooob: ['oooob','quad','ob','o','b'],
-      ooooa: ['ooooa','quad','oa','o','a'],
+      ob: ['ob','oooob','obe'],
+      oa: ['oa','ooooa'],
       cedri: ['cedri','cedric','sedri','sentry','cedary','cedar'],
-      saas: ['saas','sass','sas','s','software','sauce'],
-      po: ['po','p','o','purchase','order'],
-      csv: ['csv','c','s','v'],
-      pdf: ['pdf','p','d','f'],
-      ir: ['ir','i','r','infrared'],
-      epa: ['epa','e','p','a'],
-      it: ['it','i','t'],
-      '2017': ['2017','twenty','seventeen'],
-      '2026': ['2026','twenty','six'],
+      saas: ['saas','sass','sas'],
+      po: ['po','purchaseorder'],
+      csv: ['csv'],
+      pdf: ['pdf'],
+      ir: ['ir','infrared'],
+      epa: ['epa'],
+      it: ['it'],
+      '2017': ['2017','seventeen'],
+      '2026': ['2026','twentysix'],
       '30': ['30','thirty'],
       '100': ['100','hundred'],
-      '25': ['25','twenty','five'],
-      '245': ['245','two','hundred','forty','five'],
-      '541': ['541','five','hundred','forty','one'],
-      '2491': ['2491','two','thousand','four','hundred','ninety','one'],
-      '3600': ['3600','three','thousand','six','hundred','thirty','six'],
+      '25': ['25','twentyfive'],
+      '245': ['245','fortyfive'],
+      '541': ['541','fortyone'],
+      '2491': ['2491','ninetyone'],
+      '3600': ['3600','thirtysix'],
     };
+
+    // Normalize spelled-out acronyms & multi-word phrases BEFORE splitting into tokens.
+    // This prevents single letters ("a", "i", "oh") in casual speech from ever false-matching acronyms.
+    function normalizeTranscriptToTokens(rawText) {
+      let t = ' ' + (rawText || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ') + ' ';
+      const phraseRules = [
+        [/\bl\s+d\s+a\s+r\b/g, ' ldar '],
+        [/\bel\s+dar\b/g, ' ldar '],
+        [/\bl\s+dar\b/g, ' ldar '],
+        [/\bs\s+p\s+c\s+c\b/g, ' spcc '],
+        [/\bs\s+p\s+c\b/g, ' spcc '],
+        [/\bo\s+g\s+i\b/g, ' ogi '],
+        [/\ba\s+v\s+o\b/g, ' avo '],
+        [/\bquad\s+o\s+b\b/g, ' quad ob '],
+        [/\bquad\s+oh\s+b\b/g, ' quad ob '],
+        [/\bquad\s+oh\s+bee\b/g, ' quad ob '],
+        [/\bquad\s+o\s+a\b/g, ' quad oa '],
+        [/\bquad\s+oh\s+a\b/g, ' quad oa '],
+        [/\bp\s+o\b/g, ' po '],
+        [/\bpurchase\s+order\b/g, ' po '],
+        [/\bc\s+s\s+v\b/g, ' csv '],
+        [/\bp\s+d\s+f\b/g, ' pdf '],
+        [/\bi\s+r\b/g, ' ir '],
+        [/\be\s+p\s+a\b/g, ' epa '],
+        [/\bi\s+t\b/g, ' it '],
+        [/\bsub\s+part\b/g, ' subpart '],
+        [/\bdown\s+time\b/g, ' downtime '],
+        [/\bwork\s+space\b/g, ' workspace '],
+        [/\bwork\s+books?\b/g, ' workbooks '],
+        [/\bspread\s+sheets?\b/g, ' spreadsheets '],
+        [/\blog\s+ins?\b/g, ' logins '],
+        [/\bset\s+up\b/g, ' setup '],
+      ];
+      for (const [rx, rep] of phraseRules) {
+        t = t.replace(rx, rep);
+      }
+      return t.trim().split(/\s+/).filter(Boolean);
+    }
 
     function cleanWord(raw) {
       return (raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1255,11 +1291,14 @@
 
     function wordsMatch(scriptNorm, spokenNorm) {
       if (!scriptNorm || !spokenNorm) return false;
+      // Ignore bare 1-letter words in casual speech so "a" / "I" never match acronyms
+      if (spokenNorm.length < 2) return false;
       if (scriptNorm === spokenNorm) return true;
-      if (scriptNorm.length >= 4 && spokenNorm.length >= 4) {
-        if (scriptNorm.startsWith(spokenNorm.slice(0, 4)) && Math.abs(scriptNorm.length - spokenNorm.length) <= 3) return true;
-        if (spokenNorm.startsWith(scriptNorm.slice(0, 4)) && Math.abs(scriptNorm.length - spokenNorm.length) <= 3) return true;
-      }
+      // Exact singular/plural match (e.g. pad/pads, site/sites, Camino/Camino's)
+      if (scriptNorm.length >= 3 && (spokenNorm === scriptNorm + 's' || scriptNorm === spokenNorm + 's')) return true;
+      if (scriptNorm.length >= 4 && (spokenNorm === scriptNorm + 'es' || scriptNorm === spokenNorm + 'es')) return true;
+      // Hyphenated word suffix (e.g. newvendor -> vendor)
+      if (spokenNorm.length >= 4 && scriptNorm.endsWith(spokenNorm)) return true;
       const aliases = PHONETIC_ALIASES[scriptNorm];
       if (aliases && aliases.includes(spokenNorm)) return true;
       return false;
@@ -1295,7 +1334,9 @@
     let voicePaused = false;
     let recognition = null;
     let wakeLock = null;
-    let currentWords = [];       // { raw, norm, isContent }
+    let currentWords = [];       // { raw, norm, isNoun }
+    let currentNounIndices = []; // ordered indices in currentWords where isNoun === true
+    let nounCursor = 0;          // sequential pointer into currentNounIndices
     let matchedSet = new Set();  // indices matched on current line
     let furthestIdx = -1;
     let lastSpeechAt = 0;
@@ -1303,7 +1344,8 @@
     let advanceTimer = null;
     let advanceLockedUntil = 0;
     let beatActivatedAt = Date.now();
-    let seenTranscriptPrefixLen = 0;
+    let processedFinalResultIdx = -1;
+    let lastProcessedInterimText = '';
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -1430,17 +1472,23 @@
       const nextBeat = beatIdx < BEATS.length - 1 ? BEATS[beatIdx + 1] : null;
       const nextChangesScreen = nextBeat ? screenSignature(beat.screen) !== screenSignature(nextBeat.screen) : false;
 
-      // Prepare words for live highlighting (tag key anchor nouns for noun-only voice tracking)
+      // Prepare words for live highlighting (tag key anchor nouns for sequential noun-only voice tracking)
       const nounList = (beat.nouns || []).map((n) => cleanWord(n)).filter(Boolean);
       currentWords = beat.text.split(/\s+/).map((raw) => {
         const norm = cleanWord(raw);
         const isNoun = nounList.some((n) => norm === n || norm === n + 's' || (n.length >= 4 && norm.endsWith(n)));
         return { raw, norm, isNoun };
       });
+      currentNounIndices = [];
+      currentWords.forEach((w, idx) => {
+        if (w.isNoun) currentNounIndices.push(idx);
+      });
+      nounCursor = 0;
       matchedSet = new Set();
       furthestIdx = -1;
       beatActivatedAt = Date.now();
       lastSpeechAt = 0;
+      lastProcessedInterimText = '';
 
       // Top status & progress
       document.getElementById('pc-screen-label').textContent = beat.pcLabel;
@@ -1584,11 +1632,13 @@
 
     function resetCurrentLine() {
       cancelPendingAdvance(false);
+      nounCursor = 0;
       matchedSet = new Set();
       furthestIdx = -1;
       beatActivatedAt = Date.now();
+      lastProcessedInterimText = '';
       renderWordsDOM();
-      const nounTotal = currentWords.filter((w) => w.isNoun).length;
+      const nounTotal = currentNounIndices.length;
       document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? `Nouns: 0/${nounTotal}` : '';
       showToast('Line reset');
     }
@@ -1670,21 +1720,44 @@
         recognition.lang = 'en-US';
         recognition.maxAlternatives = 2;
 
+        processedFinalResultIdx = -1;
+        lastProcessedInterimText = '';
+
         recognition.onresult = (event) => {
           if (!voiceEnabled || voicePaused) return;
           if (Date.now() < advanceLockedUntil) return;
 
-          // Collect the most recent spoken text from this recognition burst
-          let recentChunk = '';
-          const startIdx = Math.max(0, event.resultIndex - 1);
-          for (let i = startIdx; i < event.results.length; i++) {
-            recentChunk += ' ' + (event.results[i][0]?.transcript || '');
+          // Process ONLY fresh speech from this recognition event (never replay older finalized chatter)
+          let freshChunk = '';
+          let latestDisplay = '';
+          for (let i = Math.max(event.resultIndex, processedFinalResultIdx + 1); i < event.results.length; i++) {
+            const res = event.results[i];
+            const text = (res[0]?.transcript || '').trim();
+            if (!text) continue;
+            latestDisplay = text;
+            if (res.isFinal) {
+              freshChunk += ' ' + text;
+              processedFinalResultIdx = i;
+              lastProcessedInterimText = '';
+            } else {
+              // For interim results, only feed newly appended words so earlier words aren't re-matched
+              const prev = lastProcessedInterimText;
+              if (text.length > prev.length && text.startsWith(prev)) {
+                freshChunk += ' ' + text.slice(prev.length);
+              } else {
+                freshChunk += ' ' + text;
+              }
+              lastProcessedInterimText = text;
+            }
           }
-          const trimmed = recentChunk.trim();
+
+          if (latestDisplay) {
+            document.getElementById('heard-text').textContent = '“' + latestDisplay.slice(-72) + '”';
+          }
+          const trimmed = freshChunk.trim();
           if (!trimmed) return;
 
           lastSpeechAt = Date.now();
-          document.getElementById('heard-text').textContent = '“' + trimmed.slice(-72) + '”';
           processSpokenChunk(trimmed);
         };
 
@@ -1723,22 +1796,23 @@
     }
 
     function processSpokenChunk(transcript) {
-      const spokenTokens = transcript
-        .split(/\s+/)
-        .map(cleanWord)
-        .filter(Boolean);
+      const spokenTokens = normalizeTranscriptToTokens(transcript);
+      if (spokenTokens.length === 0 || currentNounIndices.length === 0) return;
 
-      if (spokenTokens.length === 0 || currentWords.length === 0) return;
-
-      // Noun-only tracking: only match the line's key anchor nouns so you can speak
-      // naturally in your own words without getting stuck on filler words.
+      // STRICT SEQUENTIAL NOUN TRACKING:
+      // Only match the next upcoming noun (or allow skipping at most 1 missed noun).
+      // That way casual off-script conversation never accidentally accumulates matches
+      // out of order, while reading/paraphrasing the line from start to finish glides smoothly.
       let changed = false;
       for (const tok of spokenTokens) {
-        for (let i = 0; i < currentWords.length; i++) {
-          if (!currentWords[i].isNoun || matchedSet.has(i)) continue;
-          if (wordsMatch(currentWords[i].norm, tok)) {
-            matchedSet.add(i);
-            if (i > furthestIdx) furthestIdx = i;
+        if (nounCursor >= currentNounIndices.length) break;
+        const maxLookahead = Math.min(currentNounIndices.length - 1, nounCursor + 1);
+        for (let k = nounCursor; k <= maxLookahead; k++) {
+          const wordIdx = currentNounIndices[k];
+          if (wordsMatch(currentWords[wordIdx].norm, tok)) {
+            matchedSet.add(wordIdx);
+            if (wordIdx > furthestIdx) furthestIdx = wordIdx;
+            nounCursor = k + 1;
             changed = true;
             break;
           }
@@ -1753,48 +1827,44 @@
     }
 
     function getLineCompletionStats() {
-      const nounIndices = [];
-      for (let i = 0; i < currentWords.length; i++) {
-        if (currentWords[i].isNoun) nounIndices.push(i);
-      }
-      const totalNouns = Math.max(1, nounIndices.length);
+      const totalNouns = Math.max(1, currentNounIndices.length);
       let matchedNouns = 0;
-      for (const idx of nounIndices) {
-        if (matchedSet.has(idx)) {
-          matchedNouns++;
-        }
+      for (const idx of currentNounIndices) {
+        if (matchedSet.has(idx)) matchedNouns++;
       }
       const coverage = matchedNouns / totalNouns;
-      const lastTwoNouns = nounIndices.slice(-2);
-      const reachedEnd = lastTwoNouns.some((idx) => matchedSet.has(idx));
-      return { coverage, reachedEnd, matchedNouns, totalNouns };
+      const lastNounIdx = currentNounIndices[currentNounIndices.length - 1];
+      const secondLastNounIdx = currentNounIndices.length >= 2 ? currentNounIndices[currentNounIndices.length - 2] : lastNounIdx;
+      const hitFinalNoun = lastNounIdx !== undefined && matchedSet.has(lastNounIdx);
+      const hitNearEnd = secondLastNounIdx !== undefined && matchedSet.has(secondLastNounIdx);
+      return { coverage, hitFinalNoun, hitNearEnd, matchedNouns, totalNouns };
     }
 
     function evaluateCompletion() {
       if (beatIdx >= BEATS.length - 1) return; // Don't auto-advance past final Q&A beat
       if (advanceTimer) return;
-      if (Date.now() - beatActivatedAt < 1600) return; // Minimum read time guard
+      if (Date.now() - beatActivatedAt < 2000) return; // Minimum read time guard
 
-      const { coverage, reachedEnd, matchedNouns, totalNouns } = getLineCompletionStats();
+      const { coverage, hitFinalNoun, hitNearEnd, matchedNouns, totalNouns } = getLineCompletionStats();
       document.getElementById('match-pct').textContent = `Nouns: ${matchedNouns}/${totalNouns}`;
 
-      // Condition A: Hit at least 50% of the line's key nouns AND reached one of the last 2 key nouns
-      if (reachedEnd && coverage >= 0.50) {
-        scheduleAutoAdvance(750);
+      // Condition A: Walked sequentially through >= 65% of the line's nouns AND explicitly spoke the FINAL noun
+      if (hitFinalNoun && coverage >= 0.65) {
+        scheduleAutoAdvance(850);
         return;
       }
 
-      // Condition B: Hit at least 65% of the line's key nouns (paraphrased ending) -> brief 1.1s pause
-      if (coverage >= 0.65) {
+      // Condition B: Walked sequentially through >= 75% of the line's nouns AND hit the second-to-last noun -> wait 1.2s pause
+      if (hitNearEnd && coverage >= 0.75) {
         window.clearTimeout(silenceCheckTimer);
         silenceCheckTimer = window.setTimeout(() => {
           if (!voiceEnabled || voicePaused || advanceTimer) return;
           const idleMs = Date.now() - lastSpeechAt;
           const stats = getLineCompletionStats();
-          if (idleMs >= 1000 && stats.coverage >= 0.65) {
-            scheduleAutoAdvance(700);
+          if (idleMs >= 1100 && stats.hitNearEnd && stats.coverage >= 0.75) {
+            scheduleAutoAdvance(800);
           }
-        }, 1150);
+        }, 1250);
       }
     }
 
