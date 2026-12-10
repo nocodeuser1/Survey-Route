@@ -1,11 +1,20 @@
 import { useState, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  Building2,
+  Users,
+  AlertCircle,
+  CheckCircle,
+  Mail,
+  UserPlus,
+  X,
+  RefreshCw,
+  Shield,
+  Trash2,
+  ArrowRight,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { Building2, Users, AlertCircle, CheckCircle, Mail, UserPlus, X, RefreshCw, Shield, Trash2 } from 'lucide-react';
-import { useAccount } from '../contexts/AccountContext';
 import { useAuth } from '../contexts/AuthContext';
-import StripeProductConfig from './StripeProductConfig';
-import CompanyNotificationSettings from './CompanyNotificationSettings';
-import { isInvitationExpired } from '../utils/invitationStatus';
 
 interface AgencySettingsProps {
   agency: {
@@ -17,27 +26,6 @@ interface AgencySettingsProps {
   onUpdate: () => void;
 }
 
-interface User {
-  id: string;
-  email: string;
-  full_name: string | null;
-  is_agency_owner: boolean;
-  auth_user_id: string | null;
-  accounts: { account_name: string; role: string }[];
-}
-
-interface Invitation {
-  id: string;
-  email: string;
-  role: string;
-  account_id: string;
-  account_name?: string;
-  status: string;
-  created_at: string;
-  expires_at: string;
-  token: string;
-}
-
 interface CoOwner {
   user_id: string;
   email: string;
@@ -47,14 +35,21 @@ interface CoOwner {
 }
 
 export default function AgencySettings({ agency, onClose, onUpdate }: AgencySettingsProps) {
-  const { currentAccount } = useAccount();
   const { user: authUser } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
   const isPrimaryOwner =
     !!authUser?.email &&
     authUser.email.toLowerCase() === agency.owner_email.toLowerCase();
-  const [activeTab, setActiveTab] = useState<
-    'users' | 'coOwners' | 'stripe' | 'rename' | 'transfer' | 'notifications'
-  >('users');
+
+  const [activeTab, setActiveTab] = useState<'general' | 'coOwners'>('general');
+
+  // Rename state
+  const [newAgencyName, setNewAgencyName] = useState(agency.name);
+  const [renameLoading, setRenameLoading] = useState(false);
+  const [renameError, setRenameError] = useState('');
+  const [renameSuccess, setRenameSuccess] = useState('');
 
   // Co-owners state
   const [coOwners, setCoOwners] = useState<CoOwner[]>([]);
@@ -64,40 +59,18 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
   const [newCoOwnerEmail, setNewCoOwnerEmail] = useState('');
   const [addingCoOwner, setAddingCoOwner] = useState(false);
   const [removingCoOwnerId, setRemovingCoOwnerId] = useState<string | null>(null);
-
-  const [users, setUsers] = useState<User[]>([]);
-  const [invitations, setInvitations] = useState<Invitation[]>([]);
-  const [loadingUsers, setLoadingUsers] = useState(false);
-  const [newAgencyName, setNewAgencyName] = useState(agency.name);
-  const [renameLoading, setRenameLoading] = useState(false);
-  const [renameError, setRenameError] = useState('');
-  const [renameSuccess, setRenameSuccess] = useState('');
-
-  const [newOwnerEmail, setNewOwnerEmail] = useState('');
-  const [confirmEmail, setConfirmEmail] = useState('');
-  const [transferLoading, setTransferLoading] = useState(false);
-  const [transferError, setTransferError] = useState('');
-  const [transferSuccess, setTransferSuccess] = useState('');
-
-  // Add user states
-  const [showAddUserModal, setShowAddUserModal] = useState(false);
-  const [newUserEmail, setNewUserEmail] = useState('');
-  const [newUserRole, setNewUserRole] = useState<'account_admin' | 'user'>('user');
-  const [selectedAccountForUser, setSelectedAccountForUser] = useState('');
-  const [accountsList, setAccountsList] = useState<{ id: string; account_name: string }[]>([]);
-  const [addingUser, setAddingUser] = useState(false);
-  const [addUserError, setAddUserError] = useState('');
-  const [addUserSuccess, setAddUserSuccess] = useState('');
+  const [confirmRemoveCoOwner, setConfirmRemoveCoOwner] = useState<CoOwner | null>(null);
 
   useEffect(() => {
-    if (activeTab === 'users') {
-      loadAllUsers();
-      loadAccountsList();
-      loadInvitations();
-    } else if (activeTab === 'coOwners') {
-      loadCoOwners();
+    setNewAgencyName(agency.name);
+  }, [agency.name]);
+
+  useEffect(() => {
+    if (activeTab === 'coOwners' && isPrimaryOwner) {
+      void loadCoOwners();
     }
-  }, [activeTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, isPrimaryOwner]);
 
   async function loadCoOwners() {
     setCoOwnersLoading(true);
@@ -114,7 +87,7 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
           full_name: c.full_name,
           granted_at: c.granted_at,
           last_sign_in_at: c.last_sign_in_at ?? null,
-        }))
+        })),
       );
     } catch (err: any) {
       setCoOwnersError(err.message || 'Failed to load co-owners');
@@ -124,7 +97,7 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
   }
 
   async function handleAddCoOwner() {
-    const emailTrimmed = newCoOwnerEmail.trim();
+    const emailTrimmed = newCoOwnerEmail.trim().toLowerCase();
     if (!emailTrimmed) {
       setCoOwnersError('Enter an email address');
       return;
@@ -147,7 +120,8 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
       setCoOwnersSuccess(`${emailTrimmed} added as co-owner`);
       setNewCoOwnerEmail('');
       await loadCoOwners();
-      setTimeout(() => setCoOwnersSuccess(''), 3000);
+      onUpdate();
+      setTimeout(() => setCoOwnersSuccess(''), 3500);
     } catch (err: any) {
       setCoOwnersError(err.message || 'Failed to add co-owner');
     } finally {
@@ -155,21 +129,22 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
     }
   }
 
-  async function handleRemoveCoOwner(userId: string, email: string) {
-    if (!confirm(`Remove ${email} as co-owner of this agency? They will lose access to all accounts under it.`)) {
-      return;
-    }
-    setRemovingCoOwnerId(userId);
+  async function handleConfirmRemoveCoOwner() {
+    if (!confirmRemoveCoOwner) return;
+    const target = confirmRemoveCoOwner;
+    setRemovingCoOwnerId(target.user_id);
     setCoOwnersError('');
     try {
       const { error } = await supabase.rpc('remove_agency_co_owner', {
         target_agency_id: agency.id,
-        target_user_id: userId,
+        target_user_id: target.user_id,
       });
       if (error) throw error;
-      setCoOwnersSuccess(`${email} removed as co-owner`);
+      setConfirmRemoveCoOwner(null);
+      setCoOwnersSuccess(`${target.email} removed as co-owner`);
       await loadCoOwners();
-      setTimeout(() => setCoOwnersSuccess(''), 3000);
+      onUpdate();
+      setTimeout(() => setCoOwnersSuccess(''), 3500);
     } catch (err: any) {
       setCoOwnersError(err.message || 'Failed to remove co-owner');
     } finally {
@@ -177,305 +152,14 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
     }
   }
 
-  const loadAllUsers = async () => {
-    if (!agency) return;
-
-    setLoadingUsers(true);
-    try {
-      const { data: accountsData } = await supabase
-        .from('accounts')
-        .select('id')
-        .eq('agency_id', agency.id);
-
-      if (!accountsData) return;
-
-      const accountIds = accountsData.map(a => a.id);
-
-      const { data: accountUsersData } = await supabase
-        .from('account_users')
-        .select(`
-          user_id,
-          role,
-          account:accounts(id, account_name)
-        `)
-        .in('account_id', accountIds);
-
-      const userIds = Array.from(new Set(accountUsersData?.map(au => au.user_id) || []));
-
-      const { data: usersData } = await supabase
-        .from('users')
-        .select('*')
-        .in('id', userIds);
-
-      const usersWithAccounts = (usersData || []).map(user => ({
-        ...user,
-        accounts: (accountUsersData || [])
-          .filter(au => au.user_id === user.id)
-          .map(au => ({
-            account_name: (au.account as any)?.account_name || 'Unknown',
-            role: au.role
-          }))
-      }));
-
-      setUsers(usersWithAccounts);
-    } catch (err) {
-      console.error('Error loading users:', err);
-    } finally {
-      setLoadingUsers(false);
-    }
-  };
-
-  const loadAccountsList = async () => {
-    if (!agency) return;
-
-    try {
-      const { data: accountsData } = await supabase
-        .from('accounts')
-        .select('id, account_name')
-        .eq('agency_id', agency.id)
-        .order('account_name');
-
-      setAccountsList(accountsData || []);
-    } catch (err) {
-      console.error('Error loading accounts list:', err);
-    }
-  };
-
-  const loadInvitations = async () => {
-    if (!agency) return;
-
-    try {
-      const { data: accountsData } = await supabase
-        .from('accounts')
-        .select('id, account_name')
-        .eq('agency_id', agency.id);
-
-      if (!accountsData) return;
-
-      const accountIds = accountsData.map(a => a.id);
-
-      const { data: invitationsData } = await supabase
-        .from('user_invitations')
-        .select('*')
-        .in('account_id', accountIds)
-        .eq('status', 'pending')
-        .order('created_at', { ascending: false });
-
-      const invitationsWithAccountName = (invitationsData || []).map(inv => ({
-        ...inv,
-        account_name: accountsData.find(a => a.id === inv.account_id)?.account_name || 'Unknown'
-      }));
-
-      setInvitations(invitationsWithAccountName);
-    } catch (err) {
-      console.error('Error loading invitations:', err);
-    }
-  };
-
-  const handleAddUser = async () => {
-    if (!newUserEmail || !selectedAccountForUser) {
-      setAddUserError('Please provide email and select an account');
-      return;
-    }
-
-    const normalizedEmail = newUserEmail.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
-      setAddUserError('Please enter a valid email address');
-      return;
-    }
-
-    setAddingUser(true);
-    setAddUserError('');
-    setAddUserSuccess('');
-
-    try {
-      const { data: { user: currentUser } } = await supabase.auth.getUser();
-      if (!currentUser) throw new Error('Not authenticated');
-
-      const { data: currentUserData } = await supabase
-        .from('users')
-        .select('id')
-        .eq('auth_user_id', currentUser.id)
-        .single();
-
-      if (!currentUserData) throw new Error('User profile not found');
-
-      const { data: preparation, error: preparationError } = await supabase.rpc(
-        'prepare_email_for_invitation',
-        { target_email: normalizedEmail, target_account_id: selectedAccountForUser },
-      );
-      if (preparationError) throw preparationError;
-      if (!preparation?.can_invite) {
-        throw new Error(preparation?.message || 'This user already belongs to the selected account');
-      }
-
-      const { data: pendingInvitation } = await supabase
-        .from('user_invitations')
-        .select('id')
-        .eq('account_id', selectedAccountForUser)
-        .eq('email', normalizedEmail)
-        .eq('status', 'pending')
-        .maybeSingle();
-
-      if (pendingInvitation) {
-        throw new Error('An invitation for this email is already pending. Resend or revoke it instead.');
-      }
-
-      // Generate invitation token
-      const token = crypto.randomUUID();
-
-      // Create invitation
-      const { error: inviteError } = await supabase
-        .from('user_invitations')
-        .insert({
-          email: normalizedEmail,
-          account_id: selectedAccountForUser,
-          role: newUserRole,
-          temporary_password: `${crypto.randomUUID()}${crypto.randomUUID()}`,
-          invited_by: currentUserData.id,
-          token: token,
-          status: 'pending',
-          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-        });
-
-      if (inviteError) throw inviteError;
-
-      // Send invitation email
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session?.access_token) {
-        setAddUserError('The invitation was created, but your session expired before the email could be sent. Sign in again and use Resend.');
-      } else {
-        const response = await fetch(
-          `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-invite-email`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${session.access_token}`,
-              'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY,
-            },
-            body: JSON.stringify({ inviteToken: token }),
-          },
-        );
-
-        if (!response.ok) {
-          console.error('Invitation created but email failed:', await response.json().catch(() => null));
-          setAddUserError('The invitation was created, but the email could not be sent. Use Resend from the pending invitations list.');
-        } else {
-          setAddUserSuccess(`Invitation sent to ${newUserEmail}`);
-        }
-      }
-
-      setShowAddUserModal(false);
-      setNewUserEmail('');
-      setNewUserRole('user');
-      setSelectedAccountForUser('');
-      await loadInvitations();
-
-      setTimeout(() => {
-        setAddUserSuccess('');
-      }, 2000);
-    } catch (err: any) {
-      console.error('Error adding user:', err);
-      setAddUserError(err.message || 'Failed to invite user');
-    } finally {
-      setAddingUser(false);
-    }
-  };
-
-  const handleResendInvitation = async (invitation: Invitation) => {
-    try {
-      const { data: { user: currentUser } } = await supabase.auth.getUser();
-      if (!currentUser) throw new Error('Not authenticated');
-
-      const wasExpired = isInvitationExpired(invitation);
-      let invitationToSend = invitation;
-
-      if (wasExpired) {
-        const { data: renewResult, error: renewError } = await supabase
-          .rpc('renew_invitation', {
-            invitation_id: invitation.id,
-            days_to_extend: 7,
-          });
-
-        if (renewError) throw renewError;
-        if (!renewResult?.success) {
-          throw new Error(renewResult?.error || 'Failed to renew invitation');
-        }
-
-        const { data: renewedInvitation, error: reloadError } = await supabase
-          .from('user_invitations')
-          .select('id, email, role, account_id, status, created_at, expires_at, token')
-          .eq('id', invitation.id)
-          .single();
-
-        if (reloadError || !renewedInvitation) {
-          throw reloadError || new Error('Failed to reload renewed invitation');
-        }
-        invitationToSend = { ...invitation, ...renewedInvitation };
-      }
-
-      const { data: { session } } = await supabase.auth.getSession();
-
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-invite-email`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${session?.access_token}`,
-            'apikey': import.meta.env.VITE_SUPABASE_ANON_KEY,
-          },
-          body: JSON.stringify({
-            inviteToken: invitationToSend.token,
-          }),
-        }
-      );
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        console.error('Failed to send email:', errorData);
-        throw new Error(errorData?.error || 'Failed to send invitation email');
-      }
-
-      setAddUserSuccess(wasExpired
-        ? `Invitation renewed and sent to ${invitation.email}`
-        : `Invitation resent to ${invitation.email}`);
-      setTimeout(() => setAddUserSuccess(''), 3000);
-      await loadInvitations();
-    } catch (err: any) {
-      setAddUserError(err.message || 'Failed to resend invitation');
-      setTimeout(() => setAddUserError(''), 5000);
-    }
-  };
-
-  const handleRevokeInvitation = async (invitationId: string) => {
-    if (!confirm('Are you sure you want to revoke this invitation?')) return;
-
-    try {
-      const { error } = await supabase
-        .from('user_invitations')
-        .update({ status: 'revoked' })
-        .eq('id', invitationId);
-
-      if (error) throw error;
-
-      setInvitations(prev => prev.filter(inv => inv.id !== invitationId));
-      setAddUserSuccess('Invitation revoked successfully');
-      setTimeout(() => setAddUserSuccess(''), 3000);
-    } catch (err: any) {
-      setAddUserError(err.message || 'Failed to revoke invitation');
-      setTimeout(() => setAddUserError(''), 5000);
-    }
-  };
-
-  const handleRename = async () => {
-    if (!newAgencyName.trim()) {
+  async function handleRename() {
+    const trimmed = newAgencyName.trim();
+    if (!trimmed) {
       setRenameError('Agency name cannot be empty');
       return;
     }
 
-    if (newAgencyName === agency.name) {
+    if (trimmed === agency.name) {
       setRenameError('New name must be different from current name');
       return;
     }
@@ -487,92 +171,40 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
     try {
       const { error } = await supabase
         .from('agencies')
-        .update({ name: newAgencyName.trim() })
+        .update({ name: trimmed })
         .eq('id', agency.id);
 
       if (error) throw error;
 
-      setRenameSuccess('Agency name updated successfully');
-      setTimeout(() => {
-        onUpdate();
-      }, 1500);
+      setRenameSuccess('Agency name updated');
+      onUpdate();
+      setTimeout(() => setRenameSuccess(''), 3000);
     } catch (err: any) {
       setRenameError(err.message || 'Failed to update agency name');
     } finally {
       setRenameLoading(false);
     }
-  };
+  }
 
-  const handleInitiateTransfer = async () => {
-    setTransferError('');
-    setTransferSuccess('');
-
-    if (!newOwnerEmail.trim()) {
-      setTransferError('New owner email is required');
-      return;
+  function handleOpenManageUsers() {
+    onClose();
+    if (location.pathname !== '/agency/users') {
+      navigate('/agency/users');
     }
-
-    if (!confirmEmail.trim()) {
-      setTransferError('Please confirm the new owner email');
-      return;
-    }
-
-    if (newOwnerEmail !== confirmEmail) {
-      setTransferError('Email addresses do not match');
-      return;
-    }
-
-    if (newOwnerEmail === agency.owner_email) {
-      setTransferError('New owner email must be different from current owner');
-      return;
-    }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(newOwnerEmail)) {
-      setTransferError('Please enter a valid email address');
-      return;
-    }
-
-    setTransferLoading(true);
-
-    try {
-      const { error } = await supabase
-        .from('agency_ownership_transfers')
-        .insert({
-          agency_id: agency.id,
-          current_owner_email: agency.owner_email,
-          new_owner_email: newOwnerEmail.trim().toLowerCase(),
-        })
-        .select()
-        .single();
-
-      if (error) throw error;
-
-      setTransferSuccess(
-        `Ownership transfer initiated. A verification email will be sent to both ${agency.owner_email} and ${newOwnerEmail}. The transfer will expire in 24 hours.`
-      );
-      setNewOwnerEmail('');
-      setConfirmEmail('');
-    } catch (err: any) {
-      if (err.message?.includes('valid_emails')) {
-        setTransferError('New owner email must be different from current owner');
-      } else {
-        setTransferError(err.message || 'Failed to initiate ownership transfer');
-      }
-    } finally {
-      setTransferLoading(false);
-    }
-  };
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-0 sm:p-4">
-      <div className="h-full w-full overflow-y-auto bg-white dark:bg-gray-900 sm:h-auto sm:max-h-[90vh] sm:max-w-2xl sm:rounded-lg sm:shadow-xl">
+      <div className="h-full w-full overflow-y-auto bg-white dark:bg-gray-900 sm:h-auto sm:max-h-[90vh] sm:max-w-2xl sm:rounded-xl sm:shadow-xl">
         <div className="sticky top-0 z-20 flex items-center justify-between border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4 sm:p-6">
           <div className="flex items-center gap-3">
             <Building2 className="w-6 h-6 text-blue-600 dark:text-blue-400" />
-            <h2 className="text-xl font-bold text-gray-900 dark:text-white sm:text-2xl">Agency Settings</h2>
+            <h2 className="text-xl font-bold text-gray-900 dark:text-white sm:text-2xl">
+              Agency Settings
+            </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
           >
@@ -580,250 +212,147 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
           </button>
         </div>
 
-        <div className="border-b border-gray-200 dark:border-gray-700 p-4 sm:hidden">
-          <label className="block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Settings section</label>
-          <select
-            value={activeTab}
-            onChange={(event) => setActiveTab(event.target.value as typeof activeTab)}
-            className="mt-2 min-h-12 w-full rounded-xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-4 text-base font-medium text-gray-900 dark:text-white"
-          >
-            <option value="users">User Management</option>
-            {isPrimaryOwner && <option value="coOwners">Co-Owners</option>}
-            {currentAccount && <option value="stripe">Stripe Products</option>}
-            <option value="rename">Rename Agency</option>
-            {isPrimaryOwner && <option value="transfer">Transfer Ownership</option>}
-            <option value="notifications">Notifications</option>
-          </select>
-        </div>
-
-        <div className="hidden border-b border-gray-200 dark:border-gray-700 sm:block">
-          <div className="flex overflow-x-auto">
+        {/* Navigation Tabs */}
+        <div className="border-b border-gray-200 dark:border-gray-700">
+          <div className="flex overflow-x-auto px-2 sm:px-4">
             <button
-              onClick={() => setActiveTab('users')}
-              className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'users'
-                ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
-                : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
-                }`}
+              type="button"
+              onClick={() => setActiveTab('general')}
+              className={`flex-shrink-0 px-4 sm:px-5 py-3 text-sm font-medium border-b-2 transition-colors ${
+                activeTab === 'general'
+                  ? 'text-blue-600 dark:text-blue-400 border-blue-600 dark:border-blue-400'
+                  : 'text-gray-600 dark:text-gray-300 border-transparent hover:text-blue-600 dark:hover:text-blue-400'
+              }`}
             >
-              User Management
+              Agency Profile
             </button>
             {isPrimaryOwner && (
               <button
+                type="button"
                 onClick={() => setActiveTab('coOwners')}
-                className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'coOwners'
-                  ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
-                  : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
-                  }`}
+                className={`flex-shrink-0 px-4 sm:px-5 py-3 text-sm font-medium border-b-2 transition-colors ${
+                  activeTab === 'coOwners'
+                    ? 'text-blue-600 dark:text-blue-400 border-blue-600 dark:border-blue-400'
+                    : 'text-gray-600 dark:text-gray-300 border-transparent hover:text-blue-600 dark:hover:text-blue-400'
+                }`}
               >
                 Co-Owners
               </button>
             )}
-            {currentAccount && (
-              <button
-                onClick={() => setActiveTab('stripe')}
-                className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'stripe'
-                  ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
-                  : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
-                  }`}
-              >
-                Stripe Products
-              </button>
-            )}
-            <button
-              onClick={() => setActiveTab('rename')}
-              className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'rename'
-                ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
-                : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
-                }`}
-            >
-              Rename Agency
-            </button>
-            {isPrimaryOwner && (
-              <button
-                onClick={() => setActiveTab('transfer')}
-                className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'transfer'
-                  ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
-                  : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
-                  }`}
-              >
-                Transfer Ownership
-              </button>
-            )}
-            <button
-              onClick={() => setActiveTab('notifications')}
-              className={`flex-shrink-0 px-6 py-3 text-sm font-medium transition-colors ${activeTab === 'notifications'
-                ? 'text-blue-600 dark:text-blue-400 border-b-2 border-blue-600 dark:border-blue-400 bg-blue-50 dark:bg-blue-900/20'
-                : 'text-gray-700 dark:text-gray-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/10'
-                }`}
-            >
-              Notifications
-            </button>
           </div>
         </div>
 
-        <div className="p-4 sm:p-6">
-          {activeTab === 'users' && (
-            <div className="space-y-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 flex-1">
-                  <p className="text-sm text-blue-800">
-                    Manage all users across all accounts in your agency. You can view user details, invite new users, and set/change passwords.
+        <div className="p-4 sm:p-6 space-y-6">
+          {activeTab === 'general' && (
+            <div className="space-y-6">
+              {/* Agency Name */}
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-base font-semibold text-gray-900 dark:text-white">
+                    Agency Name
+                  </h3>
+                  <p className="text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+                    Displayed across your Agency Dashboard header. Primary owner:{' '}
+                    <span className="font-medium text-gray-700 dark:text-gray-200">
+                      {agency.owner_email}
+                    </span>
                   </p>
                 </div>
-                <button
-                  onClick={() => setShowAddUserModal(true)}
-                  className="flex min-h-12 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-blue-600 px-4 py-2 text-white transition-colors hover:bg-blue-700 sm:w-auto"
-                >
-                  <UserPlus className="w-5 h-5" />
-                  Invite User
-                </button>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="text"
+                    value={newAgencyName}
+                    onChange={(e) => setNewAgencyName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !renameLoading) {
+                        void handleRename();
+                      }
+                    }}
+                    className="flex-1 px-4 py-2.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
+                    placeholder="Enter agency name"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleRename()}
+                    disabled={
+                      renameLoading ||
+                      !newAgencyName.trim() ||
+                      newAgencyName.trim() === agency.name
+                    }
+                    className="px-5 py-2.5 bg-blue-600 text-white text-sm font-semibold rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                  >
+                    {renameLoading ? 'Saving...' : 'Save Name'}
+                  </button>
+                </div>
+
+                {renameError && (
+                  <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
+                    <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0" />
+                    <p className="text-sm text-red-800 dark:text-red-200">{renameError}</p>
+                  </div>
+                )}
+
+                {renameSuccess && (
+                  <div className="flex items-center gap-2 p-3 bg-green-50 dark:bg-green-900/30 border border-green-200 dark:border-green-800 rounded-lg">
+                    <CheckCircle className="w-4 h-4 text-green-600 dark:text-green-400 flex-shrink-0" />
+                    <p className="text-sm text-green-800 dark:text-green-200">{renameSuccess}</p>
+                  </div>
+                )}
               </div>
 
-              {addUserSuccess && (
-                <div className="p-4 bg-green-50 border border-green-200 rounded-lg text-green-700 text-sm">
-                  {addUserSuccess}
-                </div>
-              )}
-
-              {addUserError && (
-                <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm">
-                  {addUserError}
-                </div>
-              )}
-
-              {invitations.length > 0 && (
-                <div className="space-y-3">
-                  <h3 className="text-lg font-semibold text-gray-900">Pending Invitations</h3>
-                  {invitations.map((invitation) => {
-                    const expired = isInvitationExpired(invitation);
-                    return (
-                    <div
-                      key={invitation.id}
-                      className="bg-amber-50 border-2 border-amber-300 rounded-lg p-4"
-                    >
-                      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-2 flex flex-wrap items-center gap-2">
-                            <Mail className="w-5 h-5 text-amber-600" />
-                            <h4 className="min-w-0 break-all text-base font-semibold text-gray-900 sm:text-lg">
-                              {invitation.email}
-                            </h4>
-                            <span className={`px-2 py-1 text-xs font-medium rounded ${expired ? 'bg-gray-200 text-gray-700' : 'bg-amber-200 text-amber-800'}`}>
-                              {expired ? 'Expired' : 'Pending'}
-                            </span>
-                          </div>
-                          <div className="space-y-1">
-                            <p className="text-sm text-gray-600">
-                              <span className="font-medium">Account:</span> {invitation.account_name}
-                            </p>
-                            <p className="text-sm text-gray-600">
-                              <span className="font-medium">Role:</span> {invitation.role === 'account_admin' ? 'Account administrator' : 'Team member'}
-                            </p>
-                            <p className="text-sm text-gray-600">
-                              <span className="font-medium">Expires:</span> {new Date(invitation.expires_at).toLocaleDateString()}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 sm:flex">
-                          <button
-                            onClick={() => handleResendInvitation(invitation)}
-                            className="flex items-center gap-2 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm whitespace-nowrap"
-                          >
-                            <RefreshCw className="w-4 h-4" />
-                            {expired ? 'Renew & Send' : 'Resend'}
-                          </button>
-                          <button
-                            onClick={() => handleRevokeInvitation(invitation.id)}
-                            className="flex items-center gap-2 px-3 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors text-sm whitespace-nowrap"
-                          >
-                            <X className="w-4 h-4" />
-                            Revoke
-                          </button>
-                        </div>
-                      </div>
+              {/* Direct Shortcut to Full-Screen Manage Users */}
+              <div className="border-t border-gray-200 dark:border-gray-700 pt-5">
+                <button
+                  type="button"
+                  onClick={handleOpenManageUsers}
+                  className="w-full flex items-center justify-between gap-4 p-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 hover:border-blue-400 dark:hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-900/20 transition-all text-left group"
+                >
+                  <div className="flex items-start gap-3.5">
+                    <div className="h-10 w-10 rounded-lg bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300 flex items-center justify-center shrink-0">
+                      <Users className="w-5 h-5" />
                     </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {loadingUsers ? (
-                <div className="text-center py-12">
-                  <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-                  <p className="mt-4 text-gray-600">Loading users...</p>
-                </div>
-              ) : users.length === 0 ? (
-                <div className="text-center py-12">
-                  <Users className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-                  <p className="text-lg text-gray-600">No users found</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {users.map((user) => (
-                    <div
-                      key={user.id}
-                      className="bg-gray-50 border border-gray-200 rounded-lg p-4 hover:border-blue-300 transition-colors"
-                    >
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-2 flex flex-wrap items-center gap-2">
-                            <h4 className="text-lg font-semibold text-gray-900 dark:text-white">
-                              {user.full_name || 'Unnamed User'}
-                            </h4>
-                            {user.is_agency_owner && (
-                              <span className="px-2 py-1 bg-blue-100 text-blue-800 text-xs font-medium rounded">
-                                Agency Owner
-                              </span>
-                            )}
-                          </div>
-                          <p className="mb-2 break-all text-sm text-gray-600">{user.email}</p>
-                          <div className="flex flex-wrap gap-2">
-                            {user.accounts.map((acc, idx) => (
-                              <span
-                                key={idx}
-                                className="px-2 py-1 bg-white border border-gray-300 text-xs rounded"
-                              >
-                                {acc.account_name} ({acc.role})
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                        <span className="text-xs text-gray-500 sm:whitespace-nowrap">
-                          User-managed password
-                        </span>
-                      </div>
+                    <div>
+                      <p className="font-semibold text-gray-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                        Manage Users &amp; Account Access
+                      </p>
+                      <p className="text-xs sm:text-sm text-gray-600 dark:text-gray-400 mt-0.5">
+                        Invite users, assign accounts &amp; roles, and configure visible tabs,
+                        compliance modes, and state permissions
+                      </p>
                     </div>
-                  ))}
-                </div>
-              )}
+                  </div>
+                  <ArrowRight className="w-5 h-5 text-gray-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+                </button>
+              </div>
             </div>
           )}
 
           {activeTab === 'coOwners' && isPrimaryOwner && (
             <div className="space-y-4">
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                <p className="text-sm text-blue-800">
-                  <strong>Co-owners</strong> have the same powers as you across every account in this agency
-                  (Agency Dashboard, all accounts, admin on every account). They <strong>cannot</strong> remove
-                  you as the primary owner. Only you (the primary owner) can add or remove co-owners.
+              <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
+                <p className="text-sm text-blue-800 dark:text-blue-200">
+                  <strong>Co-owners</strong> have full administrator access across every customer
+                  account in this agency (including the Agency Dashboard). They{' '}
+                  <strong>cannot</strong> remove you as the primary owner.
                 </p>
-                <p className="text-xs text-blue-700 mt-2">
-                  Adding a co-owner requires that the person has already signed in at least once.
-                  If they haven't, invite them to any account first via User Management.
+                <p className="text-xs text-blue-700 dark:text-blue-300 mt-2">
+                  Adding a co-owner requires that the person has signed in at least once. If they
+                  haven&apos;t yet, invite them to any account first on the Manage Users page.
                 </p>
               </div>
 
               {coOwnersSuccess && (
-                <div className="flex items-center gap-2 p-3 bg-green-50 border border-green-200 rounded-lg">
-                  <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0" />
-                  <p className="text-sm text-green-800">{coOwnersSuccess}</p>
+                <div className="flex items-center gap-2 p-3 bg-green-50 dark:bg-green-900/30 border border-green-200 dark:border-green-800 rounded-lg">
+                  <CheckCircle className="w-5 h-5 text-green-600 dark:text-green-400 flex-shrink-0" />
+                  <p className="text-sm text-green-800 dark:text-green-200">{coOwnersSuccess}</p>
                 </div>
               )}
 
               {coOwnersError && (
-                <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-lg">
-                  <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-                  <p className="text-sm text-red-800">{coOwnersError}</p>
+                <div className="flex items-start gap-2 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg">
+                  <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+                  <p className="text-sm text-red-800 dark:text-red-200">{coOwnersError}</p>
                 </div>
               )}
 
@@ -833,35 +362,38 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
                 </label>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <div className="relative flex-1">
-                    <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
+                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
                     <input
                       type="email"
                       value={newCoOwnerEmail}
                       onChange={(e) => setNewCoOwnerEmail(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' && !addingCoOwner) handleAddCoOwner(); }}
-                      className="form-input pl-10 w-full"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !addingCoOwner) void handleAddCoOwner();
+                      }}
+                      className="w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
                       placeholder="user@example.com"
                       disabled={addingCoOwner}
                     />
                   </div>
                   <button
-                    onClick={handleAddCoOwner}
+                    type="button"
+                    onClick={() => void handleAddCoOwner()}
                     disabled={addingCoOwner || !newCoOwnerEmail.trim()}
-                    className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2 whitespace-nowrap"
+                    className="px-4 py-2.5 bg-blue-600 text-white text-sm font-semibold rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
                   >
                     {addingCoOwner ? (
                       <RefreshCw className="w-4 h-4 animate-spin" />
                     ) : (
                       <UserPlus className="w-4 h-4" />
                     )}
-                    Add Co-Owner
+                    <span>Add Co-Owner</span>
                   </button>
                 </div>
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">
-                  Current Co-Owners
+                <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-3">
+                  Current Agency Owners
                 </h3>
                 <div className="space-y-2">
                   <div className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-3 flex items-center gap-3">
@@ -870,7 +402,9 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
                       <p className="font-medium text-gray-900 dark:text-white truncate">
                         {agency.owner_email}
                       </p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">Primary owner (you)</p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        Primary owner (you)
+                      </p>
                     </div>
                   </div>
 
@@ -880,7 +414,7 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
                     </div>
                   ) : coOwners.length === 0 ? (
                     <p className="text-sm text-gray-500 dark:text-gray-400 italic text-center py-4">
-                      No co-owners yet. Add one above.
+                      No co-owners yet.
                     </p>
                   ) : (
                     coOwners.map((co) => (
@@ -894,26 +428,45 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
                             {co.full_name || co.email}
                           </p>
                           <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                            {co.email}
-                            {' • '}
-                            Added {new Date(co.granted_at).toLocaleDateString()}
+                            {co.email} • Added {new Date(co.granted_at).toLocaleDateString()}
                             {co.last_sign_in_at && (
-                              <> {' • '} Last login {new Date(co.last_sign_in_at).toLocaleDateString()}</>
+                              <>
+                                {' '}
+                                • Last login {new Date(co.last_sign_in_at).toLocaleDateString()}
+                              </>
                             )}
                           </p>
                         </div>
-                        <button
-                          onClick={() => handleRemoveCoOwner(co.user_id, co.email)}
-                          disabled={removingCoOwnerId === co.user_id}
-                          className="inline-flex items-center gap-1 px-3 py-1 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900 rounded transition-colors disabled:opacity-50"
-                        >
-                          {removingCoOwnerId === co.user_id ? (
-                            <RefreshCw className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-3 h-3" />
-                          )}
-                          Remove
-                        </button>
+
+                        {confirmRemoveCoOwner?.user_id === co.user_id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={removingCoOwnerId === co.user_id}
+                              onClick={() => void handleConfirmRemoveCoOwner()}
+                              className="px-2.5 py-1 text-xs font-semibold bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50"
+                            >
+                              {removingCoOwnerId === co.user_id ? 'Removing...' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={removingCoOwnerId === co.user_id}
+                              onClick={() => setConfirmRemoveCoOwner(null)}
+                              className="px-2 py-1 text-xs text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveCoOwner(co)}
+                            className="inline-flex items-center gap-1 px-3 py-1 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 rounded transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        )}
                       </div>
                     ))
                   )}
@@ -921,271 +474,8 @@ export default function AgencySettings({ agency, onClose, onUpdate }: AgencySett
               </div>
             </div>
           )}
-
-          {activeTab === 'stripe' && (
-            <div className="space-y-6">
-              <StripeProductConfig />
-            </div>
-          )}
-
-          {activeTab === 'rename' && (
-            <div className="space-y-4">
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-                <p className="text-sm text-blue-800">
-                  Current agency name: <span className="font-semibold">{agency.name}</span>
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                  New Agency Name
-                </label>
-                <input
-                  type="text"
-                  value={newAgencyName}
-                  onChange={(e) => setNewAgencyName(e.target.value)}
-                  className="form-input"
-                  placeholder="Enter new agency name"
-                />
-              </div>
-
-              {renameError && (
-                <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg">
-                  <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0" />
-                  <p className="text-sm text-red-800">{renameError}</p>
-                </div>
-              )}
-
-              {renameSuccess && (
-                <div className="flex items-center gap-2 p-3 bg-green-50 border border-green-200 rounded-lg">
-                  <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0" />
-                  <p className="text-sm text-green-800">{renameSuccess}</p>
-                </div>
-              )}
-
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  onClick={onClose}
-                  className="px-4 py-2 text-gray-700 dark:text-gray-200 hover:bg-gray-100 rounded-lg transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleRename}
-                  disabled={renameLoading}
-                  className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  {renameLoading ? 'Updating...' : 'Update Name'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'transfer' && isPrimaryOwner && (
-            <div className="space-y-4">
-              <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-                  <div className="text-sm text-amber-800">
-                    <p className="font-semibold mb-1">Important:</p>
-                    <ul className="list-disc list-inside space-y-1">
-                      <li>Transferring ownership will give full control to the new owner</li>
-                      <li>A verification email will be sent to confirm the transfer</li>
-                      <li>The transfer link expires in 24 hours</li>
-                      <li>You will lose access to manage this agency after transfer</li>
-                    </ul>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
-                <p className="text-sm text-gray-700 dark:text-gray-200">
-                  Current owner: <span className="font-semibold">{agency.owner_email}</span>
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                  New Owner Email
-                </label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
-                  <input
-                    type="email"
-                    value={newOwnerEmail}
-                    onChange={(e) => setNewOwnerEmail(e.target.value)}
-                    className="form-input pl-10"
-                    placeholder="new.owner@example.com"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                  Confirm New Owner Email
-                </label>
-                <div className="relative">
-                  <Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5 text-gray-400" />
-                  <input
-                    type="email"
-                    value={confirmEmail}
-                    onChange={(e) => setConfirmEmail(e.target.value)}
-                    className="form-input pl-10"
-                    placeholder="Confirm email address"
-                  />
-                </div>
-              </div>
-
-              {transferError && (
-                <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg">
-                  <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0" />
-                  <p className="text-sm text-red-800">{transferError}</p>
-                </div>
-              )}
-
-              {transferSuccess && (
-                <div className="flex items-start gap-2 p-3 bg-green-50 border border-green-200 rounded-lg">
-                  <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
-                  <p className="text-sm text-green-800">{transferSuccess}</p>
-                </div>
-              )}
-
-              <div className="flex justify-end gap-3 pt-4">
-                <button
-                  onClick={onClose}
-                  className="px-4 py-2 text-gray-700 dark:text-gray-200 hover:bg-gray-100 rounded-lg transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleInitiateTransfer}
-                  disabled={transferLoading}
-                  className="px-6 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-                >
-                  {transferLoading ? 'Processing...' : 'Initiate Transfer'}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {activeTab === 'notifications' && currentAccount && (
-            <CompanyNotificationSettings accountId={currentAccount.id} />
-          )}
         </div>
       </div>
-
-      {showAddUserModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full max-h-[calc(100vh-2rem)] overflow-y-auto p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-xl font-bold text-gray-900 dark:text-white">
-                Invite User to Account
-              </h3>
-              <button
-                onClick={() => {
-                  setShowAddUserModal(false);
-                  setNewUserEmail('');
-                  setNewUserRole('user');
-                  setSelectedAccountForUser('');
-                  setAddUserError('');
-                }}
-                className="text-gray-400 hover:text-gray-600"
-              >
-                <X className="w-6 h-6" />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
-                <p className="text-sm text-blue-800">
-                  Send an email invitation to add a new user to one of your accounts. They will receive an invitation link to set up their account.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  value={newUserEmail}
-                  onChange={(e) => setNewUserEmail(e.target.value)}
-                  className="form-input"
-                  placeholder="user@example.com"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                  Select Account
-                </label>
-                <select
-                  value={selectedAccountForUser}
-                  onChange={(e) => setSelectedAccountForUser(e.target.value)}
-                  className="form-select"
-                >
-                  <option value="">Choose an account...</option>
-                  {accountsList.map((account) => (
-                    <option key={account.id} value={account.id}>
-                      {account.account_name}
-                    </option>
-                  ))}
-                </select>
-                <p className="mt-1 text-xs text-gray-500">
-                  The user will be added to this specific account
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-200 mb-2">
-                  Role
-                </label>
-                <select
-                  value={newUserRole}
-                  onChange={(e) => setNewUserRole(e.target.value as 'account_admin' | 'user')}
-                  className="form-select"
-                >
-                  <option value="user">Team member</option>
-                  <option value="account_admin">Account administrator</option>
-                </select>
-                <p className="mt-1 text-xs text-gray-500">
-                  Team members handle field work. Account administrators can also manage the selected account's team, settings, branding, and backups. Neither role grants access to another account.
-                </p>
-              </div>
-
-              {addUserError && (
-                <div className="flex items-center gap-2 p-3 bg-red-50 border border-red-200 rounded-lg">
-                  <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0" />
-                  <p className="text-sm text-red-800">{addUserError}</p>
-                </div>
-              )}
-            </div>
-
-            <div className="flex gap-3 mt-6">
-              <button
-                onClick={() => {
-                  setShowAddUserModal(false);
-                  setNewUserEmail('');
-                  setNewUserRole('user');
-                  setSelectedAccountForUser('');
-                  setAddUserError('');
-                }}
-                disabled={addingUser}
-                className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleAddUser}
-                disabled={!newUserEmail || !selectedAccountForUser || addingUser}
-                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                {addingUser ? 'Sending...' : 'Send Invitation'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

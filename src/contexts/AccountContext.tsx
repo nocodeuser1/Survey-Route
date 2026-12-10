@@ -45,12 +45,43 @@ export function getAccountDisplayName(
 
 type AccountRole = 'account_admin' | 'user';
 
+export const APP_TAB_OPTIONS = [
+  {
+    key: 'facilities',
+    label: 'Facilities',
+    shortLabel: 'Facilities',
+    description: 'Facilities table, compliance statuses & records',
+  },
+  {
+    key: 'route-planning',
+    label: 'Route Planning',
+    shortLabel: 'Route Planning',
+    description: 'Interactive map, route optimizer & saved routes',
+  },
+  {
+    key: 'survey',
+    label: 'Survey Mode',
+    shortLabel: 'Survey Mode',
+    description: 'Turn-by-turn field survey workflow',
+  },
+  {
+    key: 'settings',
+    label: 'Settings',
+    shortLabel: 'Settings',
+    description: 'Personal preferences, signature & notifications',
+  },
+] as const;
+
+export type AppTabKey = typeof APP_TAB_OPTIONS[number]['key'];
+export const ALL_APP_TAB_KEYS: AppTabKey[] = APP_TAB_OPTIONS.map((t) => t.key);
+
 interface AccountMembership {
   account_id: string;
   role: AccountRole;
   joined_at: string;
   allowed_states?: string[] | null;
   allowed_modes?: string[] | null;
+  allowed_tabs?: string[] | null;
 }
 
 interface AccountContextType {
@@ -62,8 +93,12 @@ interface AccountContextType {
   allowedStates: string[] | null;
   /** NULL = all modes (always null for agency admins and account_admins). */
   allowedModes: string[] | null;
+  /** NULL = all navigation tabs (always null for agency admins and account_admins). */
+  allowedTabs: string[] | null;
   /** Returns true if the current user can access the given mode key ('ldar', 'spcc_plan', 'spcc_inspection', or custom survey_type ID). */
   canAccessMode: (modeKey: string) => boolean;
+  /** Returns true if the current user can access the given top-level navigation tab ('facilities', 'route-planning', 'survey', 'settings'). */
+  canAccessTab: (tabKey: string) => boolean;
   loading: boolean;
   selectAccount: (accountId: string) => Promise<boolean>;
   refreshAccounts: () => Promise<void>;
@@ -83,6 +118,7 @@ interface CachedAccountState {
   agencyAdminByAccountId: Record<string, boolean>;
   allowedStatesByAccountId?: Record<string, string[] | null>;
   allowedModesByAccountId?: Record<string, string[] | null>;
+  allowedTabsByAccountId?: Record<string, string[] | null>;
   cachedAt: number;
 }
 
@@ -139,6 +175,7 @@ function readCachedAccountState(userId: string): CachedAccountState | null {
     const agencyAdminByAccountId: Record<string, boolean> = {};
     const allowedStatesByAccountId: Record<string, string[] | null> = {};
     const allowedModesByAccountId: Record<string, string[] | null> = {};
+    const allowedTabsByAccountId: Record<string, string[] | null> = {};
 
     if (isRecord(parsed.rolesByAccountId)) {
       for (const [accountId, role] of Object.entries(parsed.rolesByAccountId)) {
@@ -172,6 +209,14 @@ function readCachedAccountState(userId: string): CachedAccountState | null {
       }
     }
 
+    if (isRecord(parsed.allowedTabsByAccountId)) {
+      for (const [accountId, tabs] of Object.entries(parsed.allowedTabsByAccountId)) {
+        if (accountIds.has(accountId)) {
+          allowedTabsByAccountId[accountId] = normalizeStringArrayOrNull(tabs);
+        }
+      }
+    }
+
     const selectedAccountId = typeof parsed.selectedAccountId === 'string'
       && accountIds.has(parsed.selectedAccountId)
       ? parsed.selectedAccountId
@@ -186,6 +231,7 @@ function readCachedAccountState(userId: string): CachedAccountState | null {
       agencyAdminByAccountId,
       allowedStatesByAccountId,
       allowedModesByAccountId,
+      allowedTabsByAccountId,
       cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
     };
   } catch (error) {
@@ -230,6 +276,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [isAgencyAdmin, setIsAgencyAdmin] = useState(false);
   const [rawAllowedStates, setRawAllowedStates] = useState<string[] | null>(null);
   const [rawAllowedModes, setRawAllowedModes] = useState<string[] | null>(null);
+  const [rawAllowedTabs, setRawAllowedTabs] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [accountStateUserId, setAccountStateUserId] = useState<string | null>(null);
 
@@ -240,6 +287,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const agencyAdminByAccountIdRef = useRef<Record<string, boolean>>({});
   const allowedStatesByAccountIdRef = useRef<Record<string, string[] | null>>({});
   const allowedModesByAccountIdRef = useRef<Record<string, string[] | null>>({});
+  const allowedTabsByAccountIdRef = useRef<Record<string, string[] | null>>({});
   const accountCacheRef = useRef<CachedAccountState | null>(null);
   const selectionRevisionRef = useRef(0);
 
@@ -267,6 +315,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       agencyAdminByAccountIdRef.current = {};
       allowedStatesByAccountIdRef.current = {};
       allowedModesByAccountIdRef.current = {};
+      allowedTabsByAccountIdRef.current = {};
       accountCacheRef.current = null;
       selectionRevisionRef.current += 1;
       setAccountStateUserId(null);
@@ -276,6 +325,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       setIsAgencyAdmin(false);
       setRawAllowedStates(null);
       setRawAllowedModes(null);
+      setRawAllowedTabs(null);
       setLoading(false);
       return;
     }
@@ -297,6 +347,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       agencyAdminByAccountIdRef.current = {};
       allowedStatesByAccountIdRef.current = {};
       allowedModesByAccountIdRef.current = {};
+      allowedTabsByAccountIdRef.current = {};
       accountCacheRef.current = null;
       setCurrentAccount(null);
       setAccounts([]);
@@ -304,6 +355,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       setIsAgencyAdmin(false);
       setRawAllowedStates(null);
       setRawAllowedModes(null);
+      setRawAllowedTabs(null);
       setLoading(!isOffline());
     }
 
@@ -334,6 +386,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     agencyAdminByAccountIdRef.current = { ...cached.agencyAdminByAccountId };
     allowedStatesByAccountIdRef.current = { ...(cached.allowedStatesByAccountId || {}) };
     allowedModesByAccountIdRef.current = { ...(cached.allowedModesByAccountId || {}) };
+    allowedTabsByAccountIdRef.current = { ...(cached.allowedTabsByAccountId || {}) };
 
     setAccounts(cached.accounts);
     setCurrentAccount(selectedAccount);
@@ -357,6 +410,11 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         ? (cached.allowedModesByAccountId?.[selectedAccount.id] ?? null)
         : null,
     );
+    setRawAllowedTabs(
+      selectedAccount
+        ? (cached.allowedTabsByAccountId?.[selectedAccount.id] ?? null)
+        : null,
+    );
     setLoading(false);
     writeCurrentAccountId(selectedAccount?.id || null);
     return true;
@@ -370,6 +428,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     const agencyAdminByAccountId: Record<string, boolean> = {};
     const allowedStatesByAccountId: Record<string, string[] | null> = {};
     const allowedModesByAccountId: Record<string, string[] | null> = {};
+    const allowedTabsByAccountId: Record<string, string[] | null> = {};
 
     for (const [accountId, role] of Object.entries(rolesByAccountIdRef.current)) {
       if (validAccountIds.has(accountId)) rolesByAccountId[accountId] = role;
@@ -382,6 +441,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     }
     for (const [accountId, modes] of Object.entries(allowedModesByAccountIdRef.current)) {
       if (validAccountIds.has(accountId)) allowedModesByAccountId[accountId] = modes;
+    }
+    for (const [accountId, tabs] of Object.entries(allowedTabsByAccountIdRef.current)) {
+      if (validAccountIds.has(accountId)) allowedTabsByAccountId[accountId] = tabs;
     }
 
     const selectedAccountId = selectedAccountIdRef.current
@@ -398,6 +460,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       agencyAdminByAccountId,
       allowedStatesByAccountId,
       allowedModesByAccountId,
+      allowedTabsByAccountId,
       cachedAt: Date.now(),
     };
     accountCacheRef.current = cached;
@@ -424,7 +487,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       // account_users rows and must not fall into the primary-owner shortcut.
       const { data: memberships, error: membershipsError } = await supabase
         .from('account_users')
-        .select('account_id, role, joined_at, allowed_states, allowed_modes')
+        .select('account_id, role, joined_at, allowed_states, allowed_modes, allowed_tabs')
         .eq('user_id', targetUser.id);
 
       if (membershipsError) throw membershipsError;
@@ -481,6 +544,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         agencyAdminByAccountIdRef.current = {};
         allowedStatesByAccountIdRef.current = {};
         allowedModesByAccountIdRef.current = {};
+        allowedTabsByAccountIdRef.current = {};
         setAccountStateUserId(targetUser.id);
         setAccounts([]);
         setCurrentAccount(null);
@@ -488,6 +552,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         setIsAgencyAdmin(false);
         setRawAllowedStates(null);
         setRawAllowedModes(null);
+        setRawAllowedTabs(null);
         writeCurrentAccountId(null);
         persistCurrentAccountCache(targetUser.id);
         return;
@@ -497,6 +562,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const rolesByAccountId: Record<string, AccountRole | null> = {};
       const allowedStatesByAccountId: Record<string, string[] | null> = {};
       const allowedModesByAccountId: Record<string, string[] | null> = {};
+      const allowedTabsByAccountId: Record<string, string[] | null> = {};
       for (const membership of membershipRows) {
         if (
           validAccountIds.has(membership.account_id)
@@ -511,12 +577,17 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             membership.role === 'account_admin'
               ? null
               : normalizeStringArrayOrNull(membership.allowed_modes);
+          allowedTabsByAccountId[membership.account_id] =
+            membership.role === 'account_admin'
+              ? null
+              : normalizeStringArrayOrNull(membership.allowed_tabs);
         }
       }
       for (const accountId of primaryOwnerAccountIds) {
         if (!(accountId in rolesByAccountId)) rolesByAccountId[accountId] = 'account_admin';
         allowedStatesByAccountId[accountId] = null;
         allowedModesByAccountId[accountId] = null;
+        allowedTabsByAccountId[accountId] = null;
       }
 
       const agencyAdminByAccountId: Record<string, boolean> = {};
@@ -582,6 +653,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       agencyAdminByAccountIdRef.current = agencyAdminByAccountId;
       allowedStatesByAccountIdRef.current = allowedStatesByAccountId;
       allowedModesByAccountIdRef.current = allowedModesByAccountId;
+      allowedTabsByAccountIdRef.current = allowedTabsByAccountId;
       setAccountStateUserId(targetUser.id);
       setAccounts(accountsData);
       setCurrentAccount(selectedAccount);
@@ -603,6 +675,11 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       setRawAllowedModes(
         selectedAccount
           ? allowedModesByAccountId[selectedAccount.id] ?? null
+          : null,
+      );
+      setRawAllowedTabs(
+        selectedAccount
+          ? allowedTabsByAccountId[selectedAccount.id] ?? null
           : null,
       );
       writeCurrentAccountId(selectedAccount?.id || null);
@@ -636,11 +713,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     const cachedAgencyAdmin = agencyAdminByAccountIdRef.current[accountId] ?? false;
     const cachedAllowedStates = allowedStatesByAccountIdRef.current[accountId] ?? null;
     const cachedAllowedModes = allowedModesByAccountIdRef.current[accountId] ?? null;
+    const cachedAllowedTabs = allowedTabsByAccountIdRef.current[accountId] ?? null;
     setCurrentAccount(account);
     setAccountRole(cachedRole);
     setIsAgencyAdmin(cachedAgencyAdmin);
     setRawAllowedStates(cachedAllowedStates);
     setRawAllowedModes(cachedAllowedModes);
+    setRawAllowedTabs(cachedAllowedTabs);
     writeCurrentAccountId(accountId);
     persistCurrentAccountCache(userId);
 
@@ -648,7 +727,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
     const { data: membership, error: membershipError } = await supabase
       .from('account_users')
-      .select('role, allowed_states, allowed_modes')
+      .select('role, allowed_states, allowed_modes, allowed_tabs')
       .eq('account_id', accountId)
       .eq('user_id', userId)
       .maybeSingle();
@@ -657,6 +736,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     let revalidatedRole = cachedRole;
     let revalidatedAllowedStates: string[] | null = cachedAllowedStates;
     let revalidatedAllowedModes: string[] | null = cachedAllowedModes;
+    let revalidatedAllowedTabs: string[] | null = cachedAllowedTabs;
     if (membershipError) {
       console.error('[AccountContext] Error checking account role:', membershipError);
     } else if (membership?.role === 'account_admin' || membership?.role === 'user') {
@@ -669,6 +749,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         membership.role === 'account_admin'
           ? null
           : normalizeStringArrayOrNull((membership as { allowed_modes?: unknown }).allowed_modes);
+      revalidatedAllowedTabs =
+        membership.role === 'account_admin'
+          ? null
+          : normalizeStringArrayOrNull((membership as { allowed_tabs?: unknown }).allowed_tabs);
       roleWasRevalidated = true;
     } else if (userIsAgencyOwner && userEmail && (account.agency_id || account.agencyId)) {
       const { data: primaryAgency, error: primaryAgencyError } = await supabase
@@ -687,12 +771,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             : null;
         revalidatedAllowedStates = null;
         revalidatedAllowedModes = null;
+        revalidatedAllowedTabs = null;
         roleWasRevalidated = true;
       }
     } else {
       revalidatedRole = null;
       revalidatedAllowedStates = null;
       revalidatedAllowedModes = null;
+      revalidatedAllowedTabs = null;
       roleWasRevalidated = true;
     }
 
@@ -700,10 +786,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       rolesByAccountIdRef.current[accountId] = revalidatedRole;
       allowedStatesByAccountIdRef.current[accountId] = revalidatedAllowedStates;
       allowedModesByAccountIdRef.current[accountId] = revalidatedAllowedModes;
+      allowedTabsByAccountIdRef.current[accountId] = revalidatedAllowedTabs;
       if (selectedAccountIdRef.current === accountId) {
         setAccountRole(revalidatedRole);
         setRawAllowedStates(revalidatedAllowedStates);
         setRawAllowedModes(revalidatedAllowedModes);
+        setRawAllowedTabs(revalidatedAllowedTabs);
       }
     }
 
@@ -742,6 +830,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const effectiveAllowedModes = accountStateMatchesUser && !effectiveIsAdmin
     ? rawAllowedModes
     : null;
+  const effectiveAllowedTabs = accountStateMatchesUser && !effectiveIsAdmin
+    ? rawAllowedTabs
+    : null;
 
   const canAccessMode = useMemo(() => {
     return (modeKey: string) => {
@@ -749,6 +840,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       return effectiveAllowedModes.includes(modeKey);
     };
   }, [effectiveIsAdmin, effectiveAllowedModes]);
+
+  const canAccessTab = useMemo(() => {
+    return (tabKey: string) => {
+      if (effectiveIsAdmin || effectiveAllowedTabs === null) return true;
+      const normalized = tabKey === 'configure' ? 'route-planning' : tabKey;
+      return effectiveAllowedTabs.includes(normalized);
+    };
+  }, [effectiveIsAdmin, effectiveAllowedTabs]);
 
   // Memoize the context value to prevent unnecessary re-renders
   const value = useMemo(() => ({
@@ -758,7 +857,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     isAgencyAdmin: accountStateMatchesUser ? isAgencyAdmin : false,
     allowedStates: effectiveAllowedStates,
     allowedModes: effectiveAllowedModes,
+    allowedTabs: effectiveAllowedTabs,
     canAccessMode,
+    canAccessTab,
     loading: userId ? (accountStateMatchesUser ? loading : true) : false,
     selectAccount,
     refreshAccounts,
@@ -767,9 +868,11 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     accountStateMatchesUser,
     accounts,
     canAccessMode,
+    canAccessTab,
     currentAccount,
     effectiveAllowedModes,
     effectiveAllowedStates,
+    effectiveAllowedTabs,
     isAgencyAdmin,
     loading,
     userId,

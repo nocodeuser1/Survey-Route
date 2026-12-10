@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Users, Mail, Shield, Trash2, AlertCircle, Copy, RefreshCw, UserPlus, CheckCircle, Clock, XCircle, UserMinus, Layers, X, SlidersHorizontal, MapPin, Plus } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { useAccount } from '../contexts/AccountContext';
+import { useAccount, APP_TAB_OPTIONS, ALL_APP_TAB_KEYS } from '../contexts/AccountContext';
 import { useAuth } from '../contexts/AuthContext';
 import { isInvitationExpired } from '../utils/invitationStatus';
 
@@ -34,6 +34,18 @@ function summarizeModes(role: 'account_admin' | 'user', isAgencyOwner: boolean, 
   return allowedModes.map(formatModeLabel).join(', ');
 }
 
+function formatTabLabel(tabKey: string): string {
+  const found = APP_TAB_OPTIONS.find((t) => t.key === tabKey);
+  return found ? found.shortLabel : tabKey;
+}
+
+function summarizeTabs(role: 'account_admin' | 'user', isAgencyOwner: boolean, allowedTabs: string[] | null | undefined): string {
+  if (isAgencyOwner || role === 'account_admin' || !allowedTabs || allowedTabs.length === 0) {
+    return 'All Tabs';
+  }
+  return allowedTabs.map(formatTabLabel).join(', ');
+}
+
 interface TeamMember {
   id: string;
   email: string;
@@ -45,6 +57,7 @@ interface TeamMember {
   is_agency_owner: boolean;
   allowed_states: string[] | null;
   allowed_modes: string[] | null;
+  allowed_tabs: string[] | null;
 }
 
 interface AccountAccess {
@@ -63,6 +76,7 @@ interface Invitation {
   token: string;
   allowed_states?: string[] | null;
   allowed_modes?: string[] | null;
+  allowed_tabs?: string[] | null;
 }
 
 export default function TeamManagement() {
@@ -86,16 +100,18 @@ export default function TeamManagement() {
   const [newMemberAllStates, setNewMemberAllStates] = useState(true);
   const [newMemberStates, setNewMemberStates] = useState<string[]>([]);
   const [newMemberModes, setNewMemberModes] = useState<string[]>([...ALL_SYSTEM_MODE_KEYS]);
+  const [newMemberTabs, setNewMemberTabs] = useState<string[]>([...ALL_APP_TAB_KEYS]);
   const [newCustomStateInput, setNewCustomStateInput] = useState('');
   const [availableStates, setAvailableStates] = useState<string[]>(DEFAULT_STATE_CODES);
   const [adding, setAdding] = useState(false);
 
-  // Edit Member State & Mode Access modal state
+  // Edit Member State, Mode & Tab Access modal state
   const [showEditAccessModal, setShowEditAccessModal] = useState(false);
   const [editAccessMember, setEditAccessMember] = useState<TeamMember | null>(null);
   const [editAllStates, setEditAllStates] = useState(true);
   const [editStates, setEditStates] = useState<string[]>([]);
   const [editModes, setEditModes] = useState<string[]>([...ALL_SYSTEM_MODE_KEYS]);
+  const [editTabs, setEditTabs] = useState<string[]>([...ALL_APP_TAB_KEYS]);
   const [editCustomStateInput, setEditCustomStateInput] = useState('');
   const [editAccessError, setEditAccessError] = useState('');
   const [savingAccess, setSavingAccess] = useState(false);
@@ -173,13 +189,14 @@ export default function TeamManagement() {
         is_agency_owner: !!m.is_agency_owner,
         allowed_states: Array.isArray(m.allowed_states) && m.allowed_states.length > 0 ? m.allowed_states : null,
         allowed_modes: Array.isArray(m.allowed_modes) && m.allowed_modes.length > 0 ? m.allowed_modes : null,
+        allowed_tabs: Array.isArray(m.allowed_tabs) && m.allowed_tabs.length > 0 ? m.allowed_tabs : null,
       }));
 
       setTeamMembers(formattedMembers);
 
       const { data: invites, error: invitesError } = await supabase
         .from('user_invitations')
-        .select('id, email, role, status, expires_at, created_at, token, allowed_states, allowed_modes')
+        .select('id, email, role, status, expires_at, created_at, token, allowed_states, allowed_modes, allowed_tabs')
         .eq('account_id', currentAccount.id)
         .order('created_at', { ascending: false });
 
@@ -256,6 +273,10 @@ export default function TeamManagement() {
         setError('Please enable at least one mode for this team member');
         return;
       }
+      if (newMemberTabs.length === 0) {
+        setError('Please enable at least one navigation tab for this team member');
+        return;
+      }
     }
 
     const inviteAllowedStates =
@@ -268,6 +289,12 @@ export default function TeamManagement() {
       newMemberRole === 'account_admin' || allSystemModesSelected
         ? null
         : Array.from(new Set(newMemberModes));
+
+    const allSystemTabsSelected = ALL_APP_TAB_KEYS.every((k) => newMemberTabs.includes(k));
+    const inviteAllowedTabs =
+      newMemberRole === 'account_admin' || allSystemTabsSelected
+        ? null
+        : Array.from(new Set(newMemberTabs));
 
     setAdding(true);
 
@@ -338,6 +365,7 @@ export default function TeamManagement() {
           expires_at: expiresAt.toISOString(),
           allowed_states: inviteAllowedStates,
           allowed_modes: inviteAllowedModes,
+          allowed_tabs: inviteAllowedTabs,
         });
 
       if (inviteError) {
@@ -383,6 +411,7 @@ export default function TeamManagement() {
       setNewMemberAllStates(true);
       setNewMemberStates([]);
       setNewMemberModes([...ALL_SYSTEM_MODE_KEYS]);
+      setNewMemberTabs([...ALL_APP_TAB_KEYS]);
       setNewCustomStateInput('');
       setShowAddModal(false);
     } catch (err: any) {
@@ -654,6 +683,15 @@ export default function TeamManagement() {
     }
   }
 
+  function toggleTabSelection(tabKey: string, list: string[], setter: (next: string[]) => void) {
+    if (list.includes(tabKey)) {
+      if (list.length <= 1) return; // Keep at least 1 tab enabled
+      setter(list.filter((t) => t !== tabKey));
+    } else {
+      setter([...list, tabKey]);
+    }
+  }
+
   function openEditAccessModal(member: TeamMember) {
     setEditAccessMember(member);
     setEditAllStates(!member.allowed_states || member.allowed_states.length === 0);
@@ -662,6 +700,11 @@ export default function TeamManagement() {
       member.allowed_modes && member.allowed_modes.length > 0
         ? [...member.allowed_modes]
         : [...ALL_SYSTEM_MODE_KEYS],
+    );
+    setEditTabs(
+      member.allowed_tabs && member.allowed_tabs.length > 0
+        ? [...member.allowed_tabs]
+        : [...ALL_APP_TAB_KEYS],
     );
     setEditCustomStateInput('');
     setEditAccessError('');
@@ -680,6 +723,10 @@ export default function TeamManagement() {
       setEditAccessError('Enable at least one mode for this user.');
       return;
     }
+    if (editTabs.length === 0) {
+      setEditAccessError('Enable at least one navigation tab for this user.');
+      return;
+    }
 
     const payloadStates = editAllStates
       ? null
@@ -688,6 +735,9 @@ export default function TeamManagement() {
     const allSystemModesSelected = ALL_SYSTEM_MODE_KEYS.every((k) => editModes.includes(k));
     const payloadModes = allSystemModesSelected ? null : Array.from(new Set(editModes));
 
+    const allSystemTabsSelected = ALL_APP_TAB_KEYS.every((k) => editTabs.includes(k));
+    const payloadTabs = allSystemTabsSelected ? null : Array.from(new Set(editTabs));
+
     setSavingAccess(true);
     try {
       const { data, error: rpcError } = await supabase.rpc('update_account_member_access', {
@@ -695,12 +745,13 @@ export default function TeamManagement() {
         target_user_id: editAccessMember.id,
         new_allowed_states: payloadStates,
         new_allowed_modes: payloadModes,
+        new_allowed_tabs: payloadTabs,
       });
 
       if (rpcError) throw rpcError;
       if (!data?.success) throw new Error('Failed to update member access');
 
-      setSuccess(`Updated state & mode access for ${editAccessMember.full_name || editAccessMember.email}`);
+      setSuccess(`Updated access permissions for ${editAccessMember.full_name || editAccessMember.email}`);
       setTimeout(() => setSuccess(''), 3000);
       setShowEditAccessModal(false);
       setEditAccessMember(null);
@@ -1078,6 +1129,13 @@ export default function TeamManagement() {
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                    member.role === 'user' && !member.is_agency_owner && member.allowed_tabs?.length
+                      ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-200'
+                      : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'
+                  }`}>
+                    {summarizeTabs(member.role, member.is_agency_owner, member.allowed_tabs)}
+                  </span>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                     member.role === 'user' && !member.is_agency_owner && member.allowed_modes?.length
                       ? 'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200'
                       : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'
@@ -1174,6 +1232,15 @@ export default function TeamManagement() {
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                            member.role === 'user' && !member.is_agency_owner && member.allowed_tabs?.length
+                              ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-200'
+                              : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {summarizeTabs(member.role, member.is_agency_owner, member.allowed_tabs)}
+                        </span>
                         <span
                           className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
                             member.role === 'user' && !member.is_agency_owner && member.allowed_modes?.length
@@ -1314,11 +1381,55 @@ export default function TeamManagement() {
 
               {newMemberRole === 'account_admin' ? (
                 <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-200">
-                  Account administrators automatically have access to <strong>all states</strong> and <strong>all modes</strong>.
+                  Account administrators automatically have access to <strong>all tabs</strong>, <strong>all states</strong>, and <strong>all modes</strong>.
                 </div>
               ) : (
                 <div className="space-y-4 rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-gray-900/40">
                   <div>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        Visible App Tabs
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setNewMemberTabs([...ALL_APP_TAB_KEYS])}
+                        className={`rounded-md px-2 py-0.5 text-xs font-medium transition-colors ${
+                          ALL_APP_TAB_KEYS.every((k) => newMemberTabs.includes(k))
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-white text-gray-600 border border-gray-300 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600'
+                        }`}
+                      >
+                        All Tabs
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {APP_TAB_OPTIONS.map((tab) => {
+                        const checked = newMemberTabs.includes(tab.key);
+                        const isLastEnabled = checked && newMemberTabs.length === 1;
+                        return (
+                          <label
+                            key={tab.key}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 cursor-pointer transition-colors ${
+                              checked
+                                ? 'border-purple-300 bg-white dark:border-purple-700 dark:bg-gray-800'
+                                : 'border-gray-200 bg-gray-50/60 opacity-75 dark:border-gray-700 dark:bg-gray-800/40'
+                            }`}
+                          >
+                            <span className="text-xs font-medium text-gray-900 dark:text-white">{tab.label}</span>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isLastEnabled}
+                              onChange={() => toggleTabSelection(tab.key, newMemberTabs, setNewMemberTabs)}
+                              className="h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-500 disabled:opacity-50"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-gray-200 dark:border-gray-700 pt-3">
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
                         Allowed Modes
@@ -1699,7 +1810,7 @@ export default function TeamManagement() {
               <div>
                 <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
                   <SlidersHorizontal className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                  State &amp; Mode Access
+                  Tab, Mode &amp; State Access
                 </h3>
                 <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
                   {editAccessMember.full_name || editAccessMember.email}
@@ -1727,6 +1838,52 @@ export default function TeamManagement() {
               )}
 
               <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                    Visible App Tabs
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setEditTabs([...ALL_APP_TAB_KEYS])}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      ALL_APP_TAB_KEYS.every((k) => editTabs.includes(k))
+                        ? 'bg-purple-600 text-white'
+                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200'
+                    }`}
+                  >
+                    All Tabs
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {APP_TAB_OPTIONS.map((tab) => {
+                    const checked = editTabs.includes(tab.key);
+                    const isLastEnabled = checked && editTabs.length === 1;
+                    return (
+                      <label
+                        key={tab.key}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-purple-300 bg-purple-50/40 dark:border-purple-700 dark:bg-purple-900/20'
+                            : 'border-gray-200 bg-gray-50/60 opacity-75 dark:border-gray-700 dark:bg-gray-900/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-gray-900 dark:text-white">{tab.label}</p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isLastEnabled}
+                          onChange={() => toggleTabSelection(tab.key, editTabs, setEditTabs)}
+                          className="h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-500 disabled:opacity-50"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <label className="text-sm font-semibold text-gray-800 dark:text-gray-200">
                     Allowed Modes
