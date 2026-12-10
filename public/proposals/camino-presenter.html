@@ -359,6 +359,36 @@
       font-size: 12px;
       color: var(--muted);
     }
+    .ai-strip {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .ai-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      font-weight: 700;
+    }
+    .ai-badge.ready {
+      background: rgba(139, 92, 246, 0.16);
+      border-color: rgba(167, 139, 250, 0.45);
+      color: #c4b5fd;
+    }
+    .ai-badge.loading {
+      background: var(--brand-soft);
+      border-color: rgba(79, 124, 255, 0.35);
+      color: #93b4ff;
+    }
     .heard-text {
       flex: 1;
       min-width: 0;
@@ -737,6 +767,10 @@
         <div class="voice-strip">
           <span class="heard-text" id="heard-text">Tap “Voice Auto” below to follow your voice hands-free.</span>
           <span class="match-pct" id="match-pct"></span>
+        </div>
+        <div class="ai-strip">
+          <span class="ai-badge loading" id="ai-badge">🧠 Loading free local AI…</span>
+          <span id="ai-telemetry">Self-correction active</span>
         </div>
       </section>
 
@@ -1329,7 +1363,7 @@
     let elapsedSec = 0;
     let timerInterval = null;
 
-    // Voice recognition state
+    // Voice recognition & local AI semantic judge state
     let voiceEnabled = false;
     let voicePaused = false;
     let recognition = null;
@@ -1343,9 +1377,86 @@
     let silenceCheckTimer = null;
     let advanceTimer = null;
     let advanceLockedUntil = 0;
+    let selfCorrectCooldownUntil = 0;
     let beatActivatedAt = Date.now();
     let processedFinalResultIdx = -1;
     let lastProcessedInterimText = '';
+    let discardUtteranceIdx = -1;
+    let beatSpokenTokens = [];   // fresh tokens spoken since entering current beat
+    let recentSpokenTokens = []; // rolling window of latest 24 spoken tokens (for self-correction)
+
+    // Free open-source in-browser semantic AI (Xenova/all-MiniLM-L6-v2 via Transformers.js)
+    let aiExtractor = null;
+    let aiReady = false;
+    let aiLoadingStarted = false;
+    let beatEmbeddings = [];     // [{ full: Float32Array, end: Float32Array }]
+    let aiEvalInFlight = false;
+    let aiEvalPending = false;
+    let lastAiEvalAt = 0;
+    let lastAiScores = { full: 0, end: 0 };
+
+    function setAiBadge(mode, text) {
+      const el = document.getElementById('ai-badge');
+      if (!el) return;
+      el.className = 'ai-badge ' + mode;
+      el.textContent = text;
+    }
+
+    function getEndingClause(text) {
+      const words = text.split(/\s+/);
+      const tailCount = Math.max(7, Math.ceil(words.length * 0.42));
+      return words.slice(-tailCount).join(' ');
+    }
+
+    function dotProduct(a, b) {
+      if (!a || !b || a.length !== b.length) return 0;
+      let sum = 0;
+      for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
+      return sum;
+    }
+
+    async function embedText(text) {
+      if (!aiExtractor || !text) return null;
+      const out = await aiExtractor(text, { pooling: 'mean', normalize: true });
+      return out.data;
+    }
+
+    async function initLocalSemanticAI() {
+      if (aiLoadingStarted) return;
+      aiLoadingStarted = true;
+      setAiBadge('loading', '🧠 Loading free AI (MiniLM)…');
+      try {
+        const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+        if (tf.env) {
+          tf.env.allowLocalModels = false;
+          tf.env.useBrowserCache = true;
+        }
+        aiExtractor = await tf.pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', {
+          dtype: 'q8',
+          progress_callback: (p) => {
+            if (p && typeof p.progress === 'number' && p.status === 'progress') {
+              setAiBadge('loading', `🧠 Loading free AI (${Math.round(p.progress)}%)…`);
+            }
+          },
+        });
+        setAiBadge('loading', '🧠 Indexing 23 script lines…');
+        const nextEmbeds = [];
+        for (let i = 0; i < BEATS.length; i++) {
+          const full = await embedText(BEATS[i].text);
+          const end = await embedText(getEndingClause(BEATS[i].text));
+          nextEmbeds.push({ full, end });
+        }
+        beatEmbeddings = nextEmbeds;
+        aiReady = true;
+        setAiBadge('ready', '🧠 Local AI Ready (Contextual)');
+        document.getElementById('ai-telemetry').textContent = 'Understands meaning + self-corrects';
+      } catch (err) {
+        console.warn('[LocalAI] Falling back to sequential noun tracker:', err);
+        aiReady = false;
+        setAiBadge('', '🧠 Noun Mode (AI offline)');
+        document.getElementById('ai-telemetry').textContent = 'Sequential nouns + self-correction';
+      }
+    }
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -1489,6 +1600,8 @@
       beatActivatedAt = Date.now();
       lastSpeechAt = 0;
       lastProcessedInterimText = '';
+      beatSpokenTokens = [];
+      lastAiScores = { full: 0, end: 0 };
 
       // Top status & progress
       document.getElementById('pc-screen-label').textContent = beat.pcLabel;
@@ -1619,13 +1732,32 @@
       const next = Math.max(0, Math.min(BEATS.length - 1, beatIdx + delta));
       if (next === beatIdx) return;
       beatIdx = next;
+      advanceLockedUntil = Date.now() + 1250;
+      // Ignore any trailing words still finalizing from the utterance right before the transition
+      discardUtteranceIdx = processedFinalResultIdx + 1;
+      renderBeat(true);
+    }
+
+    function selfCorrectToPreviousBeat(triggerTokens) {
+      if (beatIdx <= 0) return;
+      cancelPendingAdvance(false);
+      beatIdx = beatIdx - 1;
+      selfCorrectCooldownUntil = Date.now() + 3000;
       advanceLockedUntil = Date.now() + 900;
       renderBeat(true);
+      // Seed the restored line with the words the speaker just said so it picks up seamlessly
+      if (Array.isArray(triggerTokens) && triggerTokens.length > 0) {
+        beatSpokenTokens = triggerTokens.slice(-18);
+        advanceNounCursorWithTokens(beatSpokenTokens);
+        renderWordsDOM();
+      }
+      showToast('↺ Self-corrected to previous line');
     }
 
     function jumpToBeat(idx) {
       beatIdx = Math.max(0, Math.min(BEATS.length - 1, idx));
-      advanceLockedUntil = Date.now() + 900;
+      advanceLockedUntil = Date.now() + 1200;
+      discardUtteranceIdx = processedFinalResultIdx + 1;
       renderBeat(true);
       closeSheets();
     }
@@ -1637,9 +1769,12 @@
       furthestIdx = -1;
       beatActivatedAt = Date.now();
       lastProcessedInterimText = '';
+      beatSpokenTokens = [];
+      recentSpokenTokens = [];
+      lastAiScores = { full: 0, end: 0 };
       renderWordsDOM();
       const nounTotal = currentNounIndices.length;
-      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? `Nouns: 0/${nounTotal}` : '';
+      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? 'Meaning 0%' : `Nouns: 0/${nounTotal}`) : '';
       showToast('Line reset');
     }
 
@@ -1722,31 +1857,44 @@
 
         processedFinalResultIdx = -1;
         lastProcessedInterimText = '';
+        discardUtteranceIdx = -1;
 
         recognition.onresult = (event) => {
           if (!voiceEnabled || voicePaused) return;
-          if (Date.now() < advanceLockedUntil) return;
 
           // Process ONLY fresh speech from this recognition event (never replay older finalized chatter)
           let freshChunk = '';
           let latestDisplay = '';
+          const lockedNow = Date.now() < advanceLockedUntil;
+
           for (let i = Math.max(event.resultIndex, processedFinalResultIdx + 1); i < event.results.length; i++) {
             const res = event.results[i];
             const text = (res[0]?.transcript || '').trim();
             if (!text) continue;
             latestDisplay = text;
+
+            // If this utterance slot began BEFORE our last beat transition, discard its tail so
+            // words from the previous line never bleed into the new line.
+            if (i === discardUtteranceIdx) {
+              if (res.isFinal) {
+                processedFinalResultIdx = i;
+                lastProcessedInterimText = '';
+                discardUtteranceIdx = -1;
+              }
+              continue;
+            }
+
             if (res.isFinal) {
-              freshChunk += ' ' + text;
+              if (!lockedNow) freshChunk += ' ' + text;
               processedFinalResultIdx = i;
               lastProcessedInterimText = '';
             } else {
-              // For interim results, only feed newly appended words so earlier words aren't re-matched
               const prev = lastProcessedInterimText;
+              let delta = text;
               if (text.length > prev.length && text.startsWith(prev)) {
-                freshChunk += ' ' + text.slice(prev.length);
-              } else {
-                freshChunk += ' ' + text;
+                delta = text.slice(prev.length);
               }
+              if (!lockedNow) freshChunk += ' ' + delta;
               lastProcessedInterimText = text;
             }
           }
@@ -1795,14 +1943,7 @@
       }
     }
 
-    function processSpokenChunk(transcript) {
-      const spokenTokens = normalizeTranscriptToTokens(transcript);
-      if (spokenTokens.length === 0 || currentNounIndices.length === 0) return;
-
-      // STRICT SEQUENTIAL NOUN TRACKING:
-      // Only match the next upcoming noun (or allow skipping at most 1 missed noun).
-      // That way casual off-script conversation never accidentally accumulates matches
-      // out of order, while reading/paraphrasing the line from start to finish glides smoothly.
+    function advanceNounCursorWithTokens(spokenTokens) {
       let changed = false;
       for (const tok of spokenTokens) {
         if (nounCursor >= currentNounIndices.length) break;
@@ -1818,12 +1959,176 @@
           }
         }
       }
+      return changed;
+    }
 
-      if (changed) {
+    function countDistinctMatchesInText(tokens, beatText) {
+      const targetWords = normalizeTranscriptToTokens(beatText).filter((w) => w.length >= 3 && !STOPWORDS.has(w));
+      const targetSet = new Set(targetWords);
+      const hitSet = new Set();
+      for (const tok of tokens) {
+        if (tok.length < 3 || STOPWORDS.has(tok)) continue;
+        for (const tw of targetSet) {
+          if (wordsMatch(tw, tok)) {
+            hitSet.add(tw);
+            break;
+          }
+        }
+      }
+      return hitSet.size;
+    }
+
+    function checkLexicalSelfCorrection() {
+      if (beatIdx <= 0 || Date.now() < selfCorrectCooldownUntil) return false;
+      // Only self-correct if we haven't already read well into the current beat
+      if (nounCursor >= 2) return false;
+      const recent = recentSpokenTokens.slice(-12);
+      if (recent.length < 4) return false;
+
+      const prevHits = countDistinctMatchesInText(recent, BEATS[beatIdx - 1].text);
+      const currHits = countDistinctMatchesInText(recent, BEATS[beatIdx].text);
+      if (prevHits >= 3 && prevHits >= currHits + 2) {
+        selfCorrectToPreviousBeat(recent);
+        return true;
+      }
+      return false;
+    }
+
+    function processSpokenChunk(transcript) {
+      const spokenTokens = normalizeTranscriptToTokens(transcript);
+      if (spokenTokens.length === 0 || currentNounIndices.length === 0) return;
+
+      beatSpokenTokens.push(...spokenTokens);
+      if (beatSpokenTokens.length > 90) beatSpokenTokens = beatSpokenTokens.slice(-90);
+      recentSpokenTokens.push(...spokenTokens);
+      if (recentSpokenTokens.length > 26) recentSpokenTokens = recentSpokenTokens.slice(-26);
+
+      // 1. Instant lexical self-correction if speaker is clearly reading the paragraph above
+      if (checkLexicalSelfCorrection()) return;
+
+      // 2. Visual noun progress highlighting on the current line
+      if (advanceNounCursorWithTokens(spokenTokens)) {
         renderWordsDOM();
       }
 
-      evaluateCompletion();
+      // 3. Trigger real-time local AI contextual evaluation (if loaded) or sequential noun fallback
+      if (aiReady) {
+        scheduleAiEvaluation();
+      } else {
+        evaluateLexicalCompletion();
+      }
+    }
+
+    function scheduleAiEvaluation() {
+      if (!aiReady || !voiceEnabled || voicePaused) return;
+      const now = Date.now();
+      if (aiEvalInFlight) {
+        aiEvalPending = true;
+        return;
+      }
+      if (now - lastAiEvalAt < 450) {
+        if (!aiEvalPending) {
+          aiEvalPending = true;
+          window.setTimeout(() => {
+            aiEvalPending = false;
+            scheduleAiEvaluation();
+          }, 480);
+        }
+        return;
+      }
+      void runAiEvaluation();
+    }
+
+    async function runAiEvaluation() {
+      if (!aiReady || aiEvalInFlight || !voiceEnabled || voicePaused) return;
+      const capturedBeat = beatIdx;
+      const beatText = beatSpokenTokens.join(' ').trim();
+      const recentText = recentSpokenTokens.slice(-16).join(' ').trim();
+      if (!recentText || recentSpokenTokens.length < 4) return;
+
+      aiEvalInFlight = true;
+      lastAiEvalAt = Date.now();
+      try {
+        const recentVec = await embedText(recentText);
+        if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused) return;
+
+        // A. AI SEMANTIC SELF-CORRECTION CHECK:
+        // If what you're saying RIGHT NOW matches the line ABOVE much better than the current line,
+        // automatically jump back to the line above so the teleprompter stays locked to you.
+        if (
+          capturedBeat > 0 &&
+          Date.now() >= selfCorrectCooldownUntil &&
+          nounCursor <= 2 &&
+          recentSpokenTokens.length >= 5 &&
+          beatEmbeddings[capturedBeat - 1]?.full &&
+          beatEmbeddings[capturedBeat]?.full
+        ) {
+          const simPrev = dotProduct(recentVec, beatEmbeddings[capturedBeat - 1].full);
+          const simCurrNow = dotProduct(recentVec, beatEmbeddings[capturedBeat].full);
+          if (simPrev >= 0.58 && simPrev > simCurrNow + 0.12) {
+            selfCorrectToPreviousBeat(recentSpokenTokens.slice(-14));
+            return;
+          }
+        }
+
+        // B. AI CONTEXTUAL COMPLETION JUDGE (understands paraphrases, rejects casual small talk):
+        if (capturedBeat >= BEATS.length - 1 || advanceTimer) return;
+        const beatWordCount = currentWords.length;
+        const minSpokenWords = Math.max(6, Math.floor(beatWordCount * 0.38));
+        if (beatSpokenTokens.length < minSpokenWords) {
+          const prog = Math.min(99, Math.round((beatSpokenTokens.length / minSpokenWords) * 45));
+          document.getElementById('match-pct').textContent = `🧠 Listening…`;
+          document.getElementById('ai-telemetry').textContent = `AI context building (${prog}%)`;
+          return;
+        }
+
+        const spokenVec = await embedText(beatText);
+        if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused || advanceTimer) return;
+
+        const currEmb = beatEmbeddings[capturedBeat];
+        const fullSim = dotProduct(spokenVec, currEmb.full);
+        const endSim = dotProduct(recentVec, currEmb.end);
+        lastAiScores = { full: fullSim, end: endSim };
+
+        const fullPct = Math.max(0, Math.min(100, Math.round(fullSim * 100)));
+        const endPct = Math.max(0, Math.min(100, Math.round(endSim * 100)));
+        document.getElementById('match-pct').textContent = `🧠 ${fullPct}%`;
+        document.getElementById('ai-telemetry').textContent = `Meaning ${fullPct}% · Ending ${endPct}%`;
+
+        if (Date.now() - beatActivatedAt < 2200) return;
+
+        // Also guard: make sure our spoken thought matches THIS beat better than the previous beat
+        const prevFullSim = capturedBeat > 0 && beatEmbeddings[capturedBeat - 1]?.full
+          ? dotProduct(spokenVec, beatEmbeddings[capturedBeat - 1].full)
+          : 0;
+        if (capturedBeat > 0 && prevFullSim > fullSim + 0.05) return;
+
+        // Condition 1: Full meaning covered (>= 68%) AND closing thought delivered (>= 56%)
+        if (fullSim >= 0.68 && endSim >= 0.56) {
+          scheduleAutoAdvance(850);
+          return;
+        }
+
+        // Condition 2: Strong paraphrase of the full meaning (>= 73%) followed by a brief natural pause (1.2s)
+        if (fullSim >= 0.73 && beatSpokenTokens.length >= Math.floor(beatWordCount * 0.50)) {
+          window.clearTimeout(silenceCheckTimer);
+          silenceCheckTimer = window.setTimeout(() => {
+            if (!voiceEnabled || voicePaused || advanceTimer || beatIdx !== capturedBeat) return;
+            const idleMs = Date.now() - lastSpeechAt;
+            if (idleMs >= 1100 && lastAiScores.full >= 0.73) {
+              scheduleAutoAdvance(800);
+            }
+          }, 1250);
+        }
+      } catch (err) {
+        console.warn('[LocalAI] Eval error:', err);
+      } finally {
+        aiEvalInFlight = false;
+        if (aiEvalPending) {
+          aiEvalPending = false;
+          scheduleAiEvaluation();
+        }
+      }
     }
 
     function getLineCompletionStats() {
@@ -1840,7 +2145,7 @@
       return { coverage, hitFinalNoun, hitNearEnd, matchedNouns, totalNouns };
     }
 
-    function evaluateCompletion() {
+    function evaluateLexicalCompletion() {
       if (beatIdx >= BEATS.length - 1) return; // Don't auto-advance past final Q&A beat
       if (advanceTimer) return;
       if (Date.now() - beatActivatedAt < 2000) return; // Minimum read time guard
@@ -2016,6 +2321,8 @@
     renderTimer();
     renderBeat(false);
     connectSync();
+    // Kick off non-blocking background load of free open-source local AI (MiniLM)
+    window.setTimeout(() => { void initLocalSemanticAI(); }, 300);
   </script>
 </body>
 </html>
