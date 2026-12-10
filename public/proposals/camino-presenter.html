@@ -25,9 +25,7 @@
       --emerald-soft: rgba(16, 185, 129, 0.16);
       --amber: #f59e0b;
       --amber-soft: rgba(245, 158, 11, 0.16);
-      --rose: #f43f5e;
-      --rose-soft: rgba(244, 63, 94, 0.16);
-      --script-size: 23px;
+      --script-size: 24px;
     }
 
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -46,31 +44,34 @@
       display: flex;
       flex-direction: column;
       height: 100dvh;
-      max-width: 640px;
+      max-width: 680px;
       margin: 0 auto;
       padding-top: env(safe-area-inset-top);
       padding-bottom: env(safe-area-inset-bottom);
+      position: relative;
     }
 
-    /* TOP BAR */
+    /* COMPACT TOP BAR */
     .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 10px 14px 8px;
+      gap: 6px;
+      padding: 8px 12px 7px;
       border-bottom: 1px solid var(--border);
-      background: rgba(15, 23, 42, 0.92);
+      background: rgba(15, 23, 42, 0.96);
       flex-shrink: 0;
+      z-index: 20;
     }
 
     .conn-pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
-      padding: 5px 10px;
+      height: 30px;
+      padding: 0 9px;
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface-2);
@@ -83,8 +84,8 @@
       color: var(--emerald-bright);
     }
     .conn-dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 999px;
       background: var(--amber);
     }
@@ -96,147 +97,52 @@
     .timer-pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       font-variant-numeric: tabular-nums;
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 700;
-      padding: 5px 10px;
+      height: 30px;
+      padding: 0 9px;
       border-radius: 999px;
       background: var(--surface-2);
       border: 1px solid var(--border);
       color: var(--text);
       cursor: pointer;
     }
-    .timer-pill .sub {
-      color: var(--muted);
-      font-weight: 600;
-      font-size: 11px;
-    }
+    .timer-pill .sub { color: var(--muted); font-weight: 600; font-size: 10.5px; }
     .timer-pill.warn { border-color: rgba(245, 158, 11, 0.5); color: #fbbf24; }
     .timer-pill.over { border-color: rgba(244, 63, 94, 0.6); color: #fb7185; }
 
-    .top-btns {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
+    .top-btns { display: flex; align-items: center; gap: 5px; }
     .icon-btn {
       appearance: none;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text-2);
       font: inherit;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
-      height: 32px;
-      padding: 0 10px;
-      border-radius: 9px;
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 8px;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 4px;
     }
-    .icon-btn:active { transform: scale(0.96); }
-    .icon-btn.active { background: var(--brand-soft); border-color: var(--brand); color: #93b4ff; }
+    .icon-btn:active { transform: scale(0.95); }
 
-    /* SCREEN STATUS STRIP */
-    .screen-strip {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 8px 14px;
-      background: #0b1222;
-      border-bottom: 1px solid var(--border);
-      font-size: 12px;
-      flex-shrink: 0;
-    }
-    .screen-now {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      color: var(--text-2);
-      font-weight: 600;
-    }
-    .screen-now .badge {
-      flex-shrink: 0;
-      font-size: 10px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: var(--brand-soft);
-      color: #8ab0ff;
-    }
-    .screen-now .lbl {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .beat-count {
-      flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
-      color: var(--muted);
-      font-weight: 700;
-    }
-
-    /* OVERALL PROGRESS BAR */
-    .progress-rail {
-      height: 3px;
-      background: var(--surface-2);
-      flex-shrink: 0;
-      overflow: hidden;
-    }
-    .progress-fill {
-      height: 100%;
-      background: linear-gradient(90deg, var(--brand), var(--emerald-bright));
-      transition: width 260ms ease;
-    }
-
-    /* MAIN TELEPROMPTER STAGE */
-    .stage {
-      position: relative;
-      flex: 1;
-      overflow-y: auto;
-      padding: 14px 16px 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      cursor: pointer;
-    }
-    .tap-flash {
-      position: fixed;
-      top: 0;
-      bottom: 0;
-      width: 50%;
-      pointer-events: none;
-      opacity: 0;
-      z-index: 45;
-      transition: opacity 220ms ease;
-    }
-    .tap-flash.left {
-      left: 0;
-      background: linear-gradient(90deg, rgba(148, 163, 184, 0.22), transparent);
-    }
-    .tap-flash.right {
-      right: 0;
-      background: linear-gradient(270deg, rgba(79, 124, 255, 0.26), transparent);
-    }
-    .tap-flash.show { opacity: 1; }
     .mic-btn {
       appearance: none;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text-2);
       font: inherit;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
-      height: 32px;
+      height: 30px;
       padding: 0 10px;
-      border-radius: 9px;
+      border-radius: 8px;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -244,7 +150,7 @@
       gap: 5px;
       transition: all 150ms ease;
     }
-    .mic-btn:active { transform: scale(0.96); }
+    .mic-btn:active { transform: scale(0.95); }
     .mic-btn.active {
       background: var(--emerald-soft);
       border-color: var(--emerald);
@@ -255,7 +161,7 @@
       border-color: var(--amber);
       color: #fcd34d;
     }
-    .mic-btn .mic-pulse {
+    .mic-pulse {
       width: 7px;
       height: 7px;
       border-radius: 999px;
@@ -265,139 +171,269 @@
       background: var(--emerald-bright);
       animation: pulseMic 1.2s infinite;
     }
-    .mic-btn.paused .mic-pulse {
-      background: var(--amber);
-    }
-    .mini-reset {
-      appearance: none;
-      border: 1px solid var(--border);
-      background: transparent;
-      color: var(--muted);
-      font: inherit;
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 7px;
-      cursor: pointer;
-    }
-    .mini-reset:active { background: var(--surface-2); color: var(--text); }
-
-    .prev-preview {
-      font-size: 13px;
-      line-height: 1.4;
-      color: var(--muted);
-      opacity: 0.55;
-      padding: 0 4px;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-      min-height: 18px;
+    .mic-btn.paused .mic-pulse { background: var(--amber); }
+    @keyframes pulseMic {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
+      70% { box-shadow: 0 0 0 7px rgba(52, 211, 153, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
     }
 
-    .script-card {
-      position: relative;
-      background: var(--surface);
-      border: 1.5px solid var(--border);
-      border-radius: 20px;
-      padding: 18px 18px 16px;
-      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
-      transition: border-color 200ms ease, box-shadow 200ms ease;
-    }
-    .script-card.listening {
-      border-color: rgba(16, 185, 129, 0.55);
-      box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25), 0 14px 36px rgba(0, 0, 0, 0.45);
-    }
-    .script-card.advancing {
-      border-color: var(--emerald-bright);
-      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28), 0 14px 36px rgba(0, 0, 0, 0.45);
-    }
-
-    .card-meta {
+    /* RAZOR-THIN PC + AI STATUS STRIP */
+    .status-rail {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 12px;
-      flex-wrap: wrap;
-    }
-    .line-tag {
+      padding: 5px 12px;
+      background: #0b1222;
+      border-bottom: 1px solid var(--border);
       font-size: 11px;
+      flex-shrink: 0;
+      z-index: 20;
+    }
+    .pc-now {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      color: var(--text-2);
+      font-weight: 600;
+    }
+    .pc-tag {
+      flex-shrink: 0;
+      font-size: 9.5px;
       font-weight: 800;
       text-transform: uppercase;
       letter-spacing: 0.05em;
-      color: var(--muted);
-    }
-    .cue-pill {
-      font-size: 11px;
-      font-weight: 700;
-      padding: 3px 9px;
+      padding: 2px 6px;
       border-radius: 999px;
-      background: var(--surface-3);
-      color: var(--text-2);
-    }
-    .cue-pill.flip {
       background: var(--brand-soft);
-      color: #93b4ff;
-      border: 1px solid rgba(79, 124, 255, 0.35);
+      color: #8ab0ff;
     }
-    .cue-pill.pause-tip {
-      background: var(--amber-soft);
-      color: #fcd34d;
-      border: 1px solid rgba(245, 158, 11, 0.35);
+    .pc-lbl {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ai-badge {
+      appearance: none;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      font: inherit;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .ai-badge.loading {
+      background: var(--brand-soft);
+      border-color: rgba(79, 124, 255, 0.35);
+      color: #93b4ff;
+    }
+    .ai-badge.ready {
+      background: rgba(139, 92, 246, 0.16);
+      border-color: rgba(167, 139, 250, 0.45);
+      color: #c4b5fd;
     }
 
-    .script-text {
+    .progress-rail {
+      height: 2.5px;
+      background: var(--surface-2);
+      flex-shrink: 0;
+      overflow: hidden;
+      z-index: 20;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--brand), var(--emerald-bright));
+      transition: width 260ms ease;
+    }
+
+    /* CONTINUOUS CENTER-LOCKED SCROLLING TELEPROMPTER */
+    .prompter-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Subtle top & bottom fade vignettes so the center line pops cleanly */
+    .prompter-wrap::before,
+    .prompter-wrap::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 22%;
+      pointer-events: none;
+      z-index: 8;
+    }
+    .prompter-wrap::before {
+      top: 0;
+      background: linear-gradient(180deg, rgba(7, 11, 20, 0.94) 0%, rgba(7, 11, 20, 0) 100%);
+    }
+    .prompter-wrap::after {
+      bottom: 0;
+      background: linear-gradient(0deg, rgba(7, 11, 20, 0.94) 0%, rgba(7, 11, 20, 0) 100%);
+    }
+
+    /* Subtle center reading-zone guide rails */
+    .center-guide {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      height: 124px;
+      border-radius: 18px;
+      border: 1px solid rgba(79, 124, 255, 0.22);
+      background: rgba(15, 23, 42, 0.36);
+      pointer-events: none;
+      z-index: 2;
+      transition: border-color 220ms ease, box-shadow 220ms ease;
+    }
+    .center-guide.listening {
+      border-color: rgba(16, 185, 129, 0.38);
+      box-shadow: 0 0 28px rgba(16, 185, 129, 0.08);
+    }
+
+    .prompter-scroll {
+      position: relative;
+      z-index: 4;
+      height: 100%;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 42vh 18px 46vh;
+      scroll-behavior: smooth;
+      cursor: pointer;
+    }
+    .prompter-scroll::-webkit-scrollbar { display: none; }
+
+    /* SLIDE / SCREEN FLIP MARKER INLINE IN THE SCROLL */
+    .slide-marker {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 26px 0 14px;
+      opacity: 0.72;
+      transition: opacity 220ms ease;
+    }
+    .slide-marker.active-sec { opacity: 1; }
+    .slide-marker::before,
+    .slide-marker::after {
+      content: '';
+      flex: 1;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--border), transparent);
+    }
+    .slide-marker-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: var(--brand-soft);
+      border: 1px solid rgba(79, 124, 255, 0.4);
+      color: #93b4ff;
+      white-space: nowrap;
+    }
+
+    .beat-group {
+      margin-bottom: 18px;
+    }
+    .beat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      padding: 0 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--muted);
+      opacity: 0.55;
+      transition: opacity 200ms ease;
+    }
+    .beat-group.is-active-beat .beat-head { opacity: 0.95; }
+    .tone-tag {
+      color: #fde68a;
+      font-weight: 700;
+    }
+
+    /* INDIVIDUAL PHRASE ROWS IN THE CONTINUOUS STREAM */
+    .p-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 11px 12px;
+      margin-bottom: 8px;
+      border-radius: 14px;
       font-size: var(--script-size);
-      line-height: 1.5;
+      line-height: 1.44;
       font-weight: 600;
       letter-spacing: -0.01em;
       color: var(--text);
+      opacity: 0.42;
+      transform: scale(0.985);
+      transition: opacity 260ms ease, transform 260ms ease, background 240ms ease, border-color 240ms ease;
+      border-left: 3px solid transparent;
       user-select: none;
     }
-    .script-text .phrase {
-      display: flex;
-      align-items: flex-start;
-      gap: 9px;
-      margin-bottom: 10px;
-      padding: 6px 8px;
-      border-radius: 10px;
-      border-left: 3px solid transparent;
-      transition: background 220ms ease, border-color 220ms ease, opacity 220ms ease;
+    .p-row.is-past {
+      opacity: 0.30;
     }
-    .script-text .phrase:last-child {
-      margin-bottom: 0;
+    .p-row.is-done {
+      opacity: 0.34;
+      border-left-color: rgba(16, 185, 129, 0.55);
     }
-    .script-text .phrase.done {
-      background: rgba(16, 185, 129, 0.10);
+    .p-row.is-upcoming {
+      opacity: 0.62;
+    }
+    .p-row.is-current {
+      opacity: 1;
+      transform: scale(1);
+      background: rgba(15, 23, 42, 0.78);
+      border-left-color: var(--brand);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .p-row.is-current.listening {
       border-left-color: var(--emerald-bright);
-      opacity: 0.72;
     }
-    .script-text .phrase-check {
+
+    .p-dot {
       flex-shrink: 0;
       width: 18px;
       height: 18px;
-      margin-top: 5px;
+      margin-top: 6px;
       border-radius: 999px;
       border: 1.5px solid var(--border);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 900;
       color: transparent;
       transition: all 200ms ease;
     }
-    .script-text .phrase.done .phrase-check {
+    .p-row.is-current .p-dot {
+      border-color: var(--brand);
+      box-shadow: 0 0 0 3px rgba(79, 124, 255, 0.2);
+    }
+    .p-row.is-done .p-dot {
       background: var(--emerald);
       border-color: var(--emerald-bright);
       color: #032219;
+      box-shadow: none;
     }
-    .script-text .phrase-body {
-      flex: 1;
-      min-width: 0;
-    }
-    .script-text .emp {
+    .p-body { flex: 1; min-width: 0; }
+
+    .emp {
       color: #fde047;
       font-weight: 800;
       letter-spacing: 0.025em;
@@ -405,353 +441,89 @@
       padding: 1px 5px;
       border-radius: 6px;
     }
-    .script-text .num {
+    .num {
       color: #7dd3fc;
       font-weight: 800;
     }
-    .script-text .pause-dot {
-      color: var(--muted);
-      font-weight: 400;
-      margin: 0 3px;
-    }
-    .tone-pill {
-      font-size: 11px;
-      font-weight: 700;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: rgba(250, 204, 21, 0.12);
-      color: #fde68a;
-      border: 1px solid rgba(250, 204, 21, 0.28);
-    }
-    .ai-meaning-rail {
-      margin-top: 12px;
-      height: 5px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      overflow: hidden;
-    }
-    .ai-meaning-fill {
-      height: 100%;
-      width: 0%;
-      border-radius: 999px;
-      background: linear-gradient(90deg, var(--brand), var(--emerald-bright));
-      transition: width 240ms ease;
-    }
 
-    /* ADVANCE COUNTDOWN BAR */
-    .advance-bar-wrap {
-      margin-top: 14px;
-      display: none;
-      align-items: center;
-      gap: 10px;
-      background: var(--emerald-soft);
-      border: 1px solid rgba(16, 185, 129, 0.45);
-      border-radius: 12px;
-      padding: 8px 11px;
-    }
-    .advance-bar-wrap.show { display: flex; }
-    .advance-track {
-      flex: 1;
-      height: 6px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.14);
-      overflow: hidden;
-    }
-    .advance-fill {
-      height: 100%;
-      width: 0%;
-      background: var(--emerald-bright);
-      border-radius: 999px;
-    }
-    .advance-lbl {
-      font-size: 11.5px;
-      font-weight: 800;
-      color: var(--emerald-bright);
-      white-space: nowrap;
-    }
-    .advance-cancel {
-      appearance: none;
-      border: 1px solid rgba(255, 255, 255, 0.25);
-      background: rgba(0, 0, 0, 0.35);
-      color: #fff;
-      font: inherit;
-      font-size: 11px;
-      font-weight: 700;
-      padding: 4px 8px;
-      border-radius: 7px;
-      cursor: pointer;
-    }
-
-    /* VOICE LIVE TELEMETRY */
-    .voice-strip {
-      margin-top: 12px;
-      padding-top: 10px;
-      border-top: 1px solid rgba(255, 255, 255, 0.07);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .ai-strip {
-      margin-top: 8px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 11px;
-      color: var(--muted);
-    }
-    .ai-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      color: var(--text-2);
-      font-weight: 700;
-    }
-    .ai-badge.ready {
-      background: rgba(139, 92, 246, 0.16);
-      border-color: rgba(167, 139, 250, 0.45);
-      color: #c4b5fd;
-    }
-    .ai-badge.loading {
-      background: var(--brand-soft);
-      border-color: rgba(79, 124, 255, 0.35);
-      color: #93b4ff;
-    }
-    .heard-text {
-      flex: 1;
-      min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-style: italic;
-    }
-    .match-pct {
-      flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
-      font-weight: 800;
-      font-size: 11.5px;
-      color: var(--text-2);
-    }
-
-    .pause-note {
+    .pause-cue {
+      margin: 6px 6px 14px;
+      padding: 7px 11px;
+      border-radius: 10px;
       background: var(--amber-soft);
-      border: 1px solid rgba(245, 158, 11, 0.35);
+      border: 1px solid rgba(245, 158, 11, 0.32);
       color: #fde68a;
-      border-radius: 12px;
-      padding: 9px 12px;
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.35;
-    }
-
-    /* COLLAPSIBLE POSSIBLE QUESTIONS PANEL */
-    .qa-box {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      overflow: hidden;
-    }
-    .qa-toggle {
-      width: 100%;
-      appearance: none;
-      border: none;
-      background: var(--surface-2);
-      color: var(--text);
-      font: inherit;
-      font-size: 13px;
-      font-weight: 700;
-      padding: 11px 14px;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      text-align: left;
-    }
-    .qa-toggle:active { background: var(--surface-3); }
-    .qa-toggle-left {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-    }
-    .qa-count {
-      font-size: 11px;
-      font-weight: 800;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: var(--brand-soft);
-      color: #93b4ff;
-      flex-shrink: 0;
-    }
-    .qa-chev {
       font-size: 12px;
-      color: var(--muted);
-      transition: transform 180ms ease;
-      flex-shrink: 0;
-    }
-    .qa-box.open .qa-chev { transform: rotate(180deg); }
-    .qa-list {
-      display: none;
-      padding: 10px 12px 12px;
-      border-top: 1px solid var(--border);
-      flex-direction: column;
-      gap: 8px;
-    }
-    .qa-box.open .qa-list { display: flex; }
-    .qa-item {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 11px;
-      padding: 10px 12px;
-    }
-    .qa-q {
-      font-size: 13px;
-      font-weight: 800;
-      color: #93c5fd;
-      margin-bottom: 4px;
-      line-height: 1.35;
-    }
-    .qa-a {
-      font-size: 13px;
-      color: var(--text-2);
-      line-height: 1.42;
-    }
-
-    .next-preview {
-      background: rgba(15, 23, 42, 0.65);
-      border: 1px dashed var(--border);
-      border-radius: 14px;
-      padding: 11px 14px;
-    }
-    .next-preview-hdr {
-      font-size: 10.5px;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin-bottom: 4px;
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .next-preview-text {
-      font-size: 14px;
-      line-height: 1.4;
-      color: var(--text-2);
+      font-weight: 600;
       opacity: 0.78;
     }
 
-    /* BOTTOM THUMB CONTROLS */
-    .controls {
+    /* RAZOR-THIN BOTTOM Q&A + VOICE HEARD BAR */
+    .bottom-bar {
       flex-shrink: 0;
-      padding: 10px 14px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 12px 7px;
       background: rgba(15, 23, 42, 0.96);
       border-top: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+      z-index: 20;
     }
-
-    .voice-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .voice-btn {
-      flex: 1;
-      appearance: none;
-      border: 1.5px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      font: inherit;
-      font-size: 13.5px;
-      font-weight: 700;
-      min-height: 44px;
-      padding: 0 14px;
-      border-radius: 13px;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      transition: all 150ms ease;
-    }
-    .voice-btn.active {
-      background: var(--emerald-soft);
-      border-color: var(--emerald);
-      color: var(--emerald-bright);
-    }
-    .voice-btn.paused {
-      background: var(--amber-soft);
-      border-color: var(--amber);
-      color: #fcd34d;
-    }
-    .mic-pulse {
-      width: 9px;
-      height: 9px;
-      border-radius: 999px;
-      background: var(--muted);
-    }
-    .voice-btn.active .mic-pulse {
-      background: var(--emerald-bright);
-      animation: pulseMic 1.2s infinite;
-    }
-    @keyframes pulseMic {
-      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
-      70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
-    }
-
-    .nav-row {
-      display: grid;
-      grid-template-columns: 1fr 2fr;
-      gap: 10px;
-    }
-    .nav-btn {
+    .qa-pill-btn {
       appearance: none;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
       font: inherit;
-      font-size: 16px;
-      font-weight: 800;
-      min-height: 56px;
-      border-radius: 15px;
+      font-size: 12px;
+      font-weight: 700;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 999px;
       cursor: pointer;
-      display: flex;
-      flex-direction: column;
+      display: inline-flex;
       align-items: center;
-      justify-content: center;
-      gap: 2px;
-      transition: transform 100ms ease, background 140ms ease;
+      gap: 6px;
+      flex-shrink: 0;
     }
-    .nav-btn:active { transform: scale(0.97); }
-    .nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-    .nav-btn.primary {
-      background: var(--brand);
-      border-color: var(--brand);
-      color: #fff;
-      box-shadow: 0 6px 20px rgba(79, 124, 255, 0.35);
+    .qa-pill-btn:active { background: var(--surface-3); }
+    .qa-cnt {
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--brand-soft);
+      color: #93b4ff;
     }
-    .nav-btn.primary.slide-flip {
-      background: linear-gradient(135deg, #2563eb, #059669);
-      border-color: transparent;
-    }
-    .nav-btn .sub {
+    .heard-mini {
+      flex: 1;
+      min-width: 0;
       font-size: 11px;
-      font-weight: 600;
-      opacity: 0.85;
+      color: var(--muted);
+      font-style: italic;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-align: right;
     }
 
-    /* DRAWER / MODAL SHEET */
+    /* HALF-SCREEN TAP FEEDBACK */
+    .tap-flash {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      width: 50%;
+      pointer-events: none;
+      opacity: 0;
+      z-index: 45;
+      transition: opacity 200ms ease;
+    }
+    .tap-flash.left { left: 0; background: linear-gradient(90deg, rgba(148, 163, 184, 0.2), transparent); }
+    .tap-flash.right { right: 0; background: linear-gradient(270deg, rgba(79, 124, 255, 0.24), transparent); }
+    .tap-flash.show { opacity: 1; }
+
+    /* SHEETS (PC/REMOTE + POSSIBLE QUESTIONS) */
     .sheet-backdrop {
       position: fixed;
       inset: 0;
@@ -780,10 +552,8 @@
       justify-content: space-between;
       margin-bottom: 14px;
     }
-    .sheet-hdr h3 { margin: 0; font-size: 17px; }
-    .sheet-sec {
-      margin-bottom: 16px;
-    }
+    .sheet-hdr h3 { margin: 0; font-size: 16.5px; }
+    .sheet-sec { margin-bottom: 15px; }
     .sheet-sec-lbl {
       font-size: 11px;
       font-weight: 800;
@@ -792,11 +562,7 @@
       color: var(--muted);
       margin-bottom: 8px;
     }
-    .pill-grid {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-    }
+    .pill-grid { display: flex; flex-wrap: wrap; gap: 7px; }
     .chip-btn {
       appearance: none;
       border: 1px solid var(--border);
@@ -809,16 +575,8 @@
       border-radius: 10px;
       cursor: pointer;
     }
-    .chip-btn.active {
-      background: var(--brand);
-      border-color: var(--brand);
-      color: #fff;
-    }
-    .url-box {
-      display: flex;
-      gap: 8px;
-      align-items: center;
-    }
+    .chip-btn.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+    .url-box { display: flex; gap: 8px; align-items: center; }
     .url-input {
       flex: 1;
       min-width: 0;
@@ -830,16 +588,27 @@
       padding: 10px 11px;
       border-radius: 10px;
     }
+    .qa-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 13px;
+      margin-bottom: 9px;
+    }
+    .qa-item:last-child { margin-bottom: 0; }
+    .qa-q { font-size: 13.5px; font-weight: 800; color: #93c5fd; margin-bottom: 5px; line-height: 1.35; }
+    .qa-a { font-size: 13.5px; color: var(--text-2); line-height: 1.45; }
+
     .toast {
       position: fixed;
-      top: calc(env(safe-area-inset-top) + 56px);
+      top: calc(env(safe-area-inset-top) + 46px);
       left: 50%;
       transform: translateX(-50%);
       background: #10b981;
       color: #032219;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 800;
-      padding: 8px 14px;
+      padding: 7px 13px;
       border-radius: 999px;
       box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
       z-index: 90;
@@ -848,123 +617,92 @@
       transition: opacity 180ms ease;
     }
     .toast.show { opacity: 1; }
+
     .update-pill {
       position: fixed;
-      top: calc(env(safe-area-inset-top) + 54px);
+      top: calc(env(safe-area-inset-top) + 46px);
       left: 50%;
       transform: translateX(-50%);
       z-index: 95;
       display: none;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       background: #2563eb;
       color: #ffffff;
       border: 1.5px solid #93c5fd;
       border-radius: 999px;
-      padding: 8px 14px;
-      font-size: 13px;
+      padding: 7px 14px;
+      font-size: 12.5px;
       font-weight: 800;
       box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
       cursor: pointer;
     }
     .update-pill.show { display: inline-flex; }
-    .update-pill:active { transform: translateX(-50%) scale(0.96); }
   </style>
 </head>
 <body>
   <div class="app">
-    <!-- TOP BAR -->
+    <!-- COMPACT TOP BAR -->
     <header class="topbar">
       <button type="button" class="conn-pill" id="conn-pill" onclick="openSheet('pair')">
         <span class="conn-dot"></span>
-        <span id="conn-label">Waiting for PC…</span>
+        <span id="conn-label">Waiting…</span>
       </button>
 
       <button type="button" class="timer-pill" id="timer-pill" onclick="toggleTimer()" title="Tap to start/pause 15-min meeting timer">
         <span id="timer-val">00:00</span>
-        <span class="sub">/ 15:00</span>
+        <span class="sub">/ 15m</span>
       </button>
 
       <div class="top-btns">
         <button type="button" class="icon-btn" onclick="adjustFont(-2)" title="Smaller text">A-</button>
         <button type="button" class="icon-btn" onclick="adjustFont(2)" title="Larger text">A+</button>
-        <button type="button" class="mic-btn" id="voice-btn" onclick="toggleVoice()" title="Start / pause voice auto-advance">
+        <button type="button" class="mic-btn" id="voice-btn" onclick="toggleVoice()" title="Start / pause voice follow">
           <span class="mic-pulse"></span>
           <span id="voice-btn-label">Mic</span>
         </button>
       </div>
     </header>
 
-    <!-- COMPUTER SCREEN STATUS STRIP -->
-    <div class="screen-strip">
-      <div class="screen-now">
-        <span class="badge">On PC</span>
-        <span class="lbl" id="pc-screen-label">Overview — Big Picture</span>
+    <!-- RAZOR-THIN PC + AI STATUS RAIL -->
+    <div class="status-rail">
+      <div class="pc-now">
+        <span class="pc-tag">PC</span>
+        <span class="pc-lbl" id="pc-screen-label">Overview — Big Picture</span>
       </div>
-      <span class="beat-count" id="beat-counter">1 / 23</span>
+      <button type="button" class="ai-badge loading" id="ai-badge" onclick="retryLocalAI()">🧠 Loading AI…</button>
     </div>
-    <div class="progress-rail"><div class="progress-fill" id="progress-fill" style="width:4%;"></div></div>
+    <div class="progress-rail"><div class="progress-fill" id="progress-fill" style="width:2%;"></div></div>
 
-    <!-- TELEPROMPTER STAGE -->
-    <main class="stage">
-      <div class="prev-preview" id="prev-preview"></div>
+    <!-- CONTINUOUS CENTER-LOCKED TELEPROMPTER STREAM -->
+    <div class="prompter-wrap">
+      <div class="center-guide" id="center-guide"></div>
+      <main class="prompter-scroll" id="prompter-scroll"></main>
+    </div>
 
-      <section class="script-card" id="script-card">
-        <div class="card-meta">
-          <span class="line-tag" id="line-tag">Overview · Line 1 of 2</span>
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="tone-pill" id="tone-pill">Warm &amp; casual</span>
-            <span class="cue-pill" id="cue-pill">Stays on Overview</span>
-          </div>
-        </div>
-
-        <div class="script-text" id="script-text"></div>
-        <div class="ai-meaning-rail"><div class="ai-meaning-fill" id="ai-meaning-fill"></div></div>
-
-        <div class="advance-bar-wrap" id="advance-bar-wrap">
-          <span class="advance-lbl" id="advance-lbl">Line complete — next…</span>
-          <div class="advance-track"><div class="advance-fill" id="advance-fill"></div></div>
-          <button type="button" class="advance-cancel" onclick="cancelPendingAdvance(true)">Hold</button>
-        </div>
-
-        <div class="voice-strip">
-          <span class="heard-text" id="heard-text">Tap right half for Next · left for Back · Mic for voice</span>
-          <span class="match-pct" id="match-pct"></span>
-        </div>
-        <div class="ai-strip">
-          <button type="button" class="ai-badge loading" id="ai-badge" onclick="retryLocalAI()" style="cursor:pointer;">🧠 Loading AI…</button>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span id="ai-telemetry">Checks off each idea</span>
-            <button type="button" class="mini-reset" onclick="resetCurrentLine()" title="Reset current line">↺</button>
-          </div>
-        </div>
-      </section>
-
-      <div class="pause-note" id="pause-note" style="display:none;"></div>
-
-      <!-- COLLAPSED POSSIBLE QUESTIONS FOR CURRENT PAGE -->
-      <section class="qa-box" id="qa-box">
-        <button type="button" class="qa-toggle" id="qa-toggle" onclick="togglePageQA()">
-          <span class="qa-toggle-left">
-            <span>💬 Possible Questions for This Page</span>
-            <span class="qa-count" id="qa-count">3</span>
-          </span>
-          <span class="qa-chev">▾</span>
-        </button>
-        <div class="qa-list" id="qa-list"></div>
-      </section>
-
-      <div class="next-preview" id="next-preview-box">
-        <div class="next-preview-hdr">
-          <span>Up Next</span>
-          <span id="next-preview-screen"></span>
-        </div>
-        <div class="next-preview-text" id="next-preview-text"></div>
-      </div>
-    </main>
+    <!-- RAZOR-THIN BOTTOM Q&A + HEARD STRIP -->
+    <footer class="bottom-bar">
+      <button type="button" class="qa-pill-btn" id="qa-pill-btn" onclick="openQASheet()">
+        <span>💬 Questions</span>
+        <span class="qa-cnt" id="qa-count">3</span>
+      </button>
+      <span class="heard-mini" id="heard-text">Tap right = Next · left = Back</span>
+    </footer>
   </div>
+
   <div class="tap-flash left" id="tap-flash-left"></div>
   <div class="tap-flash right" id="tap-flash-right"></div>
+
+  <!-- POSSIBLE QUESTIONS SHEET FOR CURRENT PAGE -->
+  <div class="sheet-backdrop" id="sheet-qa" onclick="if(event.target===this) closeSheets()">
+    <div class="sheet">
+      <div class="sheet-hdr">
+        <h3 id="qa-sheet-title">Possible Questions</h3>
+        <button type="button" class="icon-btn" onclick="closeSheets()">Done</button>
+      </div>
+      <div id="qa-sheet-list"></div>
+    </div>
+  </div>
 
   <!-- UNIFIED PC CONNECTION, REMOTE JUMP & PAIRING SHEET -->
   <div class="sheet-backdrop" id="sheet-pair" onclick="if(event.target===this) closeSheets()">
@@ -1003,7 +741,7 @@
         <div class="pill-grid">
           <button type="button" class="chip-btn" onclick="resetTimer()">Reset 15:00 Timer</button>
           <button type="button" class="chip-btn" onclick="forceResync()">Re-Sync PC Now</button>
-          <button type="button" class="chip-btn" onclick="resetCurrentLine(); closeSheets();">Reset Line</button>
+          <button type="button" class="chip-btn" onclick="resetFromTop()">Back to Start</button>
         </div>
       </div>
 
@@ -1033,9 +771,7 @@
 
   <script>
     // =========================================================================
-    // 1. 15-MINUTE WALKTHROUGH SCRIPT (~10 min plain-English reading + ~5 min Q&A)
-    //    Pronunciation cues: "L-D-A-R" (spelled out), "Quad O-b" / "Quad O-a".
-    //    Each beat maps 1-to-1 to the exact screen, tab, pill, or slider on PC.
+    // 1. POSSIBLE QUESTIONS PER PAGE + 15-MINUTE WALKTHROUGH SCRIPT
     // =========================================================================
     const PAGE_QA = {
       'Overview': [
@@ -1049,7 +785,7 @@
         },
         {
           q: '“Can we realistically be live by January 1st?”',
-          a: 'Yes — your active Oklahoma pads are already in place. Once your team exports your full history files and we double-check 3 pads, we can import everything and set up your logins before January 1st.',
+          a: 'Yes — your active Oklahoma pads are already in place. Once your team exports your full history files and we double-check 3 pads, we can import everything and set up your logins before Jan 1st.',
         },
       ],
       '1. How It Works': [
@@ -1077,17 +813,17 @@
         },
         {
           q: '“Do we pay anything for retired or sold sites if we export those too?”',
-          a: 'Zero dollars. Any retired or sold sites your team exports stay stored read-only at no charge so your 5-year EPA audit history stays intact.',
+          a: '$0. Any retired or sold sites your team exports stay stored read-only at no charge so your 5-year EPA audit history stays intact.',
         },
       ],
       '3. Compliance & States': [
         {
           q: '“Does it handle both Quad O-b and Quad O-a?”',
-          a: 'Yes — it tracks Quad O-b quarterly OGI and bimonthly AVO schedules, Quad O-a semi-annual schedules, leak repair clocks, and builds your annual EPA CEDRI Excel workbooks in one click.',
+          a: 'Yes — it tracks Quad O-b quarterly OGI and bimonthly AVO schedules, Quad O-a semi-annual schedules, leak repair clocks, and builds your annual EPA CEDRI Excel workbooks in 1 click.',
         },
         {
           q: '“If we add Wyoming or Texas, will field staff in one state see another state’s pads?”',
-          a: 'No. Admins see every state and mode, while individual users can be toggled to only see their assigned state and only L-D-A-R mode without seeing SPCC plans or inspections.',
+          a: 'No. Admins see every state and mode, while regular users can be toggled to only see their assigned state and only L-D-A-R mode without seeing SPCC plans or inspections.',
         },
         {
           q: '“Does it send reminders before a survey or leak repair goes overdue?”',
@@ -1115,7 +851,7 @@
       '5. IT & Exit Control': [
         {
           q: '“Who owns our data, photos, and videos if we ever leave?”',
-          a: 'Camino owns 100% of its data, photos, IR videos, and PDFs from day one. You can export everything in standard Excel, CSV, and ZIP files anytime, plus a 90-day exit archive window.',
+          a: 'Camino owns 100% of its data, photos, IR videos, and PDFs from day 1. You can export everything in standard Excel, CSV, and ZIP files anytime, plus a 90-day exit archive window.',
         },
         {
           q: '“If we move to a Direct SaaS license later, could the price suddenly jump?”',
@@ -1147,14 +883,12 @@
     };
 
     const BEATS = [
-      // --- OVERVIEW (2 lines) ---
+      // --- OVERVIEW ---
       {
         section: 'Overview',
-        lineInSection: '1 of 2',
         tone: 'Warm & casual',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
-        text: "Hey Ethan, thanks for jumping on. I put together a quick walkthrough so we can look at Camino's actual L-D-A-R numbers together, cover billing and I-T data control, and still leave plenty of time for questions in about 15 minutes.",
         display: [
           "Hey Ethan, thanks for jumping on.",
           "I put together a <span class='emp'>QUICK</span> walkthrough so we can look at Camino’s <span class='emp'>ACTUAL</span> L-D-A-R numbers together,",
@@ -1164,11 +898,9 @@
       },
       {
         section: 'Overview',
-        lineInSection: '2 of 2',
         tone: 'Glance at screen',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
-        text: "Right here on the overview is where things stand: 25 active Oklahoma pads already matched up with your S-P-C-C account, a partial history snapshot loaded so you can see how it looks, and an easy way to bring in your full history straight from your team's exports.",
         display: [
           "Right here on the overview is where things stand:",
           "<span class='num'>25</span> active Oklahoma pads <span class='emp'>ALREADY</span> matched up with your S-P-C-C account,",
@@ -1177,14 +909,12 @@
         pauseTip: null,
       },
 
-      // --- SLIDE 0: HOW IT WORKS (3 lines) ---
+      // --- SLIDE 0: HOW IT WORKS ---
       {
         section: '1. How It Works',
-        lineInSection: '1 of 3',
         tone: 'Conversational',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        text: "First, here's the setup we put together based on what you said about wanting to avoid monthly software bills and a slow new-vendor approval.",
         display: [
           "First, here’s the <span class='emp'>SETUP</span> we put together",
           "based on what you said about wanting to <span class='emp'>AVOID</span> monthly software bills and a slow new-vendor approval."
@@ -1193,11 +923,9 @@
       },
       {
         section: '1. How It Works',
-        lineInSection: '2 of 3',
         tone: 'Clear & steady',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        text: "Instead of Camino paying a monthly software subscription, you just pay Baber once a year on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route.",
         display: [
           "Instead of Camino paying a <span class='emp'>MONTHLY</span> software subscription,",
           "you just pay Baber <span class='emp'>ONCE A YEAR</span> on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route."
@@ -1206,11 +934,9 @@
       },
       {
         section: '1. How It Works',
-        lineInSection: '3 of 3',
         tone: 'Reassuring',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        text: "And if Camino ever brings L-D-A-R in-house or switches field contractors later, Baber simply steps out of your workspace and Camino keeps running live on the exact same software under a direct license.",
         display: [
           "And if Camino <span class='emp'>EVER</span> brings L-D-A-R in-house or switches field contractors later,",
           "Baber simply <span class='emp'>STEPS OUT</span> of your workspace, and Camino keeps running <span class='emp'>LIVE</span> on the exact same software under a direct license."
@@ -1218,14 +944,12 @@
         pauseTip: null,
       },
 
-      // --- SLIDE 1: LIVE DATA SNAPSHOT (4 lines) ---
+      // --- SLIDE 1: LIVE DATA SNAPSHOT ---
       {
         section: '2. Live Data Snapshot',
-        lineInSection: '1 of 4',
         tone: 'Matter-of-fact',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
-        text: "Here's where your Oklahoma pads actually sit today. Your 25 active pads are already synced straight from the S-P-C-C side — so your coordinates, counties, and site plans are already in place with no double entry.",
         display: [
           "Here’s where your Oklahoma pads <span class='emp'>ACTUALLY</span> sit today.",
           "Your <span class='num'>25</span> active pads are <span class='emp'>ALREADY</span> synced straight from the S-P-C-C side —",
@@ -1235,25 +959,21 @@
       },
       {
         section: '2. Live Data Snapshot',
-        lineInSection: '2 of 4',
         tone: 'Helpful check-in',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
-        text: "You can see 11 pads coming due in Jan and 7 in Feb — and before Jan 1st, we just need to double-check 3 Oklahoma pads with you: startup dates on Roberts 3 through 5 and Salt Plains, plus the rule tag on Bar K. We've already marked Monty shut-in so its alerts are paused.",
         display: [
           "You can see <span class='num'>11</span> pads coming due in <span class='num'>Jan</span> and <span class='num'>7</span> in <span class='num'>Feb</span> — and before <span class='num'>Jan 1st</span>, we just need to double-check <span class='emp'>3</span> Oklahoma pads with you:",
           "startup dates on <span class='num'>Roberts 3–5</span> and <span class='num'>Salt Plains</span>, plus the rule tag on <span class='num'>Bar K</span>.",
           "We’ve <span class='emp'>ALREADY</span> marked Monty shut-in so its alerts are paused."
         ],
-        pauseTip: "Optional pause: let Ethan note anything quick about those 3 pads, or move to History.",
+        pauseTip: "Optional pause: let Ethan note anything quick about those 3 pads, or keep rolling.",
       },
       {
         section: '2. Live Data Snapshot',
-        lineInSection: '3 of 4',
         tone: 'Casual preview',
         pcLabel: 'Slide 2 — Partial History Snapshot',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'history' },
-        text: "On the history tab, we loaded a small partial snapshot of your Oklahoma history just so you can see how the charts, leak logs, and timelines work with real Camino pads.",
         display: [
           "On the history tab, we loaded a <span class='emp'>SMALL PARTIAL SNAPSHOT</span> of your Oklahoma history",
           "just so you can see how the charts, leak logs, and timelines work with <span class='emp'>REAL</span> Camino pads."
@@ -1262,27 +982,23 @@
       },
       {
         section: '2. Live Data Snapshot',
-        lineInSection: '4 of 4',
         tone: 'Collaborative ask',
         pcLabel: 'Slide 2 — Exports Needed From Camino',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'archive' },
-        text: "To get your complete, verified history loaded before Jan 1st, here's what we'd love for your team to export and send over directly: your full facility list, your O-G-I, A-V-O, and leak spreadsheets, plus any site plans, photos, or retired pads you want kept on file.",
         display: [
           "To get your <span class='emp'>COMPLETE, VERIFIED</span> history loaded before <span class='num'>Jan 1st</span>,",
           "here’s what we’d love for <span class='emp'>YOUR TEAM</span> to export and send over directly:",
           "your full facility list, your O-G-I, A-V-O, and leak spreadsheets — plus any site plans, photos, or retired pads you want kept on file."
         ],
-        pauseTip: "Good spot to ask Ethan if he or someone on his team can pull those exports this week.",
+        pauseTip: "Good spot to ask Ethan if someone on his team can pull those exports this week.",
       },
 
-      // --- SLIDE 2: COMPLIANCE ENGINE & MULTI-STATE (3 lines) ---
+      // --- SLIDE 2: COMPLIANCE ENGINE & MULTI-STATE ---
       {
         section: '3. Compliance & States',
-        lineInSection: '1 of 3',
         tone: 'Confident & clear',
         pcLabel: 'Slide 3 — Compliance (Quad O-b)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'oooob' },
-        text: "On the compliance side, Survey Route tracks federal Quad O-b, Quad O-a, and Subpart W automatically — including 90-day startup clocks, quarterly O-G-I and bimonthly A-V-O schedules, leak repair deadlines, and 1-click E-P-A CEDRI Excel workbooks.",
         display: [
           "On the compliance side, Survey Route tracks federal <span class='num'>Quad O-b</span>, <span class='num'>Quad O-a</span>, and <span class='num'>Subpart W</span> <span class='emp'>AUTOMATICALLY</span> —",
           "including <span class='num'>90-day</span> startup clocks, quarterly O-G-I and bimonthly A-V-O schedules,",
@@ -1292,11 +1008,9 @@
       },
       {
         section: '3. Compliance & States',
-        lineInSection: '2 of 3',
         tone: 'Straightforward',
         pcLabel: 'Slide 3 — Compliance (Wyoming)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'wy' },
-        text: "Since Camino also operates outside Oklahoma, the app already has state rule profiles built in for Oklahoma, Texas, Wyoming, Colorado, and New Mexico.",
         display: [
           "Since Camino also operates <span class='emp'>OUTSIDE</span> Oklahoma,",
           "the app <span class='emp'>ALREADY</span> has state rule profiles built in for <span class='num'>Oklahoma, Texas, Wyoming, Colorado, and New Mexico</span>."
@@ -1305,11 +1019,9 @@
       },
       {
         section: '3. Compliance & States',
-        lineInSection: '3 of 3',
         tone: 'Practical benefit',
         pcLabel: 'Slide 3 — Compliance (Texas)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'tx' },
-        text: "We've also built per-user state and mode switches right into your account. Your admins see every state and mode, while regular users can be set to only see their assigned state and only L-D-A-R mode — without touching S-P-C-C plans or inspections.",
         display: [
           "We’ve also built <span class='emp'>PER-USER</span> state and mode switches right into your account.",
           "Your <span class='emp'>ADMINS</span> see every state and mode,",
@@ -1318,14 +1030,12 @@
         pauseTip: null,
       },
 
-      // --- SLIDE 3: ANNUAL PRICING CALCULATOR (4 lines) ---
+      // --- SLIDE 3: ANNUAL PRICING CALCULATOR ---
       {
         section: '4. Annual Pricing',
-        lineInSection: '1 of 4',
         tone: 'Plain & direct',
         pcLabel: 'Slide 4 — Pricing (25 Sites · $3,600/yr)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        text: "Now let's look at pricing. For up to 25 active sites, it's a flat $3,600 a year billed once a year on Net 30 terms, with $0 setup or migration fees for Oklahoma.",
         display: [
           "Now let’s look at pricing.",
           "For up to <span class='num'>25</span> active sites, it’s a <span class='emp'>FLAT</span> <span class='num'>$3,600/yr</span> — billed <span class='emp'>ONCE</span> a year on <span class='num'>Net 30</span> terms,",
@@ -1335,11 +1045,9 @@
       },
       {
         section: '4. Annual Pricing',
-        lineInSection: '2 of 4',
         tone: 'No-surprises vibe',
         pcLabel: 'Slide 4 — Pricing (25 Sites · Buffer)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        text: "We also built in a mid-year buffer so you aren't getting hit with new bills every time a pad comes online or gets sold. You can add or retire up to 5 sites during the year with $0 mid-year adjustments — just 1 clean true-up every December.",
         display: [
           "We also built in a <span class='emp'>MID-YEAR BUFFER</span> so you aren’t getting hit with new bills every time a pad comes online or gets sold.",
           "You can add or retire up to <span class='num'>5 sites</span> during the year with <span class='emp'>$0</span> mid-year adjustments —",
@@ -1349,11 +1057,9 @@
       },
       {
         section: '4. Annual Pricing',
-        lineInSection: '3 of 4',
         tone: 'Watch slider move',
         pcLabel: 'Slide 4 — Pricing (Live Demo: 60 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 60 },
-        text: "If Camino adds active pads in other states, the per-site rate drops automatically as you grow — $140 per site from 26 to 50, $130 from 51 to 100, and $115 above 100.",
         display: [
           "If Camino adds active pads in other states, the per-site rate <span class='emp'>DROPS AUTOMATICALLY</span> as you grow:",
           "<span class='num'>$140</span>/site from <span class='num'>26–50</span>,",
@@ -1363,11 +1069,9 @@
       },
       {
         section: '4. Annual Pricing',
-        lineInSection: '4 of 4',
         tone: 'Transparent',
         pcLabel: 'Slide 4 — Pricing (Back to 25 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        text: "That annual fee includes unlimited Camino users, 4 live web trainings a year, and 3 hours a month of platform support. Most 25-site accounts use under 1 hour a month — extra platform support's $80 an hour, and field consulting stays at our regular Baber contract rates.",
         display: [
           "That annual fee includes <span class='emp'>UNLIMITED</span> Camino users, <span class='num'>4</span> live web trainings/yr, and <span class='num'>3 hrs/mo</span> of platform support.",
           "Most <span class='num'>25-site</span> accounts use <span class='emp'>UNDER 1 HR</span> a month —",
@@ -1376,14 +1080,12 @@
         pauseTip: "Good spot to pause briefly if Ethan wants to ask about site counts or pricing.",
       },
 
-      // --- SLIDE 4: IT & DATA CONTROL + COMPARE BOTH (4 lines) ---
+      // --- SLIDE 4: IT & DATA CONTROL + COMPARE BOTH ---
       {
         section: '5. IT & Exit Control',
-        lineInSection: '1 of 4',
         tone: 'Direct for IT',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
-        text: "I know your I-T team wanted to see data ownership and exit rights in writing, so we put 2 clear protections straight into the agreement.",
         display: [
           "I know your <span class='emp'>I-T TEAM</span> wanted to see data ownership and exit rights <span class='emp'>IN WRITING</span>,",
           "so we put <span class='emp'>2 CLEAR PROTECTIONS</span> straight into the agreement."
@@ -1392,11 +1094,9 @@
       },
       {
         section: '5. IT & Exit Control',
-        lineInSection: '2 of 4',
         tone: 'Strong reassurance',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
-        text: "First, Camino owns 100% of its data from day 1. If our field contract ever ends, Baber's removed from your account and Camino steps straight into a direct software agreement at the exact same annual pricing, with a 24-month rate cap and zero downtime.",
         display: [
           "First, Camino owns <span class='emp'>100%</span> of its data from <span class='num'>day 1</span>.",
           "If our field contract <span class='emp'>EVER ENDS</span>, Baber’s removed from your account and Camino steps straight into a direct software agreement",
@@ -1406,11 +1106,9 @@
       },
       {
         section: '5. IT & Exit Control',
-        lineInSection: '3 of 4',
         tone: 'Clear & open',
         pcLabel: 'Slide 5 — IT & Data Control (Option B)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionB' },
-        text: "Second, if Camino ever leaves the platform completely, you can download a full bulk export anytime — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video — plus a 90-day archive window at $0 extra.",
         display: [
           "Second, if Camino ever leaves the platform <span class='emp'>COMPLETELY</span>,",
           "you can download a <span class='emp'>FULL BULK EXPORT ANYTIME</span> — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video —",
@@ -1420,11 +1118,9 @@
       },
       {
         section: '5. IT & Exit Control',
-        lineInSection: '4 of 4',
         tone: 'Compare table open',
         pcLabel: 'Compare Both — Contractor PO vs Direct SaaS',
         screen: { view: 'slide', slide: 4, compare: true },
-        text: "And side by side, here's the only difference between a Baber Contractor P-O and a direct software agreement on day 1: exact same app, exact same $3,600 base price, and exact same data rights — Contractor P-O's just faster through your existing vendor setup.",
         display: [
           "And side by side, here’s the <span class='emp'>ONLY</span> difference between a Baber Contractor P-O and a direct software agreement on <span class='num'>day 1</span>:",
           "<span class='emp'>EXACT SAME</span> app, <span class='emp'>EXACT SAME</span> <span class='num'>$3,600</span> base price, and <span class='emp'>EXACT SAME</span> data rights —",
@@ -1433,14 +1129,12 @@
         pauseTip: null,
       },
 
-      // --- SLIDE 5: GO-LIVE SCHEDULE & 3 QUESTIONS (3 lines) ---
+      // --- SLIDE 5: GO-LIVE SCHEDULE & 3 QUESTIONS ---
       {
         section: '6. Jan 1 Schedule',
-        lineInSection: '1 of 3',
         tone: 'Clear timeline',
         pcLabel: 'Slide 6 — Launch Plan (Dec 10–15)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 0 },
-        text: "To hit a smooth Jan 1st go-live, the schedule's pretty light. This week we confirm your active site count and billing path, and send the written agreement over to your I-T and legal team.",
         display: [
           "To hit a smooth <span class='num'>Jan 1st</span> go-live, the schedule’s pretty light.",
           "<span class='emp'>THIS WEEK</span> we confirm your active site count and billing path, and send the written agreement over to your I-T and legal team."
@@ -1449,11 +1143,9 @@
       },
       {
         section: '6. Jan 1 Schedule',
-        lineInSection: '2 of 3',
         tone: 'Easy next steps',
         pcLabel: 'Slide 6 — Launch Plan (Dec 16–30)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 2 },
-        text: "Next week we verify those 3 Oklahoma pads and load the exports your team sends over — and the week of Dec 23rd we set up Camino user logins, automated due-date alerts, and run your 1st live training.",
         display: [
           "<span class='emp'>NEXT WEEK</span> we verify those <span class='num'>3</span> Oklahoma pads and load the exports your team sends over —",
           "and the week of <span class='num'>Dec 23rd</span> we set up Camino user logins, automated due-date alerts, and run your <span class='emp'>1ST LIVE TRAINING</span>."
@@ -1462,22 +1154,49 @@
       },
       {
         section: '6. Jan 1 Schedule',
-        lineInSection: '3 of 3',
         tone: 'Open Q&A — pause after',
         pcLabel: 'Slide 6 — Jan 1 Go-Live & 3 Questions',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 3 },
-        text: "So really we just have 3 quick questions to kick things off: how many active sites outside Oklahoma should we plan for, can we confirm those 3 Oklahoma pads, and does the annual Baber P-O route work best for your team? What questions come to mind first?",
         display: [
           "So really we just have <span class='emp'>3 QUICK QUESTIONS</span> to kick things off:",
           "how many active sites <span class='emp'>OUTSIDE OKLAHOMA</span> should we plan for — can we confirm those <span class='num'>3 Oklahoma pads</span> — and does the annual Baber P-O route work best for your team?",
           "<span class='emp'>WHAT QUESTIONS</span> come to mind first?"
         ],
-        pauseTip: "Final line! Switch to open Q&A — you should have ~5 minutes left in the 15-minute slot.",
+        pauseTip: "Final line! Open Q&A — you should have ~5 minutes left in the 15-minute slot.",
       },
     ];
 
+    // Flatten beats into a continuous list of individual phrases so scrolling glides
+    // smoothly phrase-by-phrase into the vertical center and flips Ethan's PC immediately
+    // whenever we cross into a new screen!
+    function stripHtml(html) {
+      return (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    const PHRASES = [];
+    BEATS.forEach((beat, bIdx) => {
+      beat.display.forEach((html, pIdx) => {
+        PHRASES.push({
+          id: PHRASES.length,
+          beatIdx: bIdx,
+          phraseInBeat: pIdx,
+          isFirstInBeat: pIdx === 0,
+          isLastInBeat: pIdx === beat.display.length - 1,
+          html,
+          plain: stripHtml(html),
+          section: beat.section,
+          pcLabel: beat.pcLabel,
+          screen: beat.screen,
+        });
+      });
+    });
+
+    function screenSig(sc) {
+      return JSON.stringify([sc.view, sc.slide, sc.compare, sc.readinessTab, sc.regKey, sc.sites, sc.exitTab, sc.milestoneIdx]);
+    }
+
     // =========================================================================
-    // 2. PHONETIC & NUMBER ALIASES FOR ROCK-SOLID VOICE TRACKING (iOS + Chrome)
+    // 2. PHONETIC NORMALIZATION FOR CLEAN MATCHING
     // =========================================================================
     const STOPWORDS = new Set([
       'a','an','the','and','or','but','if','of','to','in','on','at','for','with','by','as','is','are','was','were',
@@ -1492,83 +1211,48 @@
       camino: ['camino','kamino','comino','caminos','kaminos'],
       ogi: ['ogi','oggy','augie'],
       avo: ['avo','aveo','ava'],
-      quad: ['quad','quads','claude','squad','kwad'],
+      quad: ['quad','quads','claude','squad'],
       ob: ['ob','oooob','obe'],
       oa: ['oa','ooooa'],
-      cedri: ['cedri','cedric','sedri','sentry','cedary','cedar'],
+      cedri: ['cedri','cedric','sedri','sentry'],
       saas: ['saas','sass','sas'],
       po: ['po','purchaseorder'],
-      csv: ['csv'],
-      pdf: ['pdf'],
-      ir: ['ir','infrared'],
-      epa: ['epa'],
-      it: ['it'],
-      '2017': ['2017','seventeen'],
-      '2026': ['2026','twentysix'],
-      '30': ['30','thirty'],
-      '100': ['100','hundred'],
-      '25': ['25','twentyfive'],
-      '245': ['245','fortyfive'],
-      '541': ['541','fortyone'],
-      '2491': ['2491','ninetyone'],
-      '3600': ['3600','thirtysix'],
     };
 
-    // Normalize spelled-out acronyms & multi-word phrases BEFORE splitting into tokens.
-    // This prevents single letters ("a", "i", "oh") in casual speech from ever false-matching acronyms.
     function normalizeTranscriptToTokens(rawText) {
       let t = ' ' + (rawText || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ') + ' ';
-      const phraseRules = [
-        [/\bl\s+d\s+a\s+r\b/g, ' ldar '],
-        [/\bel\s+dar\b/g, ' ldar '],
-        [/\bl\s+dar\b/g, ' ldar '],
-        [/\bs\s+p\s+c\s+c\b/g, ' spcc '],
-        [/\bs\s+p\s+c\b/g, ' spcc '],
-        [/\bo\s+g\s+i\b/g, ' ogi '],
-        [/\ba\s+v\s+o\b/g, ' avo '],
-        [/\bquad\s+o\s+b\b/g, ' quad ob '],
-        [/\bquad\s+oh\s+b\b/g, ' quad ob '],
-        [/\bquad\s+oh\s+bee\b/g, ' quad ob '],
-        [/\bquad\s+o\s+a\b/g, ' quad oa '],
-        [/\bquad\s+oh\s+a\b/g, ' quad oa '],
-        [/\bp\s+o\b/g, ' po '],
-        [/\bpurchase\s+order\b/g, ' po '],
-        [/\bc\s+s\s+v\b/g, ' csv '],
-        [/\bp\s+d\s+f\b/g, ' pdf '],
-        [/\bi\s+r\b/g, ' ir '],
-        [/\be\s+p\s+a\b/g, ' epa '],
-        [/\bi\s+t\b/g, ' it '],
-        [/\bsub\s+part\b/g, ' subpart '],
-        [/\bdown\s+time\b/g, ' downtime '],
-        [/\bwork\s+space\b/g, ' workspace '],
-        [/\bwork\s+books?\b/g, ' workbooks '],
-        [/\bspread\s+sheets?\b/g, ' spreadsheets '],
-        [/\blog\s+ins?\b/g, ' logins '],
-        [/\bset\s+up\b/g, ' setup '],
+      const rules = [
+        [/\bl\s+d\s+a\s+r\b/g, ' ldar '], [/\bel\s+dar\b/g, ' ldar '], [/\bl\s+dar\b/g, ' ldar '],
+        [/\bs\s+p\s+c\s+c\b/g, ' spcc '], [/\bo\s+g\s+i\b/g, ' ogi '], [/\ba\s+v\s+o\b/g, ' avo '],
+        [/\bquad\s+o\s+b\b/g, ' quad ob '], [/\bquad\s+oh\s+b\b/g, ' quad ob '],
+        [/\bquad\s+o\s+a\b/g, ' quad oa '], [/\bquad\s+oh\s+a\b/g, ' quad oa '],
+        [/\bp\s+o\b/g, ' po '], [/\bpurchase\s+order\b/g, ' po '],
+        [/\bc\s+s\s+v\b/g, ' csv '], [/\bp\s+d\s+f\b/g, ' pdf '], [/\bi\s+r\b/g, ' ir '],
+        [/\be\s+p\s+a\b/g, ' epa '], [/\bi\s+t\b/g, ' it '],
       ];
-      for (const [rx, rep] of phraseRules) {
-        t = t.replace(rx, rep);
-      }
+      for (const [rx, rep] of rules) t = t.replace(rx, rep);
       return t.trim().split(/\s+/).filter(Boolean);
     }
 
-    function cleanWord(raw) {
-      return (raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    function wordsMatch(a, b) {
+      if (!a || !b || b.length < 2) return false;
+      if (a === b) return true;
+      if (a.length >= 3 && (b === a + 's' || a === b + 's')) return true;
+      if (a.length >= 4 && (b === a + 'es' || a === b + 'es')) return true;
+      const al = PHONETIC_ALIASES[a];
+      return Boolean(al && al.includes(b));
     }
 
-    function wordsMatch(scriptNorm, spokenNorm) {
-      if (!scriptNorm || !spokenNorm) return false;
-      // Ignore bare 1-letter words in casual speech so "a" / "I" never match acronyms
-      if (spokenNorm.length < 2) return false;
-      if (scriptNorm === spokenNorm) return true;
-      // Exact singular/plural match (e.g. pad/pads, site/sites, Camino/Camino's)
-      if (scriptNorm.length >= 3 && (spokenNorm === scriptNorm + 's' || scriptNorm === spokenNorm + 's')) return true;
-      if (scriptNorm.length >= 4 && (spokenNorm === scriptNorm + 'es' || scriptNorm === spokenNorm + 'es')) return true;
-      // Hyphenated word suffix (e.g. newvendor -> vendor)
-      if (spokenNorm.length >= 4 && scriptNorm.endsWith(spokenNorm)) return true;
-      const aliases = PHONETIC_ALIASES[scriptNorm];
-      if (aliases && aliases.includes(spokenNorm)) return true;
-      return false;
+    function countOverlap(spokenTokens, targetText) {
+      const targets = new Set(normalizeTranscriptToTokens(targetText).filter((w) => w.length >= 3 && !STOPWORDS.has(w)));
+      const hits = new Set();
+      for (const tok of spokenTokens) {
+        if (tok.length < 3 || STOPWORDS.has(tok)) continue;
+        for (const tw of targets) {
+          if (wordsMatch(tw, tok)) { hits.add(tw); break; }
+        }
+      }
+      return hits.size;
     }
 
     // =========================================================================
@@ -1581,74 +1265,296 @@
     let room = (urlParams.get('room') || localStorage.getItem('sr_camino_room') || 'camino-ethan-2027')
       .trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'camino-ethan-2027';
 
-    let beatIdx = 0;
+    let activePhraseIdx = 0;
+    let lastPushedScreenSig = null;
     let seq = 1;
-    let fontSize = parseInt(localStorage.getItem('sr_teleprompter_font') || '23', 10) || 23;
+    let fontSize = parseInt(localStorage.getItem('sr_teleprompter_font') || '24', 10) || 24;
     document.documentElement.style.setProperty('--script-size', fontSize + 'px');
+
+    const phraseDoneSet = new Set();
 
     let supaClient = null;
     let supaChannel = null;
     let localBus = null;
-    let pcConnected = false;
-
-    // Timer state
     let timerRunning = false;
     let elapsedSec = 0;
     let timerInterval = null;
 
-    // Voice recognition & per-idea local AI contextual judge state
+    // Voice & Free Local AI (MiniLM) state
     let voiceEnabled = false;
     let voicePaused = false;
     let recognition = null;
     let wakeLock = null;
-    let currentWordCount = 0;
-    let lastSpeechAt = 0;
-    let finishPauseTimer = null;
-    let advanceTimer = null;
+    let liveSessionWords = [];
+    let phraseStartWordOffset = 0;
+    let bankedPhraseWords = [];
+    let phraseActivatedAt = Date.now();
     let settleUntil = 0;
-    let selfCorrectCooldownUntil = 0;
-    let lastMoveWasAuto = false;
-    let beatActivatedAt = Date.now();
+    let lastSpeechAt = 0;
 
-    // Rock-solid iOS Safari + Chrome speech offset tracking (ZERO double-counting, ZERO cross-beat bleed)
-    let liveSessionWords = [];     // full reconstructed words from current SpeechRecognition session
-    let beatStartWordOffset = 0;   // index inside liveSessionWords where THIS beat started
-    let bankedBeatWords = [];      // words banked from earlier recognition restarts on THIS beat
-
-    // Per-idea/phrase completion state on the current beat
-    let currentPhraseDone = [];    // boolean[] matching BEATS[beatIdx].display.length
-    let currentPhraseSims = [];    // number[] highest cosine similarity seen for each phrase
-
-    // Free open-source in-browser semantic AI (Xenova/all-MiniLM-L6-v2 via Transformers.js)
     let aiExtractor = null;
     let aiReady = false;
     let aiLoadingStarted = false;
-    let beatEmbeddings = [];       // [{ full: Float32Array, phrases: Float32Array[], phraseTexts: string[] }]
+    let aiLastError = '';
+    let aiLoadTimerId = null;
+    let phraseEmbeddings = []; // Float32Array[] (1 per phrase in PHRASES)
     let aiEvalInFlight = false;
     let aiEvalPending = false;
     let lastAiEvalAt = 0;
 
+    // Programmatic scroll guard so auto-scroll doesn't fight manual thumb scroll
+    let programmaticScrollUntil = 0;
+    let manualScrollDebounce = null;
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      window.clearTimeout(el._t);
+      el._t = window.setTimeout(() => el.classList.remove('show'), 1900);
+    }
+
+    function updateConnectionUI(connected) {
+      const pill = document.getElementById('conn-pill');
+      const lbl = document.getElementById('conn-label');
+      pill.classList.toggle('connected', connected);
+      lbl.textContent = connected ? 'PC Connected' : 'Waiting…';
+    }
+
+    function getComputerUrl() {
+      const base = window.location.origin + window.location.pathname.replace(/camino-presenter\.html$/i, 'camino-ldar.html');
+      return `${base}?room=${encodeURIComponent(room)}`;
+    }
+
+    function connectSync() {
+      if (supaChannel && supaClient) { try { supaClient.removeChannel(supaChannel); } catch {} }
+      if (localBus) { try { localBus.close(); } catch {} }
+      updateConnectionUI(false);
+
+      document.getElementById('room-code-input').value = room;
+      document.getElementById('pc-url-input').value = getComputerUrl();
+
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          localBus = new BroadcastChannel('sr-camino-sync-' + room);
+          localBus.onmessage = (ev) => {
+            if (ev.data && ev.data.from === 'screen' && ev.data.type === 'pong') updateConnectionUI(true);
+          };
+          localBus.postMessage({ from: 'phone', type: 'ping' });
+        }
+      } catch {}
+
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        try {
+          if (!supaClient) {
+            supaClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+              auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+            });
+          }
+          supaChannel = supaClient.channel('camino-presenter-' + room, {
+            config: { broadcast: { self: false }, presence: { key: 'phone-' + Math.random().toString(36).slice(2, 7) } },
+          });
+
+          supaChannel
+            .on('broadcast', { event: 'pong' }, () => updateConnectionUI(true))
+            .on('presence', { event: 'sync' }, () => {
+              const state = supaChannel.presenceState();
+              const hasScreen = Object.values(state).some((entries) =>
+                Array.isArray(entries) && entries.some((e) => e && e.role === 'screen')
+              );
+              updateConnectionUI(hasScreen);
+            })
+            .subscribe(async (status) => {
+              if (status === 'SUBSCRIBED') {
+                await supaChannel.track({ role: 'phone', joinedAt: Date.now() });
+                supaChannel.send({ type: 'broadcast', event: 'ping', payload: { at: Date.now() } });
+                broadcastScreenState(PHRASES[activePhraseIdx].screen, true);
+              }
+            });
+        } catch (err) {
+          console.warn('[Teleprompter] Realtime setup error:', err);
+        }
+      }
+    }
+
+    function broadcastScreenState(screenPayload, force = false) {
+      const nextSig = screenSig(screenPayload);
+      if (!force && nextSig === lastPushedScreenSig) return;
+      lastPushedScreenSig = nextSig;
+      const payload = { ...screenPayload, seq: ++seq, at: Date.now() };
+      if (supaChannel) { try { supaChannel.send({ type: 'broadcast', event: 'sync_state', payload }); } catch {} }
+      if (localBus) { try { localBus.postMessage({ from: 'phone', type: 'sync_state', payload }); } catch {} }
+    }
+
+    function sendInstantOverride(partial) {
+      lastPushedScreenSig = null;
+      const payload = { ...partial, seq: ++seq, at: Date.now() };
+      if (supaChannel) { try { supaChannel.send({ type: 'broadcast', event: 'sync_state', payload }); } catch {} }
+      if (localBus) { try { localBus.postMessage({ from: 'phone', type: 'sync_state', payload }); } catch {} }
+      closeSheets();
+      showToast('Updated computer screen');
+    }
+
+    function forceResync() {
+      broadcastScreenState(PHRASES[activePhraseIdx].screen, true);
+      if (supaChannel) { try { supaChannel.send({ type: 'broadcast', event: 'ping', payload: { at: Date.now() } }); } catch {} }
+      closeSheets();
+      showToast('Re-synced computer');
+    }
+
+    // =========================================================================
+    // 4. RENDER CONTINUOUS STREAM + SMOOTH CENTER-LOCKED SCROLLING
+    // =========================================================================
+    function buildContinuousStream() {
+      const container = document.getElementById('prompter-scroll');
+      let html = '';
+      let prevSig = null;
+      let phraseCursor = 0;
+
+      BEATS.forEach((beat, bIdx) => {
+        const sig = screenSig(beat.screen);
+        if (sig !== prevSig) {
+          html += `
+            <div class="slide-marker" data-marker-beat="${bIdx}">
+              <span class="slide-marker-pill">🖥️ ${beat.pcLabel}</span>
+            </div>
+          `;
+          prevSig = sig;
+        }
+
+        html += `<div class="beat-group" data-beat="${bIdx}">`;
+        html += `<div class="beat-head"><span>${beat.section}</span><span class="tone-tag">${beat.tone}</span></div>`;
+
+        beat.display.forEach((lineHtml) => {
+          const pId = phraseCursor++;
+          html += `
+            <div class="p-row" id="p-${pId}" data-pid="${pId}" data-beat="${bIdx}">
+              <span class="p-dot">✓</span>
+              <span class="p-body">${lineHtml}</span>
+            </div>
+          `;
+        });
+
+        if (beat.pauseTip) {
+          html += `<div class="pause-cue">💡 ${beat.pauseTip}</div>`;
+        }
+        html += `</div>`;
+      });
+
+      container.innerHTML = html;
+    }
+
+    function centerPhraseInViewport(idx, instant = false) {
+      const scroller = document.getElementById('prompter-scroll');
+      const row = document.getElementById('p-' + idx);
+      if (!scroller || !row) return;
+      const targetTop = row.offsetTop - (scroller.clientHeight / 2) + (row.offsetHeight / 2);
+      programmaticScrollUntil = Date.now() + (instant ? 120 : 650);
+      scroller.scrollTo({
+        top: Math.max(0, targetTop),
+        behavior: instant ? 'auto' : 'smooth',
+      });
+    }
+
+    function setActivePhrase(idx, opts = {}) {
+      const { scroll = true, instant = false, pushPC = true, markPrevDone = false } = opts;
+      const clamped = Math.max(0, Math.min(PHRASES.length - 1, idx));
+      if (markPrevDone && clamped > activePhraseIdx) {
+        for (let i = activePhraseIdx; i < clamped; i++) phraseDoneSet.add(i);
+      }
+
+      activePhraseIdx = clamped;
+      const p = PHRASES[activePhraseIdx];
+      phraseActivatedAt = Date.now();
+      bankedPhraseWords = [];
+      phraseStartWordOffset = liveSessionWords.length;
+      settleUntil = Date.now() + 260;
+
+      // Update row visual states (past / current / upcoming)
+      document.querySelectorAll('.p-row').forEach((el) => {
+        const id = Number(el.dataset.pid);
+        el.classList.toggle('is-current', id === activePhraseIdx);
+        el.classList.toggle('listening', id === activePhraseIdx && voiceEnabled && !voicePaused);
+        el.classList.toggle('is-past', id < activePhraseIdx);
+        el.classList.toggle('is-upcoming', id > activePhraseIdx && id <= activePhraseIdx + 2);
+        el.classList.toggle('is-done', phraseDoneSet.has(id));
+      });
+
+      document.querySelectorAll('.beat-group').forEach((el) => {
+        el.classList.toggle('is-active-beat', Number(el.dataset.beat) === p.beatIdx);
+      });
+
+      // Top status rail & progress bar
+      document.getElementById('pc-screen-label').textContent = p.pcLabel;
+      document.getElementById('progress-fill').style.width = `${Math.round(((activePhraseIdx + 1) / PHRASES.length) * 100)}%`;
+
+      // Update Q&A pill count for current page
+      const qaItems = PAGE_QA[p.section] || [];
+      document.getElementById('qa-count').textContent = String(qaItems.length);
+
+      if (scroll) centerPhraseInViewport(activePhraseIdx, instant);
+      if (pushPC) broadcastScreenState(p.screen, false);
+
+      if (activePhraseIdx > 0 && !timerRunning && elapsedSec === 0) {
+        toggleTimer(true);
+      }
+    }
+
+    function stepPhrase(delta, markDone = false) {
+      const next = Math.max(0, Math.min(PHRASES.length - 1, activePhraseIdx + delta));
+      if (next === activePhraseIdx) return;
+      setActivePhrase(next, { scroll: true, pushPC: true, markPrevDone: markDone });
+    }
+
+    function jumpToSection(beatIdx) {
+      const firstPhrase = PHRASES.find((p) => p.beatIdx === beatIdx);
+      if (!firstPhrase) return;
+      setActivePhrase(firstPhrase.id, { scroll: true, pushPC: true });
+      closeSheets();
+    }
+
+    function resetFromTop() {
+      phraseDoneSet.clear();
+      setActivePhrase(0, { scroll: true, pushPC: true });
+      closeSheets();
+      showToast('Back to start');
+    }
+
+    // Manual thumb scrolling sync: if the user scrolls manually with their finger,
+    // snap active focus & PC screen cleanly to whichever phrase is centered!
+    function initManualScrollSync() {
+      const scroller = document.getElementById('prompter-scroll');
+      scroller.addEventListener('scroll', () => {
+        if (Date.now() < programmaticScrollUntil) return;
+        window.clearTimeout(manualScrollDebounce);
+        manualScrollDebounce = window.setTimeout(() => {
+          if (Date.now() < programmaticScrollUntil) return;
+          const centerY = scroller.scrollTop + scroller.clientHeight / 2;
+          let bestIdx = activePhraseIdx;
+          let bestDist = Infinity;
+          document.querySelectorAll('.p-row').forEach((el) => {
+            const mid = el.offsetTop + el.offsetHeight / 2;
+            const d = Math.abs(mid - centerY);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = Number(el.dataset.pid);
+            }
+          });
+          if (bestIdx !== activePhraseIdx) {
+            setActivePhrase(bestIdx, { scroll: false, pushPC: true });
+          }
+        }, 160);
+      }, { passive: true });
+    }
+
+    // =========================================================================
+    // 5. FREE LOCAL AI (MiniLM) — FAST, ZERO-DELAY CONTINUOUS VOICE FOLLOW
+    // =========================================================================
     function setAiBadge(mode, text) {
       const el = document.getElementById('ai-badge');
       if (!el) return;
       el.className = 'ai-badge ' + mode;
       el.textContent = text;
-    }
-
-    function setAiMeaningMeter(pct) {
-      const el = document.getElementById('ai-meaning-fill');
-      if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-    }
-
-    function stripHtmlTags(html) {
-      return (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    }
-
-    function getBeatPlainPhrases(beat) {
-      if (Array.isArray(beat.display) && beat.display.length > 0) {
-        return beat.display.map(stripHtmlTags).filter(Boolean);
-      }
-      return [beat.text];
     }
 
     function dotProduct(a, b) {
@@ -1664,14 +1570,8 @@
       return out.data;
     }
 
-    let aiLastError = '';
-    let aiLoadTimerId = null;
-
     function retryLocalAI() {
-      if (aiReady) {
-        showToast('Local AI is active & ready');
-        return;
-      }
+      if (aiReady) { showToast('Local AI is active'); return; }
       if (aiLoadingStarted && !aiLastError) return;
       aiLoadingStarted = false;
       aiLastError = '';
@@ -1681,9 +1581,6 @@
     async function loadPipelineWithFallback(onProgress) {
       const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-
-      // On iPhone/iPad Safari, @xenova/transformers@2.17.2 (pure single-thread WASM, no JSEP)
-      // is far more reliable than v3's JSEP WebGPU/threaded WASM bundle.
       const attempts = isIOS
         ? [
             { label: 'v2-cache', url: 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2', v3: false, cache: true },
@@ -1695,7 +1592,6 @@
             { label: 'v2-cache', url: 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2', v3: false, cache: true },
             { label: 'v2-nocache', url: 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2', v3: false, cache: false },
           ];
-
       let lastErr = null;
       for (const att of attempts) {
         try {
@@ -1711,14 +1607,13 @@
           const opts = att.v3
             ? { device: 'wasm', dtype: 'q8', progress_callback: onProgress }
             : { quantized: true, progress_callback: onProgress };
-          const extractor = await tf.pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', opts);
-          return extractor;
+          return await tf.pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', opts);
         } catch (err) {
-          console.warn(`[LocalAI] Attempt ${att.label} failed:`, err);
+          console.warn(`[LocalAI] ${att.label} failed:`, err);
           lastErr = err;
         }
       }
-      throw lastErr || new Error('Unable to initialize local AI runtime');
+      throw lastErr || new Error('Unable to load local AI');
     }
 
     async function initLocalSemanticAI() {
@@ -1727,343 +1622,46 @@
       aiLastError = '';
       const startedAt = Date.now();
       let latestPct = 0;
-      let phaseLabel = 'Loading AI';
+      let phaseLabel = 'AI';
 
-      const renderLoadStatus = () => {
+      const renderStatus = () => {
         const sec = ((Date.now() - startedAt) / 1000).toFixed(0);
         const pctStr = latestPct > 0 ? ` ${latestPct}%` : '';
         setAiBadge('loading', `🧠 ${phaseLabel}${pctStr} · ${sec}s`);
       };
-      renderLoadStatus();
+      renderStatus();
       window.clearInterval(aiLoadTimerId);
-      aiLoadTimerId = window.setInterval(renderLoadStatus, 500);
+      aiLoadTimerId = window.setInterval(renderStatus, 500);
 
       try {
         aiExtractor = await loadPipelineWithFallback((p) => {
           if (p && typeof p.progress === 'number' && p.status === 'progress') {
             latestPct = Math.max(latestPct, Math.round(p.progress));
-            renderLoadStatus();
+            renderStatus();
           }
         });
         phaseLabel = 'Indexing';
         latestPct = 0;
-        renderLoadStatus();
+        renderStatus();
 
-        const nextEmbeds = [];
-        for (let i = 0; i < BEATS.length; i++) {
-          const full = await embedText(BEATS[i].text);
-          const phraseTexts = getBeatPlainPhrases(BEATS[i]);
-          const phrases = [];
-          for (const pt of phraseTexts) {
-            phrases.push(await embedText(pt));
-          }
-          nextEmbeds.push({ full, phrases, phraseTexts });
+        const embeds = [];
+        for (let i = 0; i < PHRASES.length; i++) {
+          embeds.push(await embedText(PHRASES[i].plain));
         }
-        beatEmbeddings = nextEmbeds;
+        phraseEmbeddings = embeds;
         aiReady = true;
         window.clearInterval(aiLoadTimerId);
         const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-        setAiBadge('ready', `🧠 Local AI Ready (${totalSec}s)`);
-        document.getElementById('ai-telemetry').textContent = 'Checks off each idea';
+        setAiBadge('ready', `🧠 AI Ready (${totalSec}s)`);
       } catch (err) {
         window.clearInterval(aiLoadTimerId);
-        console.warn('[LocalAI] All attempts failed:', err);
+        console.warn('[LocalAI] Load failed:', err);
         aiReady = false;
-        aiLastError = (err && err.message) ? String(err.message).slice(0, 48) : 'Load failed';
-        setAiBadge('', 'AI failed — Tap to Retry');
-        document.getElementById('ai-telemetry').textContent = aiLastError;
+        aiLastError = (err && err.message) ? String(err.message).slice(0, 34) : 'Load failed';
+        setAiBadge('', 'AI Retry');
       }
     }
 
-    function showToast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.classList.add('show');
-      window.clearTimeout(el._t);
-      el._t = window.setTimeout(() => el.classList.remove('show'), 2100);
-    }
-
-    function updateConnectionUI(connected) {
-      pcConnected = connected;
-      const pill = document.getElementById('conn-pill');
-      const lbl = document.getElementById('conn-label');
-      pill.classList.toggle('connected', connected);
-      lbl.textContent = connected ? 'PC Connected' : 'Waiting for PC…';
-    }
-
-    function getComputerUrl() {
-      const base = window.location.origin + window.location.pathname.replace(/camino-presenter\.html$/i, 'camino-ldar.html');
-      return `${base}?room=${encodeURIComponent(room)}`;
-    }
-
-    function connectSync() {
-      if (supaChannel && supaClient) {
-        try { supaClient.removeChannel(supaChannel); } catch {}
-      }
-      if (localBus) {
-        try { localBus.close(); } catch {}
-      }
-      updateConnectionUI(false);
-
-      document.getElementById('room-code-input').value = room;
-      document.getElementById('pc-url-input').value = getComputerUrl();
-
-      // Local BroadcastChannel fallback
-      try {
-        if (typeof BroadcastChannel !== 'undefined') {
-          localBus = new BroadcastChannel('sr-camino-sync-' + room);
-          localBus.onmessage = (ev) => {
-            if (ev.data && ev.data.from === 'screen' && ev.data.type === 'pong') {
-              updateConnectionUI(true);
-            }
-          };
-          localBus.postMessage({ from: 'phone', type: 'ping' });
-        }
-      } catch {}
-
-      // Supabase Realtime Broadcast + Presence
-      if (window.supabase && typeof window.supabase.createClient === 'function') {
-        try {
-          if (!supaClient) {
-            supaClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-              auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-            });
-          }
-          supaChannel = supaClient.channel('camino-presenter-' + room, {
-            config: { broadcast: { self: false }, presence: { key: 'phone-' + Math.random().toString(36).slice(2, 7) } },
-          });
-
-          supaChannel
-            .on('broadcast', { event: 'pong' }, () => {
-              updateConnectionUI(true);
-            })
-            .on('presence', { event: 'sync' }, () => {
-              const state = supaChannel.presenceState();
-              const hasScreen = Object.values(state).some((entries) =>
-                Array.isArray(entries) && entries.some((e) => e && e.role === 'screen')
-              );
-              updateConnectionUI(hasScreen);
-            })
-            .subscribe(async (status) => {
-              if (status === 'SUBSCRIBED') {
-                await supaChannel.track({ role: 'phone', joinedAt: Date.now() });
-                supaChannel.send({ type: 'broadcast', event: 'ping', payload: { at: Date.now() } });
-                broadcastScreenState(BEATS[beatIdx].screen);
-              }
-            });
-        } catch (err) {
-          console.warn('[Teleprompter] Realtime setup error:', err);
-        }
-      }
-    }
-
-    function broadcastScreenState(screenPayload) {
-      const payload = { ...screenPayload, seq: ++seq, at: Date.now() };
-      if (supaChannel) {
-        try {
-          supaChannel.send({ type: 'broadcast', event: 'sync_state', payload });
-        } catch {}
-      }
-      if (localBus) {
-        try {
-          localBus.postMessage({ from: 'phone', type: 'sync_state', payload });
-        } catch {}
-      }
-    }
-
-    function sendInstantOverride(partial) {
-      broadcastScreenState(partial);
-      closeSheets();
-      showToast('Updated computer screen');
-    }
-
-    function forceResync() {
-      broadcastScreenState(BEATS[beatIdx].screen);
-      if (supaChannel) {
-        try { supaChannel.send({ type: 'broadcast', event: 'ping', payload: { at: Date.now() } }); } catch {}
-      }
-      closeSheets();
-      showToast('Re-synced computer');
-    }
-
-    // =========================================================================
-    // 4. TELEPROMPTER RENDERING & NAVIGATION
-    // =========================================================================
-    function screenSignature(sc) {
-      return JSON.stringify([sc.view, sc.slide, sc.compare, sc.readinessTab, sc.regKey, sc.sites, sc.exitTab, sc.milestoneIdx]);
-    }
-
-    function renderBeat(pushToComputer = true) {
-      cancelPendingAdvance(false);
-      const beat = BEATS[beatIdx];
-      const prevBeat = beatIdx > 0 ? BEATS[beatIdx - 1] : null;
-      const nextBeat = beatIdx < BEATS.length - 1 ? BEATS[beatIdx + 1] : null;
-      const nextChangesScreen = nextBeat ? screenSignature(beat.screen) !== screenSignature(nextBeat.screen) : false;
-
-      // Reset per-idea AI state and snapshot exact speech offset so zero prior words leak in
-      const phraseCount = getBeatPlainPhrases(beat).length;
-      currentWordCount = beat.text.split(/\s+/).length;
-      currentPhraseDone = new Array(phraseCount).fill(false);
-      currentPhraseSims = new Array(phraseCount).fill(0);
-      beatActivatedAt = Date.now();
-      lastSpeechAt = 0;
-      bankedBeatWords = [];
-      beatStartWordOffset = liveSessionWords.length;
-      setAiMeaningMeter(0);
-
-      // Top status & progress
-      document.getElementById('pc-screen-label').textContent = beat.pcLabel;
-      document.getElementById('beat-counter').textContent = `${beatIdx + 1} / ${BEATS.length}`;
-      document.getElementById('progress-fill').style.width = `${Math.round(((beatIdx + 1) / BEATS.length) * 100)}%`;
-
-      // Previous line preview
-      document.getElementById('prev-preview').textContent = prevBeat ? prevBeat.text : '';
-
-      // Line meta + tone + screen flip cue
-      document.getElementById('line-tag').textContent = `${beat.section} · Line ${beat.lineInSection}`;
-      const toneEl = document.getElementById('tone-pill');
-      if (toneEl) toneEl.textContent = beat.tone || 'Conversational';
-      const cueEl = document.getElementById('cue-pill');
-      if (!nextBeat) {
-        cueEl.textContent = 'Final Line · Q&A';
-        cueEl.className = 'cue-pill pause-tip';
-      } else if (nextChangesScreen) {
-        cueEl.textContent = `Next → ${nextBeat.pcLabel}`;
-        cueEl.className = 'cue-pill flip';
-      } else {
-        cueEl.textContent = 'Stays on same screen';
-        cueEl.className = 'cue-pill';
-      }
-
-      // Render clickable/highlightable words
-      renderWordsDOM();
-
-      // Pause tip if present
-      const tipEl = document.getElementById('pause-note');
-      if (beat.pauseTip) {
-        tipEl.textContent = '💡 ' + beat.pauseTip;
-        tipEl.style.display = 'block';
-      } else {
-        tipEl.style.display = 'none';
-      }
-
-      // Render collapsed Possible Questions for this page/section
-      renderPageQA(beat.section);
-
-      // Next line preview
-      const nextBox = document.getElementById('next-preview-box');
-      if (nextBeat) {
-        nextBox.style.display = 'block';
-        document.getElementById('next-preview-screen').textContent = nextChangesScreen ? `🖥️ ${nextBeat.pcLabel}` : 'Same screen';
-        document.getElementById('next-preview-text').textContent = nextBeat.text;
-      } else {
-        nextBox.style.display = 'none';
-      }
-
-      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? `Ideas 0/${phraseCount}` : 'Loading AI…') : '';
-      document.querySelector('.stage').scrollTop = 0;
-
-      if (pushToComputer) {
-        broadcastScreenState(beat.screen);
-      }
-
-      // Auto-start meeting timer on first advance if not running yet
-      if (beatIdx > 0 && !timerRunning && elapsedSec === 0) {
-        toggleTimer(true);
-      }
-    }
-
-    let lastRenderedQaSection = null;
-    function renderPageQA(sectionKey) {
-      const box = document.getElementById('qa-box');
-      const items = PAGE_QA[sectionKey] || [];
-      if (sectionKey !== lastRenderedQaSection) {
-        box.classList.remove('open');
-        lastRenderedQaSection = sectionKey;
-      }
-      document.getElementById('qa-count').textContent = String(items.length);
-      document.getElementById('qa-list').innerHTML = items.map((item) => `
-        <div class="qa-item">
-          <div class="qa-q">${item.q}</div>
-          <div class="qa-a">${item.a}</div>
-        </div>
-      `).join('');
-    }
-
-    function togglePageQA() {
-      const box = document.getElementById('qa-box');
-      const willOpen = !box.classList.contains('open');
-      box.classList.toggle('open', willOpen);
-      // Automatically pause voice auto-advance while looking at Q&A answers so the script never jumps mid-answer
-      if (willOpen && voiceEnabled && !voicePaused) {
-        cancelPendingAdvance(false);
-        voicePaused = true;
-        stopRecognition();
-        updateVoiceUI();
-        document.getElementById('heard-text').textContent = 'Voice paused while viewing Q&A — tap Voice button when ready.';
-      }
-    }
-
-    function renderWordsDOM() {
-      const container = document.getElementById('script-text');
-      const beat = BEATS[beatIdx];
-      const phrases = Array.isArray(beat.display) && beat.display.length > 0 ? beat.display : [beat.text];
-      container.innerHTML = phrases.map((line, i) => {
-        const done = Boolean(currentPhraseDone[i]);
-        return `<span class="phrase${done ? ' done' : ''}" data-p="${i}"><span class="phrase-check">✓</span><span class="phrase-body">${line}</span></span>`;
-      }).join('');
-    }
-
-    function stepBeat(delta, isAuto = false) {
-      const next = Math.max(0, Math.min(BEATS.length - 1, beatIdx + delta));
-      if (next === beatIdx) return;
-      beatIdx = next;
-      lastMoveWasAuto = Boolean(isAuto);
-      settleUntil = Date.now() + 1100;
-      renderBeat(true);
-    }
-
-    function selfCorrectToPreviousBeat(seedWords) {
-      if (beatIdx <= 0) return;
-      cancelPendingAdvance(false);
-      beatIdx = beatIdx - 1;
-      lastMoveWasAuto = false;
-      selfCorrectCooldownUntil = Date.now() + 6000;
-      settleUntil = Date.now() + 700;
-      renderBeat(true);
-      if (Array.isArray(seedWords) && seedWords.length > 0) {
-        bankedBeatWords = seedWords.slice(-16);
-      }
-      showToast('↺ Self-corrected to previous line');
-    }
-
-    function jumpToBeat(idx) {
-      beatIdx = Math.max(0, Math.min(BEATS.length - 1, idx));
-      lastMoveWasAuto = false;
-      settleUntil = Date.now() + 1000;
-      renderBeat(true);
-      closeSheets();
-    }
-
-    function resetCurrentLine() {
-      cancelPendingAdvance(false);
-      const phraseCount = getBeatPlainPhrases(BEATS[beatIdx]).length;
-      currentPhraseDone = new Array(phraseCount).fill(false);
-      currentPhraseSims = new Array(phraseCount).fill(0);
-      beatActivatedAt = Date.now();
-      lastMoveWasAuto = false;
-      bankedBeatWords = [];
-      beatStartWordOffset = liveSessionWords.length;
-      setAiMeaningMeter(0);
-      renderWordsDOM();
-      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? `Ideas 0/${phraseCount}` : 'Loading AI…') : '';
-      if (aiReady) document.getElementById('ai-telemetry').textContent = 'Checks off each idea before advancing';
-      showToast('Line reset');
-    }
-
-    // =========================================================================
-    // 5. VOICE-FOLLOW THOUGHT-COMPLETION AUTO-ADVANCE ENGINE
-    // =========================================================================
     async function requestWakeLock() {
       try {
         if ('wakeLock' in navigator && !wakeLock) {
@@ -2076,9 +1674,9 @@
     function updateVoiceUI() {
       const btn = document.getElementById('voice-btn');
       const lbl = document.getElementById('voice-btn-label');
-      const card = document.getElementById('script-card');
+      const guide = document.getElementById('center-guide');
       btn.classList.remove('active', 'paused');
-      card.classList.remove('listening');
+      guide.classList.remove('listening');
 
       if (!voiceEnabled) {
         lbl.textContent = 'Mic';
@@ -2087,19 +1685,20 @@
         lbl.textContent = 'Paused';
       } else {
         btn.classList.add('active');
-        card.classList.add('listening');
+        guide.classList.add('listening');
         lbl.textContent = 'Live';
       }
+      document.querySelectorAll('.p-row').forEach((el) => {
+        el.classList.toggle('listening', Number(el.dataset.pid) === activePhraseIdx && voiceEnabled && !voicePaused);
+      });
     }
 
     function toggleVoice() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SR) {
-        showToast('Voice API unavailable — use Next button');
-        document.getElementById('heard-text').textContent = 'This browser does not support Web Speech API. Use Safari/Chrome or manual Next.';
+        showToast('Voice API unavailable — tap screen to scroll');
         return;
       }
-
       if (!voiceEnabled) {
         voiceEnabled = true;
         voicePaused = false;
@@ -2107,30 +1706,24 @@
         requestWakeLock();
         startRecognition();
         updateVoiceUI();
-        renderWordsDOM();
-        document.getElementById('heard-text').textContent = 'Listening… read the line aloud naturally.';
+        document.getElementById('heard-text').textContent = 'Listening… read naturally';
         return;
       }
-
-      // Toggle pause/resume while keeping session warm
       voicePaused = !voicePaused;
       if (voicePaused) {
-        cancelPendingAdvance(false);
         stopRecognition();
-        document.getElementById('heard-text').textContent = 'Paused — take your time talking with Ethan.';
+        document.getElementById('heard-text').textContent = 'Mic paused — tap Live to resume';
       } else {
         startRecognition();
-        document.getElementById('heard-text').textContent = 'Listening again…';
+        document.getElementById('heard-text').textContent = 'Listening…';
       }
       updateVoiceUI();
-      renderWordsDOM();
     }
 
     function startRecognition() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SR) return;
       stopRecognition();
-
       try {
         recognition = new SR();
         recognition.continuous = true;
@@ -2138,53 +1731,37 @@
         recognition.lang = 'en-US';
         recognition.maxAlternatives = 1;
 
-        // Bank any words already captured on the current beat before starting a fresh session
-        if (liveSessionWords.length > beatStartWordOffset) {
-          bankedBeatWords = bankedBeatWords.concat(liveSessionWords.slice(beatStartWordOffset)).slice(-120);
+        if (liveSessionWords.length > phraseStartWordOffset) {
+          bankedPhraseWords = bankedPhraseWords.concat(liveSessionWords.slice(phraseStartWordOffset)).slice(-60);
         }
         liveSessionWords = [];
-        beatStartWordOffset = 0;
+        phraseStartWordOffset = 0;
 
         recognition.onresult = (event) => {
           if (!voiceEnabled || voicePaused) return;
 
-          // Reconstruct the exact single-source-of-truth word stream from this recognition session.
-          // Works identically on iOS Safari (single growing result) and Chrome (multi-chunk results),
-          // with ZERO double-counting!
           const parts = [];
           for (let i = 0; i < event.results.length; i++) {
             const t = (event.results[i][0]?.transcript || '').trim();
             if (t) parts.push(t);
           }
-          const fullSessionStr = parts.join(' ').trim();
-          const newSessionWords = fullSessionStr ? fullSessionStr.split(/\s+/).filter(Boolean) : [];
+          const fullStr = parts.join(' ').trim();
+          const newWords = fullStr ? fullStr.split(/\s+/).filter(Boolean) : [];
           const prevLen = liveSessionWords.length;
-          liveSessionWords = newSessionWords;
+          liveSessionWords = newWords;
 
-          // Keep the last 72 chars visible in the heard preview
-          if (fullSessionStr) {
-            document.getElementById('heard-text').textContent = '“' + fullSessionStr.slice(-72) + '”';
+          if (fullStr) {
+            document.getElementById('heard-text').textContent = '“' + fullStr.slice(-56) + '”';
           }
 
-          // During the brief settle window right after a beat transition, advance beatStartWordOffset
-          // past any tail words still arriving from the previous beat so ZERO prior words bleed in.
           if (Date.now() < settleUntil) {
-            beatStartWordOffset = liveSessionWords.length;
+            phraseStartWordOffset = liveSessionWords.length;
             return;
           }
-
-          // Only react if genuinely new words arrived on THIS beat
-          if (newSessionWords.length <= prevLen && newSessionWords.length <= beatStartWordOffset) {
-            return;
-          }
+          if (newWords.length <= prevLen && newWords.length <= phraseStartWordOffset) return;
 
           lastSpeechAt = Date.now();
-          // If you are still speaking while a countdown bar is running, cancel it immediately!
-          if (advanceTimer) {
-            cancelPendingAdvance(false);
-          }
-
-          onSpeechUpdated();
+          if (aiReady) scheduleAiScrollEval();
         };
 
         recognition.onerror = (ev) => {
@@ -2192,327 +1769,166 @@
             voiceEnabled = false;
             voicePaused = false;
             updateVoiceUI();
-            document.getElementById('heard-text').textContent = 'Microphone permission blocked. Allow mic access in Safari/Chrome settings.';
+            document.getElementById('heard-text').textContent = 'Mic permission blocked';
           }
         };
 
         recognition.onend = () => {
-          // Mobile Safari/Chrome auto-stop after pauses — seamlessly restart if still active
           if (voiceEnabled && !voicePaused) {
             window.setTimeout(() => {
               if (voiceEnabled && !voicePaused) startRecognition();
-            }, 220);
+            }, 200);
           }
         };
 
         recognition.start();
       } catch (err) {
-        console.warn('[Voice] Could not start recognition:', err);
+        console.warn('[Voice] start error:', err);
       }
     }
 
     function stopRecognition() {
       if (recognition) {
-        try {
-          recognition.onend = null;
-          recognition.stop();
-        } catch {}
+        try { recognition.onend = null; recognition.stop(); } catch {}
         recognition = null;
       }
     }
 
-    function countDistinctMatchesInText(tokens, beatText) {
-      const targetWords = normalizeTranscriptToTokens(beatText).filter((w) => w.length >= 3 && !STOPWORDS.has(w));
-      const targetSet = new Set(targetWords);
-      const hitSet = new Set();
-      for (const tok of tokens) {
-        if (tok.length < 3 || STOPWORDS.has(tok)) continue;
-        for (const tw of targetSet) {
-          if (wordsMatch(tw, tok)) {
-            hitSet.add(tw);
-            break;
-          }
-        }
-      }
-      return hitSet.size;
+    function getCurrentPhraseSpokenWords() {
+      return bankedPhraseWords.concat(liveSessionWords.slice(phraseStartWordOffset));
     }
 
-    function getCurrentBeatWords() {
-      const liveSlice = liveSessionWords.slice(beatStartWordOffset);
-      return bankedBeatWords.concat(liveSlice);
-    }
-
-    function canRunSelfCorrection() {
-      // ONLY allow self-correction right after an AI auto-advance (never override a manual tap!)
-      // and only within the first 12 seconds while 0 ideas on the new card have been covered.
-      if (!lastMoveWasAuto) return false;
-      if (beatIdx <= 0 || Date.now() < selfCorrectCooldownUntil) return false;
-      if (Date.now() - beatActivatedAt > 12000) return false;
-      if (currentPhraseDone.some(Boolean)) return false;
-      return true;
-    }
-
-    function checkLexicalSelfCorrection() {
-      if (!canRunSelfCorrection()) return false;
-      // Strictly inspect ONLY brand-new words spoken AFTER arriving on this card (never prior card tail!)
-      const freshWords = getCurrentBeatWords();
-      if (freshWords.length < 6) return false;
-      const freshTokens = normalizeTranscriptToTokens(freshWords.slice(-14).join(' '));
-      if (freshTokens.length < 6) return false;
-
-      const prevHits = countDistinctMatchesInText(freshTokens, BEATS[beatIdx - 1].text);
-      const currHits = countDistinctMatchesInText(freshTokens, BEATS[beatIdx].text);
-      if (prevHits >= 5 && prevHits >= currHits + 4) {
-        selfCorrectToPreviousBeat(freshWords);
-        return true;
-      }
-      return false;
-    }
-
-    function onSpeechUpdated() {
-      // 1. Instant self-correction if speaker is clearly reading words from the paragraph above
-      if (checkLexicalSelfCorrection()) return;
-
-      // 2. Per-idea local AI contextual judge (re-checks while speaking AND after a natural pause)
-      if (aiReady) {
-        scheduleAiEvaluation();
-        window.clearTimeout(finishPauseTimer);
-        finishPauseTimer = window.setTimeout(() => {
-          if (voiceEnabled && !voicePaused && !advanceTimer) {
-            void runAiEvaluation(true);
-          }
-        }, 820);
-      } else {
-        document.getElementById('match-pct').textContent = 'Loading AI…';
-      }
-    }
-
-    function scheduleAiEvaluation() {
+    function scheduleAiScrollEval() {
       if (!aiReady || !voiceEnabled || voicePaused) return;
+      if (aiEvalInFlight) { aiEvalPending = true; return; }
       const now = Date.now();
-      if (aiEvalInFlight) {
-        aiEvalPending = true;
-        return;
-      }
-      if (now - lastAiEvalAt < 500) {
+      if (now - lastAiEvalAt < 320) {
         if (!aiEvalPending) {
           aiEvalPending = true;
-          window.setTimeout(() => {
-            aiEvalPending = false;
-            scheduleAiEvaluation();
-          }, 520);
+          window.setTimeout(() => { aiEvalPending = false; scheduleAiScrollEval(); }, 340);
         }
         return;
       }
-      void runAiEvaluation(false);
+      void runAiScrollEval();
     }
 
-    async function runAiEvaluation(isAfterPause = false) {
+    async function runAiScrollEval() {
       if (!aiReady || aiEvalInFlight || !voiceEnabled || voicePaused) return;
-      const capturedBeat = beatIdx;
-      const beatWords = getCurrentBeatWords();
-      if (beatWords.length < 4) return;
+      if (activePhraseIdx >= PHRASES.length - 1) return;
 
-      const currEmb = beatEmbeddings[capturedBeat];
-      if (!currEmb || !currEmb.phrases || currEmb.phrases.length === 0) return;
+      const capturedIdx = activePhraseIdx;
+      const spokenWords = getCurrentPhraseSpokenWords();
+      const currPhrase = PHRASES[capturedIdx];
+      const currTargetLen = currPhrase.plain.split(/\s+/).filter(Boolean).length;
+
+      // Minimum words spoken on THIS phrase before we consider it done (fast & crisp, no 5s lag!)
+      const minWords = Math.max(4, Math.floor(currTargetLen * 0.55));
+      if (spokenWords.length < minWords) return;
 
       aiEvalInFlight = true;
       lastAiEvalAt = Date.now();
       try {
-        // Embed the speaker's latest spoken clause (last 12–16 words strictly on THIS beat)
-        const latestWindowStr = beatWords.slice(-15).join(' ');
-        const latestVec = await embedText(latestWindowStr);
-        if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused) return;
+        const spokenStr = spokenWords.slice(-Math.max(14, currTargetLen + 4)).join(' ');
+        const spokenVec = await embedText(spokenStr);
+        if (capturedIdx !== activePhraseIdx || !voiceEnabled || voicePaused) return;
 
-        // A. AI SELF-CORRECTION CHECK (strictly after an auto-advance, using ONLY fresh words on this card)
-        if (
-          canRunSelfCorrection() &&
-          beatWords.length >= 7 &&
-          beatWords.length < Math.floor(currentWordCount * 0.50) &&
-          beatEmbeddings[capturedBeat - 1]?.full
-        ) {
-          const simPrev = dotProduct(latestVec, beatEmbeddings[capturedBeat - 1].full);
-          const simCurr = dotProduct(latestVec, currEmb.full);
-          if (simPrev >= 0.72 && simPrev > simCurr + 0.22) {
-            selfCorrectToPreviousBeat(beatWords.slice(-14));
-            return;
-          }
+        const currSim = dotProduct(spokenVec, phraseEmbeddings[capturedIdx]);
+        const nextSim = phraseEmbeddings[capturedIdx + 1]
+          ? dotProduct(spokenVec, phraseEmbeddings[capturedIdx + 1])
+          : 0;
+        const overlap = countOverlap(normalizeTranscriptToTokens(spokenStr), currPhrase.plain);
+
+        // Smoothly glide right to the next phrase (and flip PC instantly on slide boundary!)
+        // as soon as the current phrase's meaning is covered OR you've already rolled into the next phrase!
+        const currDone =
+          currSim >= 0.66 ||
+          (currSim >= 0.57 && overlap >= 2) ||
+          (currTargetLen <= 7 && currSim >= 0.52 && overlap >= 1);
+
+        const rolledIntoNext =
+          spokenWords.length >= currTargetLen &&
+          nextSim >= 0.64 &&
+          nextSim > currSim + 0.06;
+
+        if (currDone || rolledIntoNext) {
+          stepPhrase(1, true);
         }
-
-        // B. PER-IDEA / PER-PHRASE CONTEXTUAL CHECKING:
-        // Compare your latest spoken window against EACH distinct idea on this card!
-        // A phrase only checks off if your words genuinely express THAT specific idea
-        // (sim >= 0.60, or >= 0.56 with 2+ real content words from that phrase).
-        let phrasesChanged = false;
-        const phraseCount = currEmb.phrases.length;
-
-        // Also check a tighter tail window (last 9 words) for short phrases
-        const shortWindowStr = beatWords.slice(-9).join(' ');
-        const shortVec = beatWords.length > 10 ? await embedText(shortWindowStr) : latestVec;
-        if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused) return;
-
-        for (let p = 0; p < phraseCount; p++) {
-          if (currentPhraseDone[p]) continue;
-          const phraseVec = currEmb.phrases[p];
-          const phrasePlain = currEmb.phraseTexts[p] || '';
-          const phraseWordLen = phrasePlain.split(/\s+/).filter(Boolean).length;
-
-          const simLong = dotProduct(latestVec, phraseVec);
-          const simShort = dotProduct(shortVec, phraseVec);
-          const bestSim = Math.max(simLong, simShort);
-          if (bestSim > currentPhraseSims[p]) currentPhraseSims[p] = bestSim;
-
-          // Guard against a phrase matching only because of generic shared domain words:
-          // check if this phrase is at least as close as unrelated phrases, OR has content overlap
-          const overlapCount = countDistinctMatchesInText(
-            normalizeTranscriptToTokens(latestWindowStr),
-            phrasePlain,
-          );
-          const isVeryShortGreeting = phraseWordLen <= 7;
-          const passed =
-            bestSim >= 0.64 ||
-            (bestSim >= 0.56 && overlapCount >= 2) ||
-            (isVeryShortGreeting && bestSim >= 0.52 && overlapCount >= 1);
-
-          if (passed) {
-            currentPhraseDone[p] = true;
-            phrasesChanged = true;
-          }
-        }
-
-        if (phrasesChanged) {
-          renderWordsDOM();
-        }
-
-        const doneCount = currentPhraseDone.filter(Boolean).length;
-        const finalPhraseDone = currentPhraseDone[phraseCount - 1] === true;
-        // Require EVERY idea on a 2-idea card (2/2), and at least N-1 ideas INCLUDING the final idea on 3-idea cards
-        const requiredIdeas = phraseCount <= 2 ? phraseCount : phraseCount - 1;
-        const ideaPct = Math.round((doneCount / phraseCount) * 100);
-        setAiMeaningMeter(doneCount >= requiredIdeas && finalPhraseDone ? 95 : Math.round(ideaPct * 0.85));
-        document.getElementById('match-pct').textContent = `Ideas ${doneCount}/${phraseCount}`;
-        document.getElementById('ai-telemetry').textContent = finalPhraseDone
-          ? `${doneCount}/${phraseCount} ideas covered · ${beatWords.length}w`
-          : `Waiting for remaining idea(s) (${doneCount}/${phraseCount}) · ${beatWords.length}w`;
-
-        if (capturedBeat >= BEATS.length - 1 || advanceTimer) return;
-
-        // C. ADVANCE GUARD — NEVER JUMPS EARLY:
-        // 1. Must have been on this card at least 3.0 seconds
-        // 2. Must have covered the required ideas AND specifically the FINAL idea on the card
-        // 3. Must have spoken enough real words on THIS beat (>= 58% of card length)
-        // 4. Must have PAUSED speaking for >= 750ms after finishing the final idea!
-        if (Date.now() - beatActivatedAt < 3000) return;
-        if (!finalPhraseDone || doneCount < requiredIdeas) return;
-
-        const minWords = Math.max(10, Math.floor(currentWordCount * 0.58));
-        if (beatWords.length < minWords) return;
-
-        const idleMs = Date.now() - lastSpeechAt;
-        if (!isAfterPause || idleMs < 750) return;
-
-        setAiMeaningMeter(100);
-        scheduleAutoAdvance(1100);
       } catch (err) {
-        console.warn('[LocalAI] Eval error:', err);
+        console.warn('[LocalAI] eval error:', err);
       } finally {
         aiEvalInFlight = false;
         if (aiEvalPending) {
           aiEvalPending = false;
-          scheduleAiEvaluation();
+          scheduleAiScrollEval();
         }
       }
     }
 
-    function scheduleAutoAdvance(delayMs) {
-      if (advanceTimer || beatIdx >= BEATS.length - 1) return;
-      const wrap = document.getElementById('advance-bar-wrap');
-      const fill = document.getElementById('advance-fill');
-      const lbl = document.getElementById('advance-lbl');
-      const card = document.getElementById('script-card');
+    // =========================================================================
+    // 6. HALF-SCREEN TAP NAVIGATION (LEFT = BACK, RIGHT = NEXT)
+    // =========================================================================
+    function initHalfScreenTapNav() {
+      const scroller = document.getElementById('prompter-scroll');
+      let startX = 0, startY = 0, startTime = 0, moved = false;
 
-      const nextBeat = BEATS[beatIdx + 1];
-      const willFlip = nextBeat && screenSignature(BEATS[beatIdx].screen) !== screenSignature(nextBeat.screen);
-      lbl.textContent = willFlip ? `Flipping PC → ${nextBeat.pcLabel}` : 'Line complete — next…';
+      function flashSide(side) {
+        const el = document.getElementById('tap-flash-' + side);
+        if (!el) return;
+        el.classList.add('show');
+        window.clearTimeout(el._t);
+        el._t = window.setTimeout(() => el.classList.remove('show'), 160);
+      }
 
-      card.classList.add('advancing');
-      wrap.classList.add('show');
-      fill.style.transition = 'none';
-      fill.style.width = '0%';
-      void fill.offsetWidth;
-      fill.style.transition = `width ${delayMs}ms linear`;
-      fill.style.width = '100%';
+      scroller.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        startX = e.clientX;
+        startY = e.clientY;
+        startTime = Date.now();
+        moved = false;
+      }, { passive: true });
 
-      advanceTimer = window.setTimeout(() => {
-        advanceTimer = null;
-        wrap.classList.remove('show');
-        card.classList.remove('advancing');
-        if (voiceEnabled && !voicePaused && beatIdx < BEATS.length - 1) {
-          stepBeat(1, true);
+      scroller.addEventListener('pointermove', (e) => {
+        if (Math.abs(e.clientX - startX) > 12 || Math.abs(e.clientY - startY) > 12) moved = true;
+      }, { passive: true });
+
+      scroller.addEventListener('click', (e) => {
+        if (moved || Date.now() - startTime > 420) return;
+        if (e.target.closest('button, a, input')) return;
+        const rect = scroller.getBoundingClientRect();
+        if (e.clientX < rect.left + rect.width / 2) {
+          if (activePhraseIdx > 0) {
+            flashSide('left');
+            stepPhrase(-1, false);
+          }
+        } else {
+          if (activePhraseIdx < PHRASES.length - 1) {
+            flashSide('right');
+            stepPhrase(1, true);
+          }
         }
-      }, delayMs);
+      });
     }
 
-    function cancelPendingAdvance(pauseVoiceToo) {
-      if (advanceTimer) {
-        window.clearTimeout(advanceTimer);
-        advanceTimer = null;
-      }
-      if (finishPauseTimer) {
-        window.clearTimeout(finishPauseTimer);
-        finishPauseTimer = null;
-      }
-      document.getElementById('advance-bar-wrap').classList.remove('show');
-      document.getElementById('script-card').classList.remove('advancing');
-      if (pauseVoiceToo && voiceEnabled && !voicePaused) {
+    // =========================================================================
+    // 7. Q&A SHEET, TIMER, FONT, PAIRING & AUTO-UPDATE WATCHER
+    // =========================================================================
+    function openQASheet() {
+      const sec = PHRASES[activePhraseIdx].section;
+      const items = PAGE_QA[sec] || [];
+      document.getElementById('qa-sheet-title').textContent = `Questions · ${sec}`;
+      document.getElementById('qa-sheet-list').innerHTML = items.map((item) => `
+        <div class="qa-item">
+          <div class="qa-q">${item.q}</div>
+          <div class="qa-a">${item.a}</div>
+        </div>
+      `).join('');
+      if (voiceEnabled && !voicePaused) {
         voicePaused = true;
         stopRecognition();
         updateVoiceUI();
-        document.getElementById('heard-text').textContent = 'Held on this line — tap Voice button when ready to resume.';
+        document.getElementById('heard-text').textContent = 'Mic paused for Q&A';
       }
-    }
-
-    // =========================================================================
-    // 6. TIMER, FONT SIZE, JUMP SHEET & PAIRING HELPERS
-    // =========================================================================
-    function formatMMSS(sec) {
-      const m = Math.floor(sec / 60);
-      const s = sec % 60;
-      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    }
-
-    function renderTimer() {
-      const pill = document.getElementById('timer-pill');
-      document.getElementById('timer-val').textContent = formatMMSS(elapsedSec);
-      pill.classList.toggle('warn', elapsedSec >= 600 && elapsedSec < 900);
-      pill.classList.toggle('over', elapsedSec >= 900);
-    }
-
-    function toggleTimer(forceStart) {
-      timerRunning = typeof forceStart === 'boolean' ? forceStart : !timerRunning;
-      if (timerRunning && !timerInterval) {
-        timerInterval = window.setInterval(() => {
-          elapsedSec++;
-          renderTimer();
-        }, 1000);
-      } else if (!timerRunning && timerInterval) {
-        window.clearInterval(timerInterval);
-        timerInterval = null;
-      }
-    }
-
-    function resetTimer() {
-      toggleTimer(false);
-      elapsedSec = 0;
-      renderTimer();
-      closeSheets();
-      showToast('Timer reset to 00:00');
-    }
-
-    function adjustFont(delta) {
-      fontSize = Math.max(17, Math.min(32, fontSize + delta));
-      document.documentElement.style.setProperty('--script-size', fontSize + 'px');
-      try { localStorage.setItem('sr_teleprompter_font', String(fontSize)); } catch {}
+      openSheet('qa');
     }
 
     function openSheet(name) {
@@ -2521,119 +1937,86 @@
         document.getElementById('room-code-input').value = room;
         document.getElementById('pc-url-input').value = getComputerUrl();
       }
-      document.getElementById('sheet-' + name).classList.add('open');
+      document.getElementById('sheet-' + name)?.classList.add('open');
     }
     function closeSheets() {
       document.querySelectorAll('.sheet-backdrop').forEach((el) => el.classList.remove('open'));
     }
 
-    async function copyPcUrl() {
-      const val = getComputerUrl();
-      try {
-        await navigator.clipboard.writeText(val);
-        showToast('Computer link copied!');
-      } catch {
-        const inp = document.getElementById('pc-url-input');
-        inp.select();
-        document.execCommand('copy');
-        showToast('Computer link copied!');
+    function formatMMSS(sec) {
+      const m = Math.floor(sec / 60), s = sec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+    function renderTimer() {
+      const pill = document.getElementById('timer-pill');
+      document.getElementById('timer-val').textContent = formatMMSS(elapsedSec);
+      pill.classList.toggle('warn', elapsedSec >= 600 && elapsedSec < 900);
+      pill.classList.toggle('over', elapsedSec >= 900);
+    }
+    function toggleTimer(forceStart) {
+      timerRunning = typeof forceStart === 'boolean' ? forceStart : !timerRunning;
+      if (timerRunning && !timerInterval) {
+        timerInterval = window.setInterval(() => { elapsedSec++; renderTimer(); }, 1000);
+      } else if (!timerRunning && timerInterval) {
+        window.clearInterval(timerInterval);
+        timerInterval = null;
       }
     }
+    function resetTimer() {
+      toggleTimer(false); elapsedSec = 0; renderTimer(); closeSheets(); showToast('Timer reset');
+    }
+    function adjustFont(delta) {
+      fontSize = Math.max(17, Math.min(32, fontSize + delta));
+      document.documentElement.style.setProperty('--script-size', fontSize + 'px');
+      try { localStorage.setItem('sr_teleprompter_font', String(fontSize)); } catch {}
+      window.setTimeout(() => centerPhraseInViewport(activePhraseIdx, false), 60);
+    }
 
+    async function copyPcUrl() {
+      const val = getComputerUrl();
+      try { await navigator.clipboard.writeText(val); } catch {
+        const inp = document.getElementById('pc-url-input'); inp.select(); document.execCommand('copy');
+      }
+      showToast('Computer link copied!');
+    }
     function applyRoomCode() {
-      const raw = document.getElementById('room-code-input').value;
-      const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      const cleaned = document.getElementById('room-code-input').value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
       if (!cleaned) return;
       room = cleaned;
       try { localStorage.setItem('sr_camino_room', room); } catch {}
       connectSync();
-      showToast(`Switched room to "${room}"`);
+      showToast(`Room: ${room}`);
     }
 
     function buildJumpButtons() {
       const seen = new Map();
-      BEATS.forEach((b, idx) => {
-        if (!seen.has(b.section)) seen.set(b.section, idx);
-      });
-      const el = document.getElementById('jump-sections');
-      el.innerHTML = Array.from(seen.entries()).map(([sec, idx]) =>
-        `<button type="button" class="chip-btn" onclick="jumpToBeat(${idx})">${sec}</button>`
+      BEATS.forEach((b, idx) => { if (!seen.has(b.section)) seen.set(b.section, idx); });
+      document.getElementById('jump-sections').innerHTML = Array.from(seen.entries()).map(([sec, idx]) =>
+        `<button type="button" class="chip-btn" onclick="jumpToSection(${idx})">${sec}</button>`
       ).join('');
     }
 
-    // Full-screen Left-Half = Back / Right-Half = Next tap navigation on the teleprompter stage
-    (function initHalfScreenTapNav() {
-      const stage = document.querySelector('.stage');
-      if (!stage) return;
-      let startX = 0;
-      let startY = 0;
-      let startTime = 0;
-      let moved = false;
-
-      function flashSide(side) {
-        const el = document.getElementById('tap-flash-' + side);
-        if (!el) return;
-        el.classList.add('show');
-        window.clearTimeout(el._t);
-        el._t = window.setTimeout(() => el.classList.remove('show'), 180);
-      }
-
-      stage.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0 && e.pointerType === 'mouse') return;
-        startX = e.clientX;
-        startY = e.clientY;
-        startTime = Date.now();
-        moved = false;
-      }, { passive: true });
-
-      stage.addEventListener('pointermove', (e) => {
-        if (Math.abs(e.clientX - startX) > 14 || Math.abs(e.clientY - startY) > 14) {
-          moved = true;
-        }
-      }, { passive: true });
-
-      stage.addEventListener('click', (e) => {
-        if (moved || Date.now() - startTime > 450) return;
-        // Ignore taps inside interactive controls or open Q&A drawer
-        if (e.target.closest('button, a, input, select, textarea, #qa-box')) return;
-        const rect = stage.getBoundingClientRect();
-        const midX = rect.left + rect.width / 2;
-        if (e.clientX < midX) {
-          if (beatIdx > 0) {
-            flashSide('left');
-            stepBeat(-1);
-          }
-        } else {
-          if (beatIdx < BEATS.length - 1) {
-            flashSide('right');
-            stepBeat(1);
-          }
-        }
-      });
-    })();
-
-    // Keyboard shortcuts if opened on a tablet/laptop too
     document.addEventListener('keydown', (e) => {
       if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
-      if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); stepBeat(1); }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); stepBeat(-1); }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ') { e.preventDefault(); stepPhrase(1, true); }
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); stepPhrase(-1, false); }
     });
 
+    // Boot everything
+    buildContinuousStream();
     buildJumpButtons();
     renderTimer();
-    renderBeat(false);
+    initHalfScreenTapNav();
+    initManualScrollSync();
+    setActivePhrase(0, { scroll: true, instant: true, pushPC: false });
     connectSync();
-    // Kick off non-blocking background load of free open-source local AI (MiniLM)
-    window.setTimeout(() => { void initLocalSemanticAI(); }, 300);
+    window.setTimeout(() => { void initLocalSemanticAI(); }, 250);
 
-    // Auto-detect new deploys on Netlify and pop up a Refresh pill if this tab is on an older version
+    // Auto-detect new deploys on Netlify and show Refresh pop-up
     (function initUpdateWatcher() {
       let initialSig = null;
       async function getLiveSig() {
-        const res = await fetch(window.location.pathname + '?_chk=' + Date.now(), {
-          method: 'HEAD',
-          cache: 'no-store',
-        });
+        const res = await fetch(window.location.pathname + '?_chk=' + Date.now(), { method: 'HEAD', cache: 'no-store' });
         if (!res.ok) return null;
         return res.headers.get('etag') || res.headers.get('last-modified') || res.headers.get('content-length');
       }
@@ -2641,11 +2024,8 @@
         try {
           const sig = await getLiveSig();
           if (!sig) return;
-          if (!initialSig) {
-            initialSig = sig;
-          } else if (sig !== initialSig) {
-            document.getElementById('update-pill')?.classList.add('show');
-          }
+          if (!initialSig) initialSig = sig;
+          else if (sig !== initialSig) document.getElementById('update-pill')?.classList.add('show');
         } catch {}
       }
       void checkForUpdate();
