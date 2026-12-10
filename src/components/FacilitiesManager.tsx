@@ -27,6 +27,7 @@ import SearchInput from './SearchInput';
 import InspectionReportExport from './InspectionReportExport';
 import SPCCStatusBadge from './SPCCStatusBadge';
 import PhotosTakenStatusBadge from './PhotosTakenStatusBadge';
+import { GateCodeField, type GateCodeValue } from './GateCodeField';
 import CustomFilterBuilder from './CustomFilterBuilder';
 import {
   evaluateAllRules,
@@ -149,7 +150,7 @@ function TouchTooltipButton({
 }
 
 type BaseColumnId = 'name' | 'state_code' | 'address' | 'latitude' | 'longitude' | 'visit_duration' | 'county' | 'camino_facility_id' | 'facility_group' | 'tags' | 'historical_name' |
-  'spcc_status' | 'spcc_plan_uploaded' | 'inspection_status' | 'inspection_findings' | 'recertification_status' | 'notes' |
+  'spcc_status' | 'spcc_plan_uploaded' | 'inspection_status' | 'inspection_findings' | 'recertification_status' | 'notes' | 'gate_code' |
   'first_prod_date' | 'spcc_due_date' | 'spcc_inspection_date' | 'spcc_pe_stamp_date' | 'spcc_completion_type' |
   'photos_taken' | 'latest_photo_date' | 'field_visit_date' | 'estimated_oil_per_day' |
   'berm_depth_inches' | 'berm_length' | 'berm_width' |
@@ -192,7 +193,7 @@ const BASE_COLUMNS_ORDER: BaseColumnId[] = [
   'name', 'state_code', 'spcc_status', 'ldar_schedule_status', 'ldar_open_leaks', 'ldar_frequency_method', 'ldar_last_survey_date', 'ldar_next_survey_due', 'ldar_regulations',
   'historical_name', 'address', 'latitude', 'longitude', 'visit_duration', 'county', 'camino_facility_id', 'facility_group', 'tags',
   'status', 'day_assignment', 'team_assignment',
-  'spcc_plan_uploaded', 'inspection_status', 'inspection_findings', 'recertification_status', 'notes',
+  'spcc_plan_uploaded', 'inspection_status', 'inspection_findings', 'recertification_status', 'notes', 'gate_code',
   'first_prod_date', 'spcc_due_date', 'spcc_pe_stamp_date', 'spcc_inspection_date', 'spcc_completion_type',
   'photos_taken', 'latest_photo_date', 'field_visit_date', 'estimated_oil_per_day',
   'berm_depth_inches', 'berm_length', 'berm_width',
@@ -231,6 +232,7 @@ const COLUMN_LABELS: Record<BaseColumnId, string> = {
   inspection_findings: 'Last Inspection Findings',
   recertification_status: 'Recertification Status',
   notes: 'Notes',
+  gate_code: 'Gate Code',
   first_prod_date: 'Initial Production',
   spcc_due_date: 'SPCC Due',
   spcc_pe_stamp_date: 'PE Stamp Date',
@@ -1451,6 +1453,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const stateMenuRef = useRef<HTMLDivElement | null>(null);
   const stateMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [notesOverrides, setNotesOverrides] = useState<Record<string, string | null>>({});
+  const [gateCodeOverrides, setGateCodeOverrides] = useState<Record<string, GateCodeValue>>({});
   const [showNotesSymbols, setShowNotesSymbols] = useState(false);
   const notesTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [deletingFacilityIds, setDeletingFacilityIds] = useState<Set<string>>(new Set());
@@ -1533,9 +1536,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const headerSentinelRef = useRef<HTMLDivElement>(null);
 
 
-  // Clear optimistic notes overrides when facilities prop refreshes
+  // Clear optimistic notes & gate code overrides when facilities prop refreshes
   useEffect(() => {
     setNotesOverrides({});
+    setGateCodeOverrides({});
   }, [facilities]);
 
   // Listen for AI Teammate table filter / selection / invoice view commands
@@ -2634,6 +2638,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
             return facility.status || 'active';
           case 'notes':
             return facility.notes || '';
+          case 'gate_code':
+            if (!facility.has_gate_lock) return '';
+            return facility.gate_code || 'Locked';
           default:
             return '';
         }
@@ -4461,6 +4468,39 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     return facility.notes || null;
   };
 
+  const getEffectiveGateCode = (facility: Facility): GateCodeValue => {
+    if (facility.id in gateCodeOverrides) return gateCodeOverrides[facility.id];
+    return {
+      has_gate_lock: Boolean(facility.has_gate_lock),
+      gate_code: facility.gate_code ?? null,
+    };
+  };
+
+  const handleGateCodeChange = async (facilityId: string, next: GateCodeValue) => {
+    setGateCodeOverrides(prev => ({ ...prev, [facilityId]: next }));
+    try {
+      const { error: updateError } = await supabase
+        .from('facilities')
+        .update({
+          has_gate_lock: next.has_gate_lock,
+          gate_code: next.gate_code,
+        })
+        .eq('id', facilityId);
+
+      if (updateError) throw updateError;
+
+      onFacilitiesChange();
+    } catch (err: any) {
+      console.error('Error saving gate code:', err);
+      setError(err.message || 'Failed to save gate code');
+      setGateCodeOverrides(prev => {
+        const copy = { ...prev };
+        delete copy[facilityId];
+        return copy;
+      });
+    }
+  };
+
   const handleNotesCancel = () => {
     setEditingNotesId(null);
     setShowNotesSymbols(false);
@@ -5078,8 +5118,22 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           </div>
         );
       }
+      case 'gate_code': {
+        const effectiveGate = getEffectiveGateCode(facility);
+        return (
+          <div className="py-0.5">
+            <GateCodeField
+              hasGateLock={effectiveGate.has_gate_lock}
+              gateCode={effectiveGate.gate_code}
+              onChange={(next) => handleGateCodeChange(facility.id, next)}
+              size="compact"
+            />
+          </div>
+        );
+      }
       case 'notes': {
         const effectiveNotes = getEffectiveNotes(facility);
+        const effectiveGate = getEffectiveGateCode(facility);
         if (editingNotesId === facility.id) {
           return (
             <div className="flex flex-col gap-1 min-w-[200px] relative">
@@ -5117,32 +5171,50 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                   </div>
                 )}
               </div>
-              <div className="flex gap-1">
-                <button
-                  onClick={() => handleNotesSave(facility.id)}
-                  style={{ minHeight: 0, minWidth: 0 }}
-                  className="px-2.5 py-0.5 text-xs text-blue-600 dark:text-blue-400 bg-blue-500/10 dark:bg-blue-400/10 rounded-md hover:bg-blue-500/20 dark:hover:bg-blue-400/20 backdrop-blur-sm transition-colors leading-tight"
-                >
-                  Save
-                </button>
-                <button
-                  onClick={handleNotesCancel}
-                  style={{ minHeight: 0, minWidth: 0 }}
-                  className="px-2.5 py-0.5 text-xs text-gray-500 dark:text-gray-400 bg-white/10 dark:bg-white/5 rounded-md hover:bg-white/20 dark:hover:bg-white/10 backdrop-blur-sm transition-colors leading-tight"
-                >
-                  Cancel
-                </button>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex gap-1">
+                  <button
+                    onClick={() => handleNotesSave(facility.id)}
+                    style={{ minHeight: 0, minWidth: 0 }}
+                    className="px-2.5 py-0.5 text-xs text-blue-600 dark:text-blue-400 bg-blue-500/10 dark:bg-blue-400/10 rounded-md hover:bg-blue-500/20 dark:hover:bg-blue-400/20 backdrop-blur-sm transition-colors leading-tight"
+                  >
+                    Save
+                  </button>
+                  <button
+                    onClick={handleNotesCancel}
+                    style={{ minHeight: 0, minWidth: 0 }}
+                    className="px-2.5 py-0.5 text-xs text-gray-500 dark:text-gray-400 bg-white/10 dark:bg-white/5 rounded-md hover:bg-white/20 dark:hover:bg-white/10 backdrop-blur-sm transition-colors leading-tight"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <GateCodeField
+                  hasGateLock={effectiveGate.has_gate_lock}
+                  gateCode={effectiveGate.gate_code}
+                  onChange={(next) => handleGateCodeChange(facility.id, next)}
+                  size="compact"
+                />
               </div>
             </div>
           );
         }
         return (
-          <div
-            className="cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 p-1 rounded min-h-[2rem] whitespace-pre-wrap break-words"
-            onClick={() => handleNotesEdit(facility.id, effectiveNotes || '')}
-            title="Click to edit notes"
-          >
-            {effectiveNotes || <span className="text-gray-400 italic text-sm">Click to add notes...</span>}
+          <div className="flex flex-col gap-1">
+            <div
+              className="cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 p-1 rounded min-h-[1.5rem] whitespace-pre-wrap break-words"
+              onClick={() => handleNotesEdit(facility.id, effectiveNotes || '')}
+              title="Click to edit notes"
+            >
+              {effectiveNotes || <span className="text-gray-400 italic text-sm">Click to add notes...</span>}
+            </div>
+            <div className="px-1">
+              <GateCodeField
+                hasGateLock={effectiveGate.has_gate_lock}
+                gateCode={effectiveGate.gate_code}
+                onChange={(next) => handleGateCodeChange(facility.id, next)}
+                size="compact"
+              />
+            </div>
           </div>
         );
       }
@@ -7589,10 +7661,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                             key={columnId}
                             data-col={columnId}
                             style={columnWidths[columnId] ? { width: columnWidths[columnId], minWidth: columnWidths[columnId], maxWidth: columnWidths[columnId] } : undefined}
-                            className={`px-2 py-1 text-xs text-gray-600 dark:text-gray-300 ${columnId === 'notes' || columnId === 'state_code' ? '' : 'cursor-pointer'} border-r border-gray-200 dark:border-gray-600 ${columnWidths[columnId] ? 'overflow-hidden whitespace-nowrap text-ellipsis' : (columnId === 'name' ? 'max-w-xs' : 'whitespace-nowrap')
+                            className={`px-2 py-1 text-xs text-gray-600 dark:text-gray-300 ${columnId === 'notes' || columnId === 'gate_code' || columnId === 'state_code' ? '' : 'cursor-pointer'} border-r border-gray-200 dark:border-gray-600 ${columnWidths[columnId] ? 'overflow-hidden whitespace-nowrap text-ellipsis' : (columnId === 'name' ? 'max-w-xs' : 'whitespace-nowrap')
                               } ${columnId === 'spcc_status' || columnId === 'inspection_status' || columnId === 'inspection_findings' || columnId === 'ldar_site_plan_status' ? 'cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-900/20' : ''}`}
                             onClick={(e) => {
-                              if (columnId === 'notes' || columnId === 'state_code') return;
+                              if (columnId === 'notes' || columnId === 'gate_code' || columnId === 'state_code') return;
                               // Invoice columns own their own buttons +
                               // stopPropagation. Don't open any modal when
                               // the cell area itself is clicked.

@@ -432,6 +432,8 @@ export interface Facility {
   status?: FacilityStatus;
   sold_at?: string | null;
   notes?: string | null;
+  has_gate_lock?: boolean;
+  gate_code?: string | null;
 }
 
 export type FacilityStatus = 'active' | 'shut_in' | 'sold';

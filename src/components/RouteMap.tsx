@@ -14,6 +14,7 @@ import { getRouteStatusRenderModel } from '../utils/routeStatus';
 import { getSPCCPlanStatus } from '../utils/spccStatus';
 import NavigationPopup from './NavigationPopup';
 import FacilityDetailModal from './FacilityDetailModal';
+import { GateCodeBadge } from './GateCodeField';
 import SPCCPlanDetailModal from './SPCCPlanDetailModal';
 import LDARFacilityDetailModal from './LDARFacilityDetailModal';
 import LDARSurveyModal from './LDARSurveyModal';
@@ -5541,6 +5542,14 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                   return c ? `${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}` : 'No Coordinates';
                 })()}
               </p>
+              {contextMenu.facility.has_gate_lock && (
+                <div className="mt-1.5">
+                  <GateCodeBadge
+                    hasGateLock={contextMenu.facility.has_gate_lock}
+                    gateCode={contextMenu.facility.gate_code}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Actions */}
