@@ -27,6 +27,15 @@ function stampServiceWorker(): Plugin {
         workerSource.replaceAll(buildToken, buildCommit),
         'utf8'
       );
+
+      // Emit a lightweight uncached build manifest so open tabs detect newly
+      // landed deploys promptly (even if a service worker isn't active yet).
+      const versionManifestPath = resolve(process.cwd(), 'dist/version.json');
+      await writeFile(
+        versionManifestPath,
+        JSON.stringify({ build: buildCommit, builtAt: new Date().toISOString() }),
+        'utf8'
+      );
     },
   };
 }

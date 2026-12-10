@@ -1,26 +1,25 @@
 /**
- * Service-worker registration and update discovery.
+ * Service-worker registration and deployed-version update discovery.
  *
- * sw.js deliberately does not call skipWaiting() on install: a page that is
- * already open may still need to lazy-load one of its content-hashed chunks,
- * and swapping the worker underneath it turns a tab switch into a chunk-load
- * error. The new worker therefore sits in `waiting` until every tab closes.
+ * Combines two complementary mechanisms so open tabs learn about newly landed
+ * deploys promptly and reliably:
  *
- * On a desk that resolves itself. On a field phone it does not — the app is
- * never really closed, so an inspector could run weeks-old code while each
- * deploy quietly pre-caches another unused generation of assets. Nothing told
- * them, and nothing let them ask for the update.
- *
- * So: keep the no-skipWaiting safety, but surface the waiting worker and give
- * the user a deliberate way to take it. Activation still never happens behind
- * their back — it happens when they tap Reload.
+ * 1. Lightweight `/version.json` polling (60s interval + tab focus/visibility):
+ *    Detects a new deploy as soon as Netlify publishes it, even when no
+ *    service worker is active yet (first visit, private tab, etc.).
+ * 2. Service Worker `waiting` worker tracking:
+ *    sw.js deliberately does not call skipWaiting() on install so an open page
+ *    never hits a chunk-load error mid-session. Activation happens only when
+ *    the user clicks "Refresh Now" in the update prompt.
  */
 
-type UpdateListener = (available: boolean) => void;
+type UpdateListener = (available: boolean, version: string | null) => void;
 
 const listeners = new Set<UpdateListener>();
 let waitingWorker: ServiceWorker | null = null;
+let detectedVersion: string | null = null;
 let registration: ServiceWorkerRegistration | null = null;
+let pollingStarted = false;
 
 /** Set only by applyUpdate(), so a worker that activates on its own — because
  *  the user happened to close the other tabs — never reloads this page out
@@ -28,13 +27,21 @@ let registration: ServiceWorkerRegistration | null = null;
 let userRequestedUpdate = false;
 let reloading = false;
 
-/** Minimum gap between deploy checks, so refocusing the tab isn't chatty. */
-const CHECK_THROTTLE_MS = 5 * 60 * 1000;
-const CHECK_INTERVAL_MS = 30 * 60 * 1000;
+/** Throttle focus/visibility checks so rapid tab switching isn't chatty. */
+const CHECK_THROTTLE_MS = 15 * 1000;
+const VERSION_POLL_INTERVAL_MS = 60 * 1000;
 let lastCheck = 0;
 
+const isLocalDevBuild = (v: string | null | undefined): boolean =>
+  !v || v === 'local-dev' || v === 'local-d';
+
+function isUpdateReady(): boolean {
+  return Boolean(waitingWorker || detectedVersion);
+}
+
 function announce(): void {
-  for (const listener of listeners) listener(!!waitingWorker);
+  const ready = isUpdateReady();
+  for (const listener of listeners) listener(ready, detectedVersion);
 }
 
 function readWorkerBuildVersion(worker: ServiceWorker): Promise<string | null> {
@@ -54,7 +61,7 @@ async function considerWaitingWorker(worker: ServiceWorker): Promise<void> {
   const workerVersion = await readWorkerBuildVersion(worker);
   // A freshly loaded page can install a worker for the exact same build when
   // an older controller still owns Safari's cache. That is worker catch-up,
-  // not a newer app version, so never show the reload banner for it.
+  // not a newer app version, so never show the reload prompt for it.
   if (workerVersion === __BUILD_COMMIT__) {
     if (waitingWorker === worker) waitingWorker = null;
     announce();
@@ -73,38 +80,98 @@ async function considerWaitingWorker(worker: ServiceWorker): Promise<void> {
   }
 
   waitingWorker = worker;
+  if (!isLocalDevBuild(workerVersion)) {
+    detectedVersion = workerVersion ?? 'sw-update';
+  } else if (!detectedVersion) {
+    detectedVersion = 'sw-update';
+  }
   announce();
 }
 
-/** Subscribe to "a newer build is installed and waiting". Fires immediately
- *  if one is already waiting. Returns an unsubscribe function. */
+/** Subscribe to "a newer build is available". Fires immediately if one is
+ *  already detected. Returns an unsubscribe function. */
 export function onUpdateAvailable(listener: UpdateListener): () => void {
   listeners.add(listener);
-  if (waitingWorker) listener(true);
+  if (isUpdateReady()) listener(true, detectedVersion);
   return () => listeners.delete(listener);
 }
 
-/** Hand control to the waiting worker and reload onto the new build. */
+/** Hand control to the waiting worker (if any) and reload onto the new build. */
 export function applyUpdate(): void {
-  if (!waitingWorker) return;
-  userRequestedUpdate = true;
-  waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  if (reloading) return;
+  if (waitingWorker) {
+    userRequestedUpdate = true;
+    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    // Safety fallback in case controllerchange does not fire promptly.
+    window.setTimeout(() => {
+      if (!reloading) {
+        reloading = true;
+        window.location.reload();
+      }
+    }, 1500);
+    return;
+  }
+  reloading = true;
+  window.location.reload();
 }
 
-/** Ask the server whether a newer build has been deployed.
- *
- *  The registered URL is commit-stamped (/sw.js?v=<commit>), but the query
- *  string is just a cache-buster — a static host serves the *current* deploy's
- *  sw.js at that path, stamped with its own commit. So re-fetching the old URL
- *  is exactly how a newer worker gets discovered without a page reload. */
+/** Fetch uncached `/version.json` to detect newly deployed builds quickly. */
+async function checkVersionManifest(): Promise<void> {
+  if (isLocalDevBuild(__BUILD_COMMIT__)) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+  try {
+    const response = await fetch(`/version.json?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return;
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('application/json')) return;
+
+    const data = (await response.json()) as { build?: unknown };
+    const remoteBuild = typeof data?.build === 'string' ? data.build.trim() : '';
+    if (isLocalDevBuild(remoteBuild) || remoteBuild === __BUILD_COMMIT__) {
+      return;
+    }
+
+    if (detectedVersion !== remoteBuild) {
+      detectedVersion = remoteBuild;
+      announce();
+    }
+    // Kick the service worker to fetch/pre-cache the new build in parallel.
+    if (registration) {
+      registration.update().catch(() => {});
+    }
+  } catch {
+    // Offline or transient network blip — next interval retries.
+  }
+}
+
+/** Ask the server whether a newer build has been deployed. */
 function checkForUpdate(force = false): void {
-  if (!registration) return;
   const now = Date.now();
   if (!force && now - lastCheck < CHECK_THROTTLE_MS) return;
   lastCheck = now;
-  registration.update().catch(() => {
-    // Offline, or the deploy is mid-flight. The next check retries.
+
+  void checkVersionManifest();
+
+  if (registration) {
+    registration.update().catch(() => {
+      // Offline, or the deploy is mid-flight. The next check retries.
+    });
+  }
+}
+
+function startUpdatePolling(): void {
+  if (pollingStarted) return;
+  pollingStarted = true;
+
+  window.setInterval(() => checkForUpdate(true), VERSION_POLL_INTERVAL_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkForUpdate();
   });
+  window.addEventListener('focus', () => checkForUpdate());
 }
 
 function track(reg: ServiceWorkerRegistration): void {
@@ -123,7 +190,7 @@ function track(reg: ServiceWorkerRegistration): void {
     if (!installing) return;
     installing.addEventListener('statechange', () => {
       // 'installed' here means precacheAppShell() finished: the new shell and
-      // every asset it references are on disk, so Reload cannot strand the
+      // every asset it references are on disk, so Refresh cannot strand the
       // user on a half-cached build.
       if (installing.state === 'installed' && isUpdate()) {
         void considerWaitingWorker(reg.waiting ?? installing);
@@ -136,16 +203,11 @@ function track(reg: ServiceWorkerRegistration): void {
     reloading = true;
     window.location.reload();
   });
-
-  // A long-lived field session never re-runs 'load', so poll, and check again
-  // whenever the app comes back to the foreground.
-  window.setInterval(() => checkForUpdate(true), CHECK_INTERVAL_MS);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) checkForUpdate();
-  });
 }
 
 export function registerServiceWorker(): void {
+  startUpdatePolling();
+
   if (!('serviceWorker' in navigator)) return;
 
   window.addEventListener('load', async () => {
