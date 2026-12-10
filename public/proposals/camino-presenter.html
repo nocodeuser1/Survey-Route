@@ -260,24 +260,24 @@
       overflow: hidden;
     }
 
-    /* Subtle top & bottom fade vignettes so the center line pops cleanly */
+    /* Subtle top & bottom fade vignettes so the center line pops without hiding past lines */
     .prompter-wrap::before,
     .prompter-wrap::after {
       content: '';
       position: absolute;
       left: 0;
       right: 0;
-      height: 22%;
+      height: 11%;
       pointer-events: none;
       z-index: 8;
     }
     .prompter-wrap::before {
       top: 0;
-      background: linear-gradient(180deg, rgba(7, 11, 20, 0.94) 0%, rgba(7, 11, 20, 0) 100%);
+      background: linear-gradient(180deg, rgba(7, 11, 20, 0.78) 0%, rgba(7, 11, 20, 0) 100%);
     }
     .prompter-wrap::after {
       bottom: 0;
-      background: linear-gradient(0deg, rgba(7, 11, 20, 0.94) 0%, rgba(7, 11, 20, 0) 100%);
+      background: linear-gradient(0deg, rgba(7, 11, 20, 0.78) 0%, rgba(7, 11, 20, 0) 100%);
     }
 
     /* Subtle center reading-zone guide rails */
@@ -386,14 +386,17 @@
       user-select: none;
     }
     .p-row.is-past {
-      opacity: 0.30;
+      opacity: 0.54;
     }
     .p-row.is-done {
-      opacity: 0.34;
-      border-left-color: rgba(16, 185, 129, 0.55);
+      opacity: 0.58;
+      border-left-color: rgba(16, 185, 129, 0.6);
+    }
+    .p-row.is-prev-one {
+      opacity: 0.66;
     }
     .p-row.is-upcoming {
-      opacity: 0.62;
+      opacity: 0.72;
     }
     .p-row.is-current {
       opacity: 1;
@@ -666,7 +669,7 @@
 
     <!-- RAZOR-THIN PC + AI STATUS RAIL -->
     <div class="status-rail">
-      <div class="pc-now">
+      <div class="pc-now" onclick="centerPhraseInViewport(activePhraseIdx, false)" style="cursor:pointer;" title="Tap to re-center on your current live line">
         <span class="pc-tag">PC</span>
         <span class="pc-lbl" id="pc-screen-label">Overview — Big Picture</span>
       </div>
@@ -1470,12 +1473,13 @@
       phraseStartWordOffset = liveSessionWords.length;
       settleUntil = Date.now() + 260;
 
-      // Update row visual states (past / current / upcoming)
+      // Update row visual states (past / immediate prev / current / upcoming)
       document.querySelectorAll('.p-row').forEach((el) => {
         const id = Number(el.dataset.pid);
         el.classList.toggle('is-current', id === activePhraseIdx);
         el.classList.toggle('listening', id === activePhraseIdx && voiceEnabled && !voicePaused);
         el.classList.toggle('is-past', id < activePhraseIdx);
+        el.classList.toggle('is-prev-one', id === activePhraseIdx - 1);
         el.classList.toggle('is-upcoming', id > activePhraseIdx && id <= activePhraseIdx + 2);
         el.classList.toggle('is-done', phraseDoneSet.has(id));
       });
@@ -1520,31 +1524,11 @@
       showToast('Back to start');
     }
 
-    // Manual thumb scrolling sync: if the user scrolls manually with their finger,
-    // snap active focus & PC screen cleanly to whichever phrase is centered!
+    // Free thumb scrolling is peek-only: it NEVER changes Ethan's computer screen or
+    // moves your active reading pointer. Ethan's screen only changes when voice advances,
+    // you tap right/left half to move, or you jump via the PC Connected section menu.
     function initManualScrollSync() {
-      const scroller = document.getElementById('prompter-scroll');
-      scroller.addEventListener('scroll', () => {
-        if (Date.now() < programmaticScrollUntil) return;
-        window.clearTimeout(manualScrollDebounce);
-        manualScrollDebounce = window.setTimeout(() => {
-          if (Date.now() < programmaticScrollUntil) return;
-          const centerY = scroller.scrollTop + scroller.clientHeight / 2;
-          let bestIdx = activePhraseIdx;
-          let bestDist = Infinity;
-          document.querySelectorAll('.p-row').forEach((el) => {
-            const mid = el.offsetTop + el.offsetHeight / 2;
-            const d = Math.abs(mid - centerY);
-            if (d < bestDist) {
-              bestDist = d;
-              bestIdx = Number(el.dataset.pid);
-            }
-          });
-          if (bestIdx !== activePhraseIdx) {
-            setActivePhrase(bestIdx, { scroll: false, pushPC: true });
-          }
-        }, 160);
-      }, { passive: true });
+      // Intentionally passive — tapping the top PC status bar re-centers on your live line.
     }
 
     // =========================================================================
