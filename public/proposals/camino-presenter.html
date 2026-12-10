@@ -288,6 +288,15 @@
       color: var(--emerald-bright);
       opacity: 0.62;
     }
+    .w.noun {
+      text-decoration: underline;
+      text-decoration-color: rgba(79, 124, 255, 0.35);
+      text-underline-offset: 4px;
+      text-decoration-thickness: 1.5px;
+    }
+    .w.noun.spoken {
+      text-decoration-color: rgba(52, 211, 153, 0.45);
+    }
     .w.current {
       color: #ffffff;
       background: rgba(79, 124, 255, 0.26);
@@ -984,6 +993,7 @@
         lineInSection: '1 of 2',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
+        nouns: ['ethan','review','camino','ldar','numbers','billing','data','questions','minutes'],
         text: "Hey Ethan, thanks for jumping on. I put together a simple one-page review so we can look at Camino's actual L-D-A-R numbers together, walk through billing and I-T data control, and leave plenty of time for questions in about fifteen minutes.",
         pauseTip: null,
       },
@@ -992,6 +1002,7 @@
         lineInSection: '2 of 2',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
+        nouns: ['screen','numbers','oklahoma','pads','spcc','account','surveys','2017','2026','free'],
         text: "Right here on the main screen are the headline numbers: twenty-five active Oklahoma pads already matched up with your S-P-C-C account, nearly twenty-five hundred past surveys already loaded from 2017 through 2026, and two hundred forty-five retired pads archived for free.",
         pauseTip: null,
       },
@@ -1002,6 +1013,7 @@
         lineInSection: '1 of 3',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
+        nouns: ['setup','software','bills','vendor','approval'],
         text: "First, here is the simple setup we put together based on what you said about wanting to avoid monthly software bills and a slow new-vendor approval.",
         pauseTip: null,
       },
@@ -1010,6 +1022,7 @@
         lineInSection: '2 of 3',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
+        nouns: ['camino','subscription','baber','year','po','ldar','data','route'],
         text: "Instead of Camino paying a monthly software subscription, you just pay Baber once a year on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route.",
         pauseTip: null,
       },
@@ -1018,6 +1031,7 @@
         lineInSection: '3 of 3',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
+        nouns: ['camino','ldar','contractors','baber','workspace','software','license'],
         text: "And if Camino ever brings L-D-A-R in-house or switches field contractors later, Baber simply steps out of your workspace and Camino keeps running live on the exact same software under a direct license.",
         pauseTip: null,
       },
@@ -1028,6 +1042,7 @@
         lineInSection: '1 of 4',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
+        nouns: ['data','oklahoma','pads','spcc','coordinates','counties','plans','entry'],
         text: "Here is where your data actually sits today. Your twenty-five active Oklahoma pads are already synced straight from the S-P-C-C side, so your coordinates, counties, and site plans are already in place with no double entry.",
         pauseTip: null,
       },
@@ -1036,6 +1051,7 @@
         lineInSection: '2 of 4',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
+        nouns: ['january','oklahoma','pads','dates','roberts','plains','tag','bar','monty','alerts'],
         text: "Before January first, there are just three Oklahoma pads we want to double-check with you: confirming the startup dates on Roberts three through five and Salt Plains, and adding the rule tag on Bar K. We already have Monty marked shut-in so its alerts are paused.",
         pauseTip: "Optional pause: let Ethan note anything quick about those 3 pads, or move to History.",
       },
@@ -1044,6 +1060,7 @@
         lineInSection: '3 of 4',
         pcLabel: 'Slide 2 — Live Data (10-Year History)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'history' },
+        nouns: ['history','ogi','avo','surveys','2017','leak','records','team','january'],
         text: "On the history tab, we already have two thousand four hundred ninety-one O-G-I and A-V-O surveys loaded going all the way back to 2017, along with five hundred forty-one past leak records. So your team is not starting from zero on January first.",
         pauseTip: null,
       },
@@ -1052,6 +1069,7 @@
         lineInSection: '4 of 4',
         pcLabel: 'Slide 2 — Live Data (Retired Archive)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'archive' },
+        nouns: ['archive','pads','oklahoma','wyoming','texas','dollars','epa','audit','history'],
         text: "And on the archive tab, all two hundred forty-five sold and retired pads across Oklahoma, Wyoming, and Texas stay stored read-only at zero dollars a year so your five-year E-P-A audit history stays intact.",
         pauseTip: null,
       },
@@ -1062,6 +1080,7 @@
         lineInSection: '1 of 3',
         pcLabel: 'Slide 3 — Compliance (Quad O-b)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'oooob' },
+        nouns: ['compliance','quad','ob','oa','subpart','clocks','ogi','avo','schedules','deadlines','cedri','workbooks'],
         text: "On the compliance side, Survey Route tracks federal Quad O-b, Quad O-a, and Subpart W automatically — including ninety-day startup clocks, quarterly O-G-I and bimonthly A-V-O schedules, leak repair deadlines, and one-click E-P-A CEDRI Excel workbooks.",
         pauseTip: null,
       },
@@ -1070,6 +1089,7 @@
         lineInSection: '2 of 3',
         pcLabel: 'Slide 3 — Compliance (Wyoming)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'wy' },
+        nouns: ['camino','oklahoma','platform','profiles','texas','wyoming','colorado','mexico'],
         text: "Because Camino also works outside Oklahoma, the platform already has state rule profiles built in for Oklahoma, Texas, Wyoming, Colorado, and New Mexico.",
         pauseTip: null,
       },
@@ -1078,6 +1098,7 @@
         lineInSection: '3 of 3',
         pcLabel: 'Slide 3 — Compliance (Texas)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'tx' },
+        nouns: ['state','switches','account','admins','users','states','ldar','spcc','plans','inspections'],
         text: "We also built per-user state and mode switches right into your account. Your admins can see every state and mode, while regular users can be toggled to only see their assigned states and only L-D-A-R mode without touching S-P-C-C plans or inspections.",
         pauseTip: null,
       },
@@ -1088,6 +1109,7 @@
         lineInSection: '1 of 4',
         pcLabel: 'Slide 4 — Pricing (25 Sites · $3,600/yr)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        nouns: ['pricing','sites','dollars','year','terms','fees','oklahoma'],
         text: "Now let's walk through pricing. For up to twenty-five active sites, it's a flat three thousand six hundred dollars a year billed once annually on Net 30 terms, with zero setup or migration fees for Oklahoma.",
         pauseTip: null,
       },
@@ -1096,6 +1118,7 @@
         lineInSection: '2 of 4',
         pcLabel: 'Slide 4 — Pricing (25 Sites · Buffer)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        nouns: ['buffer','pad','sites','year','adjustments','december'],
         text: "We also built in a simple mid-year buffer so you don't get billed every time a pad comes online or gets sold. You can add or retire up to five sites during the year with zero mid-year adjustments, and we just do one clean true-up every December.",
         pauseTip: null,
       },
@@ -1104,6 +1127,7 @@
         lineInSection: '3 of 4',
         pcLabel: 'Slide 4 — Pricing (Live Demo: 60 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 60 },
+        nouns: ['camino','pads','states','rate','forty','fifty','thirty','hundred','fifteen'],
         text: "If Camino adds active pads in other states, the per-site rate drops automatically as you grow — one hundred forty per site from twenty-six to fifty, one thirty from fifty-one to a hundred, and one fifteen above a hundred.",
         pauseTip: null,
       },
@@ -1112,6 +1136,7 @@
         lineInSection: '4 of 4',
         pcLabel: 'Slide 4 — Pricing (Back to 25 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        nouns: ['fee','users','trainings','hours','support','month','eighty','baber','rates'],
         text: "That annual fee includes unlimited Camino users, four live web trainings a year, and three hours a month of platform support. Most twenty-five-site accounts use under an hour a month, extra platform support is eighty dollars an hour, and field consulting stays at our regular Baber contract rates.",
         pauseTip: "Good spot to pause briefly if Ethan wants to ask about site counts or pricing.",
       },
@@ -1122,6 +1147,7 @@
         lineInSection: '1 of 4',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
+        nouns: ['team','data','ownership','rights','protections','agreement'],
         text: "I know your I-T team wanted to see how data ownership and exit rights look in writing, so we put two clear protections directly into the agreement.",
         pauseTip: null,
       },
@@ -1130,6 +1156,7 @@
         lineInSection: '2 of 4',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
+        nouns: ['camino','data','contract','baber','account','agreement','pricing','cap','downtime'],
         text: "First, Camino owns one hundred percent of its data from day one. If our field contract ever ends, Baber is removed from your account and Camino can step straight into a direct software agreement at the exact same annual pricing with a twenty-four-month rate cap and zero downtime.",
         pauseTip: null,
       },
@@ -1138,6 +1165,7 @@
         lineInSection: '3 of 4',
         pcLabel: 'Slide 5 — IT & Data Control (Option B)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionB' },
+        nouns: ['camino','platform','export','excel','csv','pdf','photo','video','window','charge'],
         text: "Second, if Camino ever decides to leave the platform completely, you can download a full bulk export anytime — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video — plus you get a ninety-day archive window at no extra charge.",
         pauseTip: null,
       },
@@ -1146,6 +1174,7 @@
         lineInSection: '4 of 4',
         pcLabel: 'Compare Both — Contractor PO vs Direct SaaS',
         screen: { view: 'slide', slide: 4, compare: true },
+        nouns: ['difference','baber','po','agreement','app','price','rights','vendor','setup'],
         text: "And side by side, here is the only difference between going through a Baber Contractor P-O versus signing a direct software agreement on day one: exact same app, exact same thirty-six-hundred-dollar base price, and exact same data rights — Contractor P-O is just faster through your existing vendor setup.",
         pauseTip: null,
       },
@@ -1156,6 +1185,7 @@
         lineInSection: '1 of 3',
         pcLabel: 'Slide 6 — Launch Plan (Dec 10–15)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 0 },
+        nouns: ['january','schedule','week','count','billing','agreement','legal','team'],
         text: "To hit a smooth January first go-live, the schedule is straightforward. This week we confirm your active site count and billing path and send the written agreement over to your I-T and legal team.",
         pauseTip: null,
       },
@@ -1164,6 +1194,7 @@
         lineInSection: '2 of 3',
         pcLabel: 'Slide 6 — Launch Plan (Dec 16–30)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 2 },
+        nouns: ['week','oklahoma','pads','spreadsheets','december','logins','alerts','training'],
         text: "Next week we verify those three Oklahoma pads and load any out-of-state spreadsheets your team sends over, and the week of December twenty-third we set up Camino user logins, automated due-date alerts, and run your first live training.",
         pauseTip: null,
       },
@@ -1172,6 +1203,7 @@
         lineInSection: '3 of 3',
         pcLabel: 'Slide 6 — Jan 1 Go-Live & 3 Questions',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 3 },
+        nouns: ['questions','sites','oklahoma','pads','baber','po','team'],
         text: "So really there are just three quick questions to kick off our conversation: how many active sites outside Oklahoma should we plan for, can we confirm those three Oklahoma pads, and does the annual Baber P-O route work best for your team? What questions come to mind first?",
         pauseTip: "Final line! Switch to open Q&A — you should have ~5 minutes left in the 15-minute slot.",
       },
@@ -1398,10 +1430,12 @@
       const nextBeat = beatIdx < BEATS.length - 1 ? BEATS[beatIdx + 1] : null;
       const nextChangesScreen = nextBeat ? screenSignature(beat.screen) !== screenSignature(nextBeat.screen) : false;
 
-      // Prepare words for live highlighting
+      // Prepare words for live highlighting (tag key anchor nouns for noun-only voice tracking)
+      const nounList = (beat.nouns || []).map((n) => cleanWord(n)).filter(Boolean);
       currentWords = beat.text.split(/\s+/).map((raw) => {
         const norm = cleanWord(raw);
-        return { raw, norm, isContent: norm.length >= 2 && !STOPWORDS.has(norm) };
+        const isNoun = nounList.some((n) => norm === n || norm === n + 's' || (n.length >= 4 && norm.endsWith(n)));
+        return { raw, norm, isNoun };
       });
       matchedSet = new Set();
       furthestIdx = -1;
@@ -1473,7 +1507,8 @@
         nextSub.textContent = 'Keeps current screen open';
       }
 
-      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? '0%' : '';
+      const nounTotal = currentWords.filter((w) => w.isNoun).length;
+      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? `Nouns: 0/${nounTotal}` : '';
       document.querySelector('.stage').scrollTop = 0;
 
       if (pushToComputer) {
@@ -1519,12 +1554,16 @@
 
     function renderWordsDOM() {
       const container = document.getElementById('script-text');
-      const nextUnread = furthestIdx + 1;
+      const nextNounIdx = currentWords.findIndex((w, i) => w.isNoun && i > furthestIdx);
       container.innerHTML = currentWords.map((w, i) => {
-        const cls = matchedSet.has(i) || i <= furthestIdx
-          ? 'w spoken'
-          : (voiceEnabled && !voicePaused && i === nextUnread ? 'w current' : 'w');
-        return `<span class="${cls}" data-i="${i}">${w.raw}</span>`;
+        const parts = ['w'];
+        if (w.isNoun) parts.push('noun');
+        if (matchedSet.has(i) || i <= furthestIdx) {
+          parts.push('spoken');
+        } else if (voiceEnabled && !voicePaused && i === nextNounIdx) {
+          parts.push('current');
+        }
+        return `<span class="${parts.join(' ')}" data-i="${i}">${w.raw}</span>`;
       }).join(' ');
     }
 
@@ -1549,7 +1588,8 @@
       furthestIdx = -1;
       beatActivatedAt = Date.now();
       renderWordsDOM();
-      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? '0%' : '';
+      const nounTotal = currentWords.filter((w) => w.isNoun).length;
+      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? `Nouns: 0/${nounTotal}` : '';
       showToast('Line reset');
     }
 
@@ -1690,14 +1730,12 @@
 
       if (spokenTokens.length === 0 || currentWords.length === 0) return;
 
-      // Forward-sliding alignment: match incoming tokens against current line words
+      // Noun-only tracking: only match the line's key anchor nouns so you can speak
+      // naturally in your own words without getting stuck on filler words.
       let changed = false;
       for (const tok of spokenTokens) {
-        // Look ahead up to 14 words from furthestIdx so dropped words never stall tracking
-        const searchStart = Math.max(0, furthestIdx - 2);
-        const searchEnd = Math.min(currentWords.length - 1, Math.max(12, furthestIdx + 14));
-        for (let i = searchStart; i <= searchEnd; i++) {
-          if (matchedSet.has(i)) continue;
+        for (let i = 0; i < currentWords.length; i++) {
+          if (!currentWords[i].isNoun || matchedSet.has(i)) continue;
           if (wordsMatch(currentWords[i].norm, tok)) {
             matchedSet.add(i);
             if (i > furthestIdx) furthestIdx = i;
@@ -1715,48 +1753,48 @@
     }
 
     function getLineCompletionStats() {
-      const contentIndices = [];
+      const nounIndices = [];
       for (let i = 0; i < currentWords.length; i++) {
-        if (currentWords[i].isContent) contentIndices.push(i);
+        if (currentWords[i].isNoun) nounIndices.push(i);
       }
-      const totalContent = Math.max(1, contentIndices.length);
-      let matchedContent = 0;
-      for (const idx of contentIndices) {
-        if (matchedSet.has(idx) || idx <= furthestIdx - 1) {
-          matchedContent++;
+      const totalNouns = Math.max(1, nounIndices.length);
+      let matchedNouns = 0;
+      for (const idx of nounIndices) {
+        if (matchedSet.has(idx)) {
+          matchedNouns++;
         }
       }
-      const coverage = matchedContent / totalContent;
-      const lastTwoContent = contentIndices.slice(-2);
-      const reachedEnd = lastTwoContent.some((idx) => matchedSet.has(idx) || furthestIdx >= idx);
-      return { coverage, reachedEnd };
+      const coverage = matchedNouns / totalNouns;
+      const lastTwoNouns = nounIndices.slice(-2);
+      const reachedEnd = lastTwoNouns.some((idx) => matchedSet.has(idx));
+      return { coverage, reachedEnd, matchedNouns, totalNouns };
     }
 
     function evaluateCompletion() {
       if (beatIdx >= BEATS.length - 1) return; // Don't auto-advance past final Q&A beat
       if (advanceTimer) return;
-      if (Date.now() - beatActivatedAt < 1800) return; // Minimum read time guard
+      if (Date.now() - beatActivatedAt < 1600) return; // Minimum read time guard
 
-      const { coverage, reachedEnd } = getLineCompletionStats();
-      document.getElementById('match-pct').textContent = `${Math.min(100, Math.round(coverage * 100))}%`;
+      const { coverage, reachedEnd, matchedNouns, totalNouns } = getLineCompletionStats();
+      document.getElementById('match-pct').textContent = `Nouns: ${matchedNouns}/${totalNouns}`;
 
-      // Condition A: Spoke >= 60% of content words AND reached the ending phrase of the line
-      if (reachedEnd && coverage >= 0.60) {
-        scheduleAutoAdvance(800);
+      // Condition A: Hit at least 50% of the line's key nouns AND reached one of the last 2 key nouns
+      if (reachedEnd && coverage >= 0.50) {
+        scheduleAutoAdvance(750);
         return;
       }
 
-      // Condition B: Spoke >= 78% of content words (paraphrased ending) -> wait 1.3s natural pause
-      if (coverage >= 0.78) {
+      // Condition B: Hit at least 65% of the line's key nouns (paraphrased ending) -> brief 1.1s pause
+      if (coverage >= 0.65) {
         window.clearTimeout(silenceCheckTimer);
         silenceCheckTimer = window.setTimeout(() => {
           if (!voiceEnabled || voicePaused || advanceTimer) return;
           const idleMs = Date.now() - lastSpeechAt;
           const stats = getLineCompletionStats();
-          if (idleMs >= 1100 && stats.coverage >= 0.78) {
-            scheduleAutoAdvance(750);
+          if (idleMs >= 1000 && stats.coverage >= 0.65) {
+            scheduleAutoAdvance(700);
           }
-        }, 1250);
+        }, 1150);
       }
     }
 
