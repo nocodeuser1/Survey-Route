@@ -198,12 +198,41 @@
 
     /* MAIN TELEPROMPTER STAGE */
     .stage {
+      position: relative;
       flex: 1;
       overflow-y: auto;
       padding: 14px 16px 12px;
       display: flex;
       flex-direction: column;
       gap: 12px;
+      cursor: pointer;
+    }
+    .tap-flash {
+      position: fixed;
+      top: 0;
+      bottom: 0;
+      width: 50%;
+      pointer-events: none;
+      opacity: 0;
+      z-index: 45;
+      transition: opacity 220ms ease;
+    }
+    .tap-flash.left {
+      left: 0;
+      background: linear-gradient(90deg, rgba(148, 163, 184, 0.22), transparent);
+    }
+    .tap-flash.right {
+      right: 0;
+      background: linear-gradient(270deg, rgba(79, 124, 255, 0.26), transparent);
+    }
+    .tap-flash.show { opacity: 1; }
+    .tap-hint {
+      text-align: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      opacity: 0.72;
+      letter-spacing: 0.01em;
     }
 
     .prev-preview {
@@ -902,8 +931,11 @@
           <span class="sub" id="btn-next-sub">Stays on same screen</span>
         </button>
       </div>
+      <div class="tap-hint">Tip: Tap anywhere on the left half for Back · right half for Next</div>
     </footer>
   </div>
+  <div class="tap-flash left" id="tap-flash-left"></div>
+  <div class="tap-flash right" id="tap-flash-right"></div>
 
   <!-- REMOTE JUMP & QUICK OVERRIDE SHEET -->
   <div class="sheet-backdrop" id="sheet-jump" onclick="if(event.target===this) closeSheets()">
@@ -2465,6 +2497,57 @@
         `<button type="button" class="chip-btn" onclick="jumpToBeat(${idx})">${sec}</button>`
       ).join('');
     }
+
+    // Full-screen Left-Half = Back / Right-Half = Next tap navigation on the teleprompter stage
+    (function initHalfScreenTapNav() {
+      const stage = document.querySelector('.stage');
+      if (!stage) return;
+      let startX = 0;
+      let startY = 0;
+      let startTime = 0;
+      let moved = false;
+
+      function flashSide(side) {
+        const el = document.getElementById('tap-flash-' + side);
+        if (!el) return;
+        el.classList.add('show');
+        window.clearTimeout(el._t);
+        el._t = window.setTimeout(() => el.classList.remove('show'), 180);
+      }
+
+      stage.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        startX = e.clientX;
+        startY = e.clientY;
+        startTime = Date.now();
+        moved = false;
+      }, { passive: true });
+
+      stage.addEventListener('pointermove', (e) => {
+        if (Math.abs(e.clientX - startX) > 14 || Math.abs(e.clientY - startY) > 14) {
+          moved = true;
+        }
+      }, { passive: true });
+
+      stage.addEventListener('click', (e) => {
+        if (moved || Date.now() - startTime > 450) return;
+        // Ignore taps inside interactive controls or open Q&A drawer
+        if (e.target.closest('button, a, input, select, textarea, #qa-box')) return;
+        const rect = stage.getBoundingClientRect();
+        const midX = rect.left + rect.width / 2;
+        if (e.clientX < midX) {
+          if (beatIdx > 0) {
+            flashSide('left');
+            stepBeat(-1);
+          }
+        } else {
+          if (beatIdx < BEATS.length - 1) {
+            flashSide('right');
+            stepBeat(1);
+          }
+        }
+      });
+    })();
 
     // Keyboard shortcuts if opened on a tablet/laptop too
     document.addEventListener('keydown', (e) => {
