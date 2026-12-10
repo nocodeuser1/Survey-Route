@@ -1,0 +1,1913 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Presenter Teleprompter — Camino 2027 Walkthrough</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162036;
+      --surface-3: #1e2c48;
+      --border: #253452;
+      --text: #f8fafc;
+      --text-2: #cbd5e1;
+      --muted: #8da0be;
+      --brand: #4f7cff;
+      --brand-soft: rgba(79, 124, 255, 0.16);
+      --emerald: #10b981;
+      --emerald-bright: #34d399;
+      --emerald-soft: rgba(16, 185, 129, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --rose: #f43f5e;
+      --rose-soft: rgba(244, 63, 94, 0.16);
+      --script-size: 23px;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      max-width: 640px;
+      margin: 0 auto;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    /* TOP BAR */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 14px 8px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.92);
+      flex-shrink: 0;
+    }
+
+    .conn-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .conn-pill.connected {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: var(--emerald-soft);
+      color: var(--emerald-bright);
+    }
+    .conn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--amber);
+    }
+    .conn-pill.connected .conn-dot {
+      background: var(--emerald-bright);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
+    }
+
+    .timer-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .timer-pill .sub {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .timer-pill.warn { border-color: rgba(245, 158, 11, 0.5); color: #fbbf24; }
+    .timer-pill.over { border-color: rgba(244, 63, 94, 0.6); color: #fb7185; }
+
+    .top-btns {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .icon-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+    }
+    .icon-btn:active { transform: scale(0.96); }
+    .icon-btn.active { background: var(--brand-soft); border-color: var(--brand); color: #93b4ff; }
+
+    /* SCREEN STATUS STRIP */
+    .screen-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 14px;
+      background: #0b1222;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    .screen-now {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      color: var(--text-2);
+      font-weight: 600;
+    }
+    .screen-now .badge {
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--brand-soft);
+      color: #8ab0ff;
+    }
+    .screen-now .lbl {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .beat-count {
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    /* OVERALL PROGRESS BAR */
+    .progress-rail {
+      height: 3px;
+      background: var(--surface-2);
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--brand), var(--emerald-bright));
+      transition: width 260ms ease;
+    }
+
+    /* MAIN TELEPROMPTER STAGE */
+    .stage {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .prev-preview {
+      font-size: 13px;
+      line-height: 1.4;
+      color: var(--muted);
+      opacity: 0.55;
+      padding: 0 4px;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      min-height: 18px;
+    }
+
+    .script-card {
+      position: relative;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 20px;
+      padding: 18px 18px 16px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+      transition: border-color 200ms ease, box-shadow 200ms ease;
+    }
+    .script-card.listening {
+      border-color: rgba(16, 185, 129, 0.55);
+      box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.25), 0 14px 36px rgba(0, 0, 0, 0.45);
+    }
+    .script-card.advancing {
+      border-color: var(--emerald-bright);
+      box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.28), 0 14px 36px rgba(0, 0, 0, 0.45);
+    }
+
+    .card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .line-tag {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .cue-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--surface-3);
+      color: var(--text-2);
+    }
+    .cue-pill.flip {
+      background: var(--brand-soft);
+      color: #93b4ff;
+      border: 1px solid rgba(79, 124, 255, 0.35);
+    }
+    .cue-pill.pause-tip {
+      background: var(--amber-soft);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+
+    .script-text {
+      font-size: var(--script-size);
+      line-height: 1.48;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--text);
+      user-select: none;
+    }
+    .w {
+      display: inline;
+      transition: color 140ms ease, opacity 140ms ease, background 140ms ease;
+      border-radius: 4px;
+    }
+    .w.spoken {
+      color: var(--emerald-bright);
+      opacity: 0.62;
+    }
+    .w.current {
+      color: #ffffff;
+      background: rgba(79, 124, 255, 0.26);
+      padding: 0 2px;
+    }
+
+    /* ADVANCE COUNTDOWN BAR */
+    .advance-bar-wrap {
+      margin-top: 14px;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      background: var(--emerald-soft);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      border-radius: 12px;
+      padding: 8px 11px;
+    }
+    .advance-bar-wrap.show { display: flex; }
+    .advance-track {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+    }
+    .advance-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--emerald-bright);
+      border-radius: 999px;
+    }
+    .advance-lbl {
+      font-size: 11.5px;
+      font-weight: 800;
+      color: var(--emerald-bright);
+      white-space: nowrap;
+    }
+    .advance-cancel {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: rgba(0, 0, 0, 0.35);
+      color: #fff;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+
+    /* VOICE LIVE TELEMETRY */
+    .voice-strip {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .heard-text {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-style: italic;
+    }
+    .match-pct {
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+      font-weight: 800;
+      font-size: 11.5px;
+      color: var(--text-2);
+    }
+
+    .pause-note {
+      background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+      border-radius: 12px;
+      padding: 9px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.35;
+    }
+
+    /* COLLAPSIBLE POSSIBLE QUESTIONS PANEL */
+    .qa-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .qa-toggle {
+      width: 100%;
+      appearance: none;
+      border: none;
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 11px 14px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+    }
+    .qa-toggle:active { background: var(--surface-3); }
+    .qa-toggle-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .qa-count {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--brand-soft);
+      color: #93b4ff;
+      flex-shrink: 0;
+    }
+    .qa-chev {
+      font-size: 12px;
+      color: var(--muted);
+      transition: transform 180ms ease;
+      flex-shrink: 0;
+    }
+    .qa-box.open .qa-chev { transform: rotate(180deg); }
+    .qa-list {
+      display: none;
+      padding: 10px 12px 12px;
+      border-top: 1px solid var(--border);
+      flex-direction: column;
+      gap: 8px;
+    }
+    .qa-box.open .qa-list { display: flex; }
+    .qa-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px 12px;
+    }
+    .qa-q {
+      font-size: 13px;
+      font-weight: 800;
+      color: #93c5fd;
+      margin-bottom: 4px;
+      line-height: 1.35;
+    }
+    .qa-a {
+      font-size: 13px;
+      color: var(--text-2);
+      line-height: 1.42;
+    }
+
+    .next-preview {
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      padding: 11px 14px;
+    }
+    .next-preview-hdr {
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .next-preview-text {
+      font-size: 14px;
+      line-height: 1.4;
+      color: var(--text-2);
+      opacity: 0.78;
+    }
+
+    /* BOTTOM THUMB CONTROLS */
+    .controls {
+      flex-shrink: 0;
+      padding: 10px 14px 12px;
+      background: rgba(15, 23, 42, 0.96);
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .voice-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .voice-btn {
+      flex: 1;
+      appearance: none;
+      border: 1.5px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 13.5px;
+      font-weight: 700;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 13px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: all 150ms ease;
+    }
+    .voice-btn.active {
+      background: var(--emerald-soft);
+      border-color: var(--emerald);
+      color: var(--emerald-bright);
+    }
+    .voice-btn.paused {
+      background: var(--amber-soft);
+      border-color: var(--amber);
+      color: #fcd34d;
+    }
+    .mic-pulse {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--muted);
+    }
+    .voice-btn.active .mic-pulse {
+      background: var(--emerald-bright);
+      animation: pulseMic 1.2s infinite;
+    }
+    @keyframes pulseMic {
+      0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+    }
+
+    .nav-row {
+      display: grid;
+      grid-template-columns: 1fr 2fr;
+      gap: 10px;
+    }
+    .nav-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 16px;
+      font-weight: 800;
+      min-height: 56px;
+      border-radius: 15px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      transition: transform 100ms ease, background 140ms ease;
+    }
+    .nav-btn:active { transform: scale(0.97); }
+    .nav-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .nav-btn.primary {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #fff;
+      box-shadow: 0 6px 20px rgba(79, 124, 255, 0.35);
+    }
+    .nav-btn.primary.slide-flip {
+      background: linear-gradient(135deg, #2563eb, #059669);
+      border-color: transparent;
+    }
+    .nav-btn .sub {
+      font-size: 11px;
+      font-weight: 600;
+      opacity: 0.85;
+    }
+
+    /* DRAWER / MODAL SHEET */
+    .sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.78);
+      z-index: 60;
+      display: none;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px;
+    }
+    .sheet-backdrop.open { display: flex; }
+    .sheet {
+      width: 100%;
+      max-width: 560px;
+      max-height: 82dvh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 18px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+    .sheet-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .sheet-hdr h3 { margin: 0; font-size: 17px; }
+    .sheet-sec {
+      margin-bottom: 16px;
+    }
+    .sheet-sec-lbl {
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .pill-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .chip-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 8px 12px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .chip-btn.active {
+      background: var(--brand);
+      border-color: var(--brand);
+      color: #fff;
+    }
+    .url-box {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .url-input {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font: inherit;
+      font-size: 12.5px;
+      padding: 10px 11px;
+      border-radius: 10px;
+    }
+    .toast {
+      position: fixed;
+      top: calc(env(safe-area-inset-top) + 56px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: #10b981;
+      color: #032219;
+      font-size: 12.5px;
+      font-weight: 800;
+      padding: 8px 14px;
+      border-radius: 999px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+      z-index: 90;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- TOP BAR -->
+    <header class="topbar">
+      <button type="button" class="conn-pill" id="conn-pill" onclick="openSheet('pair')">
+        <span class="conn-dot"></span>
+        <span id="conn-label">Waiting for PC…</span>
+      </button>
+
+      <button type="button" class="timer-pill" id="timer-pill" onclick="toggleTimer()" title="Tap to start/pause 15-min meeting timer">
+        <span id="timer-val">00:00</span>
+        <span class="sub">/ 15:00</span>
+      </button>
+
+      <div class="top-btns">
+        <button type="button" class="icon-btn" onclick="adjustFont(-2)" title="Smaller text">A-</button>
+        <button type="button" class="icon-btn" onclick="adjustFont(2)" title="Larger text">A+</button>
+        <button type="button" class="icon-btn" onclick="openSheet('jump')">Remote</button>
+      </div>
+    </header>
+
+    <!-- COMPUTER SCREEN STATUS STRIP -->
+    <div class="screen-strip">
+      <div class="screen-now">
+        <span class="badge">On PC</span>
+        <span class="lbl" id="pc-screen-label">Overview — Big Picture</span>
+      </div>
+      <span class="beat-count" id="beat-counter">1 / 23</span>
+    </div>
+    <div class="progress-rail"><div class="progress-fill" id="progress-fill" style="width:4%;"></div></div>
+
+    <!-- TELEPROMPTER STAGE -->
+    <main class="stage">
+      <div class="prev-preview" id="prev-preview"></div>
+
+      <section class="script-card" id="script-card">
+        <div class="card-meta">
+          <span class="line-tag" id="line-tag">Overview · Line 1 of 2</span>
+          <span class="cue-pill" id="cue-pill">Stays on Overview</span>
+        </div>
+
+        <div class="script-text" id="script-text"></div>
+
+        <div class="advance-bar-wrap" id="advance-bar-wrap">
+          <span class="advance-lbl" id="advance-lbl">Line complete — next…</span>
+          <div class="advance-track"><div class="advance-fill" id="advance-fill"></div></div>
+          <button type="button" class="advance-cancel" onclick="cancelPendingAdvance(true)">Hold</button>
+        </div>
+
+        <div class="voice-strip">
+          <span class="heard-text" id="heard-text">Tap “Voice Auto” below to follow your voice hands-free.</span>
+          <span class="match-pct" id="match-pct"></span>
+        </div>
+      </section>
+
+      <div class="pause-note" id="pause-note" style="display:none;"></div>
+
+      <!-- COLLAPSED POSSIBLE QUESTIONS FOR CURRENT PAGE -->
+      <section class="qa-box" id="qa-box">
+        <button type="button" class="qa-toggle" id="qa-toggle" onclick="togglePageQA()">
+          <span class="qa-toggle-left">
+            <span>💬 Possible Questions for This Page</span>
+            <span class="qa-count" id="qa-count">3</span>
+          </span>
+          <span class="qa-chev">▾</span>
+        </button>
+        <div class="qa-list" id="qa-list"></div>
+      </section>
+
+      <div class="next-preview" id="next-preview-box">
+        <div class="next-preview-hdr">
+          <span>Up Next</span>
+          <span id="next-preview-screen"></span>
+        </div>
+        <div class="next-preview-text" id="next-preview-text"></div>
+      </div>
+    </main>
+
+    <!-- BOTTOM THUMB CONTROLS -->
+    <footer class="controls">
+      <div class="voice-row">
+        <button type="button" class="voice-btn" id="voice-btn" onclick="toggleVoice()">
+          <span class="mic-pulse"></span>
+          <span id="voice-btn-label">Start Voice Auto-Advance</span>
+        </button>
+        <button type="button" class="icon-btn" style="height:44px;padding:0 12px;" onclick="resetCurrentLine()" title="Re-read this line from the start">
+          Reset
+        </button>
+      </div>
+
+      <div class="nav-row">
+        <button type="button" class="nav-btn" id="btn-back" onclick="stepBeat(-1)">
+          <span>← Back</span>
+        </button>
+        <button type="button" class="nav-btn primary" id="btn-next" onclick="stepBeat(1)">
+          <span id="btn-next-main">Next Line →</span>
+          <span class="sub" id="btn-next-sub">Stays on same screen</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- REMOTE JUMP & QUICK OVERRIDE SHEET -->
+  <div class="sheet-backdrop" id="sheet-jump" onclick="if(event.target===this) closeSheets()">
+    <div class="sheet">
+      <div class="sheet-hdr">
+        <h3>Jump &amp; Live Computer Controls</h3>
+        <button type="button" class="icon-btn" onclick="closeSheets()">Done</button>
+      </div>
+
+      <div class="sheet-sec">
+        <div class="sheet-sec-lbl">Jump Script + Computer to Section</div>
+        <div class="pill-grid" id="jump-sections"></div>
+      </div>
+
+      <div class="sheet-sec">
+        <div class="sheet-sec-lbl">Instant Billing View on Computer (If Ethan Asks)</div>
+        <div class="pill-grid">
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ offerMode: 'contractor', compare: false })">Contractor PO</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ compare: true })">Compare Both Table</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ offerMode: 'saas', compare: false })">Direct SaaS View</button>
+        </div>
+      </div>
+
+      <div class="sheet-sec">
+        <div class="sheet-sec-lbl">Live Site Calculator Presets (Slide 4)</div>
+        <div class="pill-grid">
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 25 })">25 Sites ($3,600)</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 35 })">35 Sites ($5,000)</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 60 })">60 Sites ($8,400)</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 100 })">100 Sites ($13,600)</button>
+        </div>
+      </div>
+
+      <div class="sheet-sec" style="margin-bottom:0;">
+        <div class="sheet-sec-lbl">Timer &amp; Sync</div>
+        <div class="pill-grid">
+          <button type="button" class="chip-btn" onclick="resetTimer()">Reset 15:00 Timer</button>
+          <button type="button" class="chip-btn" onclick="forceResync()">Re-Sync PC Now</button>
+          <button type="button" class="chip-btn" onclick="closeSheets(); openSheet('pair');">Pairing &amp; PC Link</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PAIRING / SETUP SHEET -->
+  <div class="sheet-backdrop" id="sheet-pair" onclick="if(event.target===this) closeSheets()">
+    <div class="sheet">
+      <div class="sheet-hdr">
+        <h3>Pair Phone with Your Computer</h3>
+        <button type="button" class="icon-btn" onclick="closeSheets()">Done</button>
+      </div>
+
+      <div class="sheet-sec">
+        <div class="sheet-sec-lbl">1. Open This Link on Your Computer (Share This Tab with Ethan)</div>
+        <div class="url-box">
+          <input type="text" class="url-input" id="pc-url-input" readonly />
+          <button type="button" class="chip-btn active" onclick="copyPcUrl()">Copy</button>
+        </div>
+        <p style="font-size:12px;color:var(--muted);margin:8px 0 0;line-height:1.45;">
+          Ethan only sees the clean presentation — zero teleprompter text, zero remote controls. Once both pages are open, the pill at the top turns <strong style="color:var(--emerald-bright);">green (PC Connected)</strong>.
+        </p>
+      </div>
+
+      <div class="sheet-sec">
+        <div class="sheet-sec-lbl">2. Private Room Code (Optional)</div>
+        <div class="url-box">
+          <input type="text" class="url-input" id="room-code-input" />
+          <button type="button" class="chip-btn" onclick="applyRoomCode()">Switch</button>
+        </div>
+      </div>
+
+      <div class="sheet-sec" style="margin-bottom:0;">
+        <div class="sheet-sec-lbl">Voice Auto-Advance Tips (iPhone / Android)</div>
+        <ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-2);line-height:1.5;">
+          <li>Tap <strong>Start Voice Auto-Advance</strong> and allow Microphone access once.</li>
+          <li>Words turn <strong style="color:var(--emerald-bright);">green</strong> as you read. It waits until you finish the end of the line before smoothly advancing.</li>
+          <li>If Ethan jumps in with a question, just talk naturally — or tap the voice button to <strong>Pause</strong> and resume whenever you’re ready.</li>
+          <li><strong>Next / Back</strong> buttons always work instantly if you prefer manual taps.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // =========================================================================
+    // 1. 15-MINUTE WALKTHROUGH SCRIPT (~10 min plain-English reading + ~5 min Q&A)
+    //    Pronunciation cues: "L-D-A-R" (spelled out), "Quad O-b" / "Quad O-a".
+    //    Each beat maps 1-to-1 to the exact screen, tab, pill, or slider on PC.
+    // =========================================================================
+    const PAGE_QA = {
+      'Overview': [
+        {
+          q: '“Is our data actually loaded in here already?”',
+          a: 'Yes — your 25 active Oklahoma pads and almost 2,500 past surveys going back to 2017 are already loaded inside Camino’s workspace. Nothing has to be rebuilt from scratch.',
+        },
+        {
+          q: '“Will this mess up our SPCC plans or inspections?”',
+          a: 'Not at all. Your SPCC side stays completely untouched — L-D-A-R just adds its own view on the same facilities so we never have to re-enter pad names or GPS coordinates.',
+        },
+        {
+          q: '“Can we realistically be live by January 1st?”',
+          a: 'Yes, because the heavy lifting — loading Oklahoma pads and 10 years of history — is already done. All we need is to confirm site counts, double-check 3 pads, and invite your team.',
+        },
+      ],
+      '1. How It Works': [
+        {
+          q: '“So we’re not signing up for a monthly software bill?”',
+          a: 'Right. You pay Baber once a year on a single annual PO for managing and tracking your L-D-A-R program in Survey Route — no monthly bills and no credit card on file.',
+        },
+        {
+          q: '“Do we have to get a new software vendor approved through accounting?”',
+          a: 'Not under the Contractor PO route — it bills through Baber, who is already an approved vendor. If your team ever prefers a direct software license instead, we have that exact option ready too.',
+        },
+        {
+          q: '“What if we switch field contractors down the road?”',
+          a: 'Baber is simply removed from your Survey Route account, and Camino keeps running live on the exact same software under a direct agreement at the exact same annual price.',
+        },
+      ],
+      '2. Live Data Snapshot': [
+        {
+          q: '“Why do you show 25 active Oklahoma pads?”',
+          a: 'Those match the 25 active Oklahoma sites on your SPCC side. We already marked Monty 1XH as shut-in so its alerts are paused — we just want to verify startup dates on Roberts 3–5 and Salt Plains, plus the rule tag on Bar K.',
+        },
+        {
+          q: '“Do we pay anything for our old sold or shut-in pads?”',
+          a: 'Zero dollars. All 245 retired and sold sites across Oklahoma, Wyoming, and Texas stay archived read-only for free so your 5-year EPA audit trail stays completely intact.',
+        },
+        {
+          q: '“How do we bring in active sites from other states?”',
+          a: 'Your team just exports a standard Excel or CSV file from your own records and emails it over, and we load it cleanly — no outside portal access needed.',
+        },
+      ],
+      '3. Compliance & States': [
+        {
+          q: '“Does it handle both Quad O-b and Quad O-a?”',
+          a: 'Yes — it tracks Quad O-b quarterly OGI and bimonthly AVO schedules, Quad O-a semi-annual schedules, leak repair clocks, and builds your annual EPA CEDRI Excel workbooks in one click.',
+        },
+        {
+          q: '“If we add Wyoming or Texas, will field staff in one state see another state’s pads?”',
+          a: 'No. Admins see every state and mode, while individual users can be toggled to only see their assigned state and only L-D-A-R mode without seeing SPCC plans or inspections.',
+        },
+        {
+          q: '“Does it send reminders before a survey or leak repair goes overdue?”',
+          a: 'Yes — automated email and in-app alerts go out ahead of every survey window, first-attempt repair clock, 30-day final repair deadline, and camera certification renewal.',
+        },
+      ],
+      '4. Annual Pricing': [
+        {
+          q: '“What’s included in the $3,600 a year base fee?”',
+          a: 'Up to 25 active sites, free archiving of all 245 retired pads, unlimited Camino users, four live trainings a year, three hours a month of platform support, and zero Oklahoma setup fee.',
+        },
+        {
+          q: '“What if we add 3 new pads or sell 4 pads mid-year?”',
+          a: 'Zero mid-year bills or credits. You get a built-in buffer of up to 5 sites (or 10%) during the year, and we just do one clean true-up each December for the next year.',
+        },
+        {
+          q: '“What counts as support versus field consulting?”',
+          a: 'Help with the app, exports, or users is platform support — 3 hours a month are included, and most 25-site accounts use under an hour. Extra platform support is $80/hr, and field or consulting work stays at our regular Baber contract rates.',
+        },
+        {
+          q: '“Does the per-site rate drop if we bring in other states?”',
+          a: 'Yes — sites 26 to 50 drop to $140/site, 51 to 100 drop to $130/site, and 101+ drop to $115/site. One-time data import for any extra state outside Oklahoma is capped at $2,000 per state.',
+        },
+      ],
+      '5. IT & Exit Control': [
+        {
+          q: '“Who owns our data, photos, and videos if we ever leave?”',
+          a: 'Camino owns 100% of its data, photos, IR videos, and PDFs from day one. You can export everything in standard Excel, CSV, and ZIP files anytime, plus a 90-day exit archive window.',
+        },
+        {
+          q: '“If we move to a Direct SaaS license later, could the price suddenly jump?”',
+          a: 'No — the agreement includes a 24-month rate cap locking in the exact same pricing tiers if Camino ever steps into a direct software license.',
+        },
+        {
+          q: '“Is there any auto-renewal clause?”',
+          a: 'No auto-renewal. Each December we confirm your active count for the coming year, and it only renews when Camino approves the quote and issues a new PO.',
+        },
+        {
+          q: '“What’s the real difference between Contractor PO and Direct SaaS?”',
+          a: 'Exact same software, same $3,600 base price, and same data rights. Contractor PO bills through Baber as a managed tracking service so you skip new SaaS vendor onboarding; Direct SaaS is a standalone license directly with Survey Route.',
+        },
+      ],
+      '6. Jan 1 Schedule': [
+        {
+          q: '“What do you need from me today?”',
+          a: 'Nothing needs to be signed today — just a rough idea of active sites outside Oklahoma, whether those 3 Oklahoma pads look right, and whether Contractor PO or Direct SaaS is easier for your team.',
+        },
+        {
+          q: '“How does training work for our team?”',
+          a: 'We’ll run Session 1 the last week of December — about 45 minutes covering the dashboard, logging surveys, and pulling CEDRI reports — and you still have 3 more live sessions included anytime in 2027.',
+        },
+        {
+          q: '“Can you send the written contract over for our IT and legal team?”',
+          a: 'Yes — I have the full written agreement ready and can email it right after this call so your IT and legal team can review every data ownership, export, and exit clause in black and white.',
+        },
+      ],
+    };
+
+    const BEATS = [
+      // --- OVERVIEW (2 lines) ---
+      {
+        section: 'Overview',
+        lineInSection: '1 of 2',
+        pcLabel: 'Overview — Big Picture',
+        screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
+        text: "Hey Ethan, thanks for jumping on. I put together a simple one-page review so we can look at Camino's actual L-D-A-R numbers together, walk through billing and I-T data control, and leave plenty of time for questions in about fifteen minutes.",
+        pauseTip: null,
+      },
+      {
+        section: 'Overview',
+        lineInSection: '2 of 2',
+        pcLabel: 'Overview — Big Picture',
+        screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
+        text: "Right here on the main screen are the headline numbers: twenty-five active Oklahoma pads already matched up with your S-P-C-C account, nearly twenty-five hundred past surveys already loaded from 2017 through 2026, and two hundred forty-five retired pads archived for free.",
+        pauseTip: null,
+      },
+
+      // --- SLIDE 0: HOW IT WORKS (3 lines) ---
+      {
+        section: '1. How It Works',
+        lineInSection: '1 of 3',
+        pcLabel: 'Slide 1 — Baber + Survey Route Setup',
+        screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
+        text: "First, here is the simple setup we put together based on what you said about wanting to avoid monthly software bills and a slow new-vendor approval.",
+        pauseTip: null,
+      },
+      {
+        section: '1. How It Works',
+        lineInSection: '2 of 3',
+        pcLabel: 'Slide 1 — Baber + Survey Route Setup',
+        screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
+        text: "Instead of Camino paying a monthly software subscription, you just pay Baber once a year on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route.",
+        pauseTip: null,
+      },
+      {
+        section: '1. How It Works',
+        lineInSection: '3 of 3',
+        pcLabel: 'Slide 1 — Baber + Survey Route Setup',
+        screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
+        text: "And if Camino ever brings L-D-A-R in-house or switches field contractors later, Baber simply steps out of your workspace and Camino keeps running live on the exact same software under a direct license.",
+        pauseTip: null,
+      },
+
+      // --- SLIDE 1: LIVE DATA SNAPSHOT (4 lines, flips Active -> History -> Archive tabs) ---
+      {
+        section: '2. Live Data Snapshot',
+        lineInSection: '1 of 4',
+        pcLabel: 'Slide 2 — Live Data (Active Pads)',
+        screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
+        text: "Here is where your data actually sits today. Your twenty-five active Oklahoma pads are already synced straight from the S-P-C-C side, so your coordinates, counties, and site plans are already in place with no double entry.",
+        pauseTip: null,
+      },
+      {
+        section: '2. Live Data Snapshot',
+        lineInSection: '2 of 4',
+        pcLabel: 'Slide 2 — Live Data (Active Pads)',
+        screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
+        text: "Before January first, there are just three Oklahoma pads we want to double-check with you: confirming the startup dates on Roberts three through five and Salt Plains, and adding the rule tag on Bar K. We already have Monty marked shut-in so its alerts are paused.",
+        pauseTip: "Optional pause: let Ethan note anything quick about those 3 pads, or move to History.",
+      },
+      {
+        section: '2. Live Data Snapshot',
+        lineInSection: '3 of 4',
+        pcLabel: 'Slide 2 — Live Data (10-Year History)',
+        screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'history' },
+        text: "On the history tab, we already have two thousand four hundred ninety-one O-G-I and A-V-O surveys loaded going all the way back to 2017, along with five hundred forty-one past leak records. So your team is not starting from zero on January first.",
+        pauseTip: null,
+      },
+      {
+        section: '2. Live Data Snapshot',
+        lineInSection: '4 of 4',
+        pcLabel: 'Slide 2 — Live Data (Retired Archive)',
+        screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'archive' },
+        text: "And on the archive tab, all two hundred forty-five sold and retired pads across Oklahoma, Wyoming, and Texas stay stored read-only at zero dollars a year so your five-year E-P-A audit history stays intact.",
+        pauseTip: null,
+      },
+
+      // --- SLIDE 2: COMPLIANCE ENGINE & MULTI-STATE (3 lines, flips OOOOb -> WY -> TX) ---
+      {
+        section: '3. Compliance & States',
+        lineInSection: '1 of 3',
+        pcLabel: 'Slide 3 — Compliance (Quad O-b)',
+        screen: { view: 'slide', slide: 2, compare: false, regKey: 'oooob' },
+        text: "On the compliance side, Survey Route tracks federal Quad O-b, Quad O-a, and Subpart W automatically — including ninety-day startup clocks, quarterly O-G-I and bimonthly A-V-O schedules, leak repair deadlines, and one-click E-P-A CEDRI Excel workbooks.",
+        pauseTip: null,
+      },
+      {
+        section: '3. Compliance & States',
+        lineInSection: '2 of 3',
+        pcLabel: 'Slide 3 — Compliance (Wyoming)',
+        screen: { view: 'slide', slide: 2, compare: false, regKey: 'wy' },
+        text: "Because Camino also works outside Oklahoma, the platform already has state rule profiles built in for Oklahoma, Texas, Wyoming, Colorado, and New Mexico.",
+        pauseTip: null,
+      },
+      {
+        section: '3. Compliance & States',
+        lineInSection: '3 of 3',
+        pcLabel: 'Slide 3 — Compliance (Texas)',
+        screen: { view: 'slide', slide: 2, compare: false, regKey: 'tx' },
+        text: "We also built per-user state and mode switches right into your account. Your admins can see every state and mode, while regular users can be toggled to only see their assigned states and only L-D-A-R mode without touching S-P-C-C plans or inspections.",
+        pauseTip: null,
+      },
+
+      // --- SLIDE 3: ANNUAL PRICING CALCULATOR (4 lines, glides slider 25 -> 60 -> 25) ---
+      {
+        section: '4. Annual Pricing',
+        lineInSection: '1 of 4',
+        pcLabel: 'Slide 4 — Pricing (25 Sites · $3,600/yr)',
+        screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        text: "Now let's walk through pricing. For up to twenty-five active sites, it's a flat three thousand six hundred dollars a year billed once annually on Net 30 terms, with zero setup or migration fees for Oklahoma.",
+        pauseTip: null,
+      },
+      {
+        section: '4. Annual Pricing',
+        lineInSection: '2 of 4',
+        pcLabel: 'Slide 4 — Pricing (25 Sites · Buffer)',
+        screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        text: "We also built in a simple mid-year buffer so you don't get billed every time a pad comes online or gets sold. You can add or retire up to five sites during the year with zero mid-year adjustments, and we just do one clean true-up every December.",
+        pauseTip: null,
+      },
+      {
+        section: '4. Annual Pricing',
+        lineInSection: '3 of 4',
+        pcLabel: 'Slide 4 — Pricing (Live Demo: 60 Sites)',
+        screen: { view: 'slide', slide: 3, compare: false, sites: 60 },
+        text: "If Camino adds active pads in other states, the per-site rate drops automatically as you grow — one hundred forty per site from twenty-six to fifty, one thirty from fifty-one to a hundred, and one fifteen above a hundred.",
+        pauseTip: null,
+      },
+      {
+        section: '4. Annual Pricing',
+        lineInSection: '4 of 4',
+        pcLabel: 'Slide 4 — Pricing (Back to 25 Sites)',
+        screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        text: "That annual fee includes unlimited Camino users, four live web trainings a year, and three hours a month of platform support. Most twenty-five-site accounts use under an hour a month, extra platform support is eighty dollars an hour, and field consulting stays at our regular Baber contract rates.",
+        pauseTip: "Good spot to pause briefly if Ethan wants to ask about site counts or pricing.",
+      },
+
+      // --- SLIDE 4: IT & DATA CONTROL + COMPARE BOTH (4 lines) ---
+      {
+        section: '5. IT & Exit Control',
+        lineInSection: '1 of 4',
+        pcLabel: 'Slide 5 — IT & Data Control (Option A)',
+        screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
+        text: "I know your I-T team wanted to see how data ownership and exit rights look in writing, so we put two clear protections directly into the agreement.",
+        pauseTip: null,
+      },
+      {
+        section: '5. IT & Exit Control',
+        lineInSection: '2 of 4',
+        pcLabel: 'Slide 5 — IT & Data Control (Option A)',
+        screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
+        text: "First, Camino owns one hundred percent of its data from day one. If our field contract ever ends, Baber is removed from your account and Camino can step straight into a direct software agreement at the exact same annual pricing with a twenty-four-month rate cap and zero downtime.",
+        pauseTip: null,
+      },
+      {
+        section: '5. IT & Exit Control',
+        lineInSection: '3 of 4',
+        pcLabel: 'Slide 5 — IT & Data Control (Option B)',
+        screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionB' },
+        text: "Second, if Camino ever decides to leave the platform completely, you can download a full bulk export anytime — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video — plus you get a ninety-day archive window at no extra charge.",
+        pauseTip: null,
+      },
+      {
+        section: '5. IT & Exit Control',
+        lineInSection: '4 of 4',
+        pcLabel: 'Compare Both — Contractor PO vs Direct SaaS',
+        screen: { view: 'slide', slide: 4, compare: true },
+        text: "And side by side, here is the only difference between going through a Baber Contractor P-O versus signing a direct software agreement on day one: exact same app, exact same thirty-six-hundred-dollar base price, and exact same data rights — Contractor P-O is just faster through your existing vendor setup.",
+        pauseTip: null,
+      },
+
+      // --- SLIDE 5: GO-LIVE SCHEDULE & 3 QUESTIONS (3 lines) ---
+      {
+        section: '6. Jan 1 Schedule',
+        lineInSection: '1 of 3',
+        pcLabel: 'Slide 6 — Launch Plan (Dec 10–15)',
+        screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 0 },
+        text: "To hit a smooth January first go-live, the schedule is straightforward. This week we confirm your active site count and billing path and send the written agreement over to your I-T and legal team.",
+        pauseTip: null,
+      },
+      {
+        section: '6. Jan 1 Schedule',
+        lineInSection: '2 of 3',
+        pcLabel: 'Slide 6 — Launch Plan (Dec 16–30)',
+        screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 2 },
+        text: "Next week we verify those three Oklahoma pads and load any out-of-state spreadsheets your team sends over, and the week of December twenty-third we set up Camino user logins, automated due-date alerts, and run your first live training.",
+        pauseTip: null,
+      },
+      {
+        section: '6. Jan 1 Schedule',
+        lineInSection: '3 of 3',
+        pcLabel: 'Slide 6 — Jan 1 Go-Live & 3 Questions',
+        screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 3 },
+        text: "So really there are just three quick questions to kick off our conversation: how many active sites outside Oklahoma should we plan for, can we confirm those three Oklahoma pads, and does the annual Baber P-O route work best for your team? What questions come to mind first?",
+        pauseTip: "Final line! Switch to open Q&A — you should have ~5 minutes left in the 15-minute slot.",
+      },
+    ];
+
+    // =========================================================================
+    // 2. PHONETIC & NUMBER ALIASES FOR ROCK-SOLID VOICE TRACKING (iOS + Chrome)
+    // =========================================================================
+    const STOPWORDS = new Set([
+      'a','an','the','and','or','but','if','of','to','in','on','at','for','with','by','as','is','are','was','were',
+      'be','been','it','its','this','that','these','those','we','you','your','our','i','so','just','can','will',
+      'also','here','there','about','from','into','onto','up','out','over','right','now'
+    ]);
+
+    const PHONETIC_ALIASES = {
+      ldar: ['ldar','elder','lidar','l','d','a','r','dar','eldar','alder','el'],
+      spcc: ['spcc','spc','s','p','c'],
+      baber: ['baber','babers','baylor','favor','barber','baker','beaver','paper'],
+      camino: ['camino','kamino','comino','caminos','kaminos'],
+      ogi: ['ogi','o','g','i','og','oggy','augie'],
+      avo: ['avo','a','v','o','aveo','ava'],
+      quad: ['quad','quads','claude','squad','kwad'],
+      ob: ['ob','o','b','oooob','obe','oh','bee'],
+      oa: ['oa','o','a','ooooa','oh','ay'],
+      oooob: ['oooob','quad','ob','o','b'],
+      ooooa: ['ooooa','quad','oa','o','a'],
+      cedri: ['cedri','cedric','sedri','sentry','cedary','cedar'],
+      saas: ['saas','sass','sas','s','software','sauce'],
+      po: ['po','p','o','purchase','order'],
+      csv: ['csv','c','s','v'],
+      pdf: ['pdf','p','d','f'],
+      ir: ['ir','i','r','infrared'],
+      epa: ['epa','e','p','a'],
+      it: ['it','i','t'],
+      '2017': ['2017','twenty','seventeen'],
+      '2026': ['2026','twenty','six'],
+      '30': ['30','thirty'],
+      '100': ['100','hundred'],
+      '25': ['25','twenty','five'],
+      '245': ['245','two','hundred','forty','five'],
+      '541': ['541','five','hundred','forty','one'],
+      '2491': ['2491','two','thousand','four','hundred','ninety','one'],
+      '3600': ['3600','three','thousand','six','hundred','thirty','six'],
+    };
+
+    function cleanWord(raw) {
+      return (raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    }
+
+    function wordsMatch(scriptNorm, spokenNorm) {
+      if (!scriptNorm || !spokenNorm) return false;
+      if (scriptNorm === spokenNorm) return true;
+      if (scriptNorm.length >= 4 && spokenNorm.length >= 4) {
+        if (scriptNorm.startsWith(spokenNorm.slice(0, 4)) && Math.abs(scriptNorm.length - spokenNorm.length) <= 3) return true;
+        if (spokenNorm.startsWith(scriptNorm.slice(0, 4)) && Math.abs(scriptNorm.length - spokenNorm.length) <= 3) return true;
+      }
+      const aliases = PHONETIC_ALIASES[scriptNorm];
+      if (aliases && aliases.includes(spokenNorm)) return true;
+      return false;
+    }
+
+    // =========================================================================
+    // 3. STATE & SUPABASE REALTIME SYNC
+    // =========================================================================
+    const SUPABASE_URL = 'https://rbjvcwgmqnubxixneitb.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJianZjd2dtcW51YnhpeG5laXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjIzMDE4MTksImV4cCI6MjA3Nzg3NzgxOX0.Lv09VJSTFPNu2tifyV8g2-GiIfp34a71_YvY9oSAiik';
+
+    const urlParams = new URLSearchParams(window.location.search);
+    let room = (urlParams.get('room') || localStorage.getItem('sr_camino_room') || 'camino-ethan-2027')
+      .trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'camino-ethan-2027';
+
+    let beatIdx = 0;
+    let seq = 1;
+    let fontSize = parseInt(localStorage.getItem('sr_teleprompter_font') || '23', 10) || 23;
+    document.documentElement.style.setProperty('--script-size', fontSize + 'px');
+
+    let supaClient = null;
+    let supaChannel = null;
+    let localBus = null;
+    let pcConnected = false;
+
+    // Timer state
+    let timerRunning = false;
+    let elapsedSec = 0;
+    let timerInterval = null;
+
+    // Voice recognition state
+    let voiceEnabled = false;
+    let voicePaused = false;
+    let recognition = null;
+    let wakeLock = null;
+    let currentWords = [];       // { raw, norm, isContent }
+    let matchedSet = new Set();  // indices matched on current line
+    let furthestIdx = -1;
+    let lastSpeechAt = 0;
+    let silenceCheckTimer = null;
+    let advanceTimer = null;
+    let advanceLockedUntil = 0;
+    let beatActivatedAt = Date.now();
+    let seenTranscriptPrefixLen = 0;
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      window.clearTimeout(el._t);
+      el._t = window.setTimeout(() => el.classList.remove('show'), 2100);
+    }
+
+    function updateConnectionUI(connected) {
+      pcConnected = connected;
+      const pill = document.getElementById('conn-pill');
+      const lbl = document.getElementById('conn-label');
+      pill.classList.toggle('connected', connected);
+      lbl.textContent = connected ? 'PC Connected' : 'Waiting for PC…';
+    }
+
+    function getComputerUrl() {
+      const base = window.location.origin + window.location.pathname.replace(/camino-presenter\.html$/i, 'camino-ldar.html');
+      return `${base}?room=${encodeURIComponent(room)}`;
+    }
+
+    function connectSync() {
+      if (supaChannel && supaClient) {
+        try { supaClient.removeChannel(supaChannel); } catch {}
+      }
+      if (localBus) {
+        try { localBus.close(); } catch {}
+      }
+      updateConnectionUI(false);
+
+      document.getElementById('room-code-input').value = room;
+      document.getElementById('pc-url-input').value = getComputerUrl();
+
+      // Local BroadcastChannel fallback
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          localBus = new BroadcastChannel('sr-camino-sync-' + room);
+          localBus.onmessage = (ev) => {
+            if (ev.data && ev.data.from === 'screen' && ev.data.type === 'pong') {
+              updateConnectionUI(true);
+            }
+          };
+          localBus.postMessage({ from: 'phone', type: 'ping' });
+        }
+      } catch {}
+
+      // Supabase Realtime Broadcast + Presence
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        try {
+          if (!supaClient) {
+            supaClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+              auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+            });
+          }
+          supaChannel = supaClient.channel('camino-presenter-' + room, {
+            config: { broadcast: { self: false }, presence: { key: 'phone-' + Math.random().toString(36).slice(2, 7) } },
+          });
+
+          supaChannel
+            .on('broadcast', { event: 'pong' }, () => {
+              updateConnectionUI(true);
+            })
+            .on('presence', { event: 'sync' }, () => {
+              const state = supaChannel.presenceState();
+              const hasScreen = Object.values(state).some((entries) =>
+                Array.isArray(entries) && entries.some((e) => e && e.role === 'screen')
+              );
+              updateConnectionUI(hasScreen);
+            })
+            .subscribe(async (status) => {
+              if (status === 'SUBSCRIBED') {
+                await supaChannel.track({ role: 'phone', joinedAt: Date.now() });
+                supaChannel.send({ type: 'broadcast', event: 'ping', payload: { at: Date.now() } });
+                broadcastScreenState(BEATS[beatIdx].screen);
+              }
+            });
+        } catch (err) {
+          console.warn('[Teleprompter] Realtime setup error:', err);
+        }
+      }
+    }
+
+    function broadcastScreenState(screenPayload) {
+      const payload = { ...screenPayload, seq: ++seq, at: Date.now() };
+      if (supaChannel) {
+        try {
+          supaChannel.send({ type: 'broadcast', event: 'sync_state', payload });
+        } catch {}
+      }
+      if (localBus) {
+        try {
+          localBus.postMessage({ from: 'phone', type: 'sync_state', payload });
+        } catch {}
+      }
+    }
+
+    function sendInstantOverride(partial) {
+      broadcastScreenState(partial);
+      closeSheets();
+      showToast('Updated computer screen');
+    }
+
+    function forceResync() {
+      broadcastScreenState(BEATS[beatIdx].screen);
+      if (supaChannel) {
+        try { supaChannel.send({ type: 'broadcast', event: 'ping', payload: { at: Date.now() } }); } catch {}
+      }
+      closeSheets();
+      showToast('Re-synced computer');
+    }
+
+    // =========================================================================
+    // 4. TELEPROMPTER RENDERING & NAVIGATION
+    // =========================================================================
+    function screenSignature(sc) {
+      return JSON.stringify([sc.view, sc.slide, sc.compare, sc.readinessTab, sc.regKey, sc.sites, sc.exitTab, sc.milestoneIdx]);
+    }
+
+    function renderBeat(pushToComputer = true) {
+      cancelPendingAdvance(false);
+      const beat = BEATS[beatIdx];
+      const prevBeat = beatIdx > 0 ? BEATS[beatIdx - 1] : null;
+      const nextBeat = beatIdx < BEATS.length - 1 ? BEATS[beatIdx + 1] : null;
+      const nextChangesScreen = nextBeat ? screenSignature(beat.screen) !== screenSignature(nextBeat.screen) : false;
+
+      // Prepare words for live highlighting
+      currentWords = beat.text.split(/\s+/).map((raw) => {
+        const norm = cleanWord(raw);
+        return { raw, norm, isContent: norm.length >= 2 && !STOPWORDS.has(norm) };
+      });
+      matchedSet = new Set();
+      furthestIdx = -1;
+      beatActivatedAt = Date.now();
+      lastSpeechAt = 0;
+
+      // Top status & progress
+      document.getElementById('pc-screen-label').textContent = beat.pcLabel;
+      document.getElementById('beat-counter').textContent = `${beatIdx + 1} / ${BEATS.length}`;
+      document.getElementById('progress-fill').style.width = `${Math.round(((beatIdx + 1) / BEATS.length) * 100)}%`;
+
+      // Previous line preview
+      document.getElementById('prev-preview').textContent = prevBeat ? prevBeat.text : '';
+
+      // Line meta + screen flip cue
+      document.getElementById('line-tag').textContent = `${beat.section} · Line ${beat.lineInSection}`;
+      const cueEl = document.getElementById('cue-pill');
+      if (!nextBeat) {
+        cueEl.textContent = 'Final Line · Q&A';
+        cueEl.className = 'cue-pill pause-tip';
+      } else if (nextChangesScreen) {
+        cueEl.textContent = `Next → ${nextBeat.pcLabel}`;
+        cueEl.className = 'cue-pill flip';
+      } else {
+        cueEl.textContent = 'Stays on same screen';
+        cueEl.className = 'cue-pill';
+      }
+
+      // Render clickable/highlightable words
+      renderWordsDOM();
+
+      // Pause tip if present
+      const tipEl = document.getElementById('pause-note');
+      if (beat.pauseTip) {
+        tipEl.textContent = '💡 ' + beat.pauseTip;
+        tipEl.style.display = 'block';
+      } else {
+        tipEl.style.display = 'none';
+      }
+
+      // Render collapsed Possible Questions for this page/section
+      renderPageQA(beat.section);
+
+      // Next line preview
+      const nextBox = document.getElementById('next-preview-box');
+      if (nextBeat) {
+        nextBox.style.display = 'block';
+        document.getElementById('next-preview-screen').textContent = nextChangesScreen ? `🖥️ ${nextBeat.pcLabel}` : 'Same screen';
+        document.getElementById('next-preview-text').textContent = nextBeat.text;
+      } else {
+        nextBox.style.display = 'none';
+      }
+
+      // Nav buttons
+      document.getElementById('btn-back').disabled = beatIdx === 0;
+      const nextBtn = document.getElementById('btn-next');
+      const nextMain = document.getElementById('btn-next-main');
+      const nextSub = document.getElementById('btn-next-sub');
+      nextBtn.disabled = !nextBeat;
+      nextBtn.classList.toggle('slide-flip', nextChangesScreen);
+      if (!nextBeat) {
+        nextMain.textContent = 'End of Script ✓';
+        nextSub.textContent = 'Open Q&A with Ethan';
+      } else if (nextChangesScreen) {
+        nextMain.textContent = 'Next Slide / View →';
+        nextSub.textContent = nextBeat.pcLabel;
+      } else {
+        nextMain.textContent = 'Next Line →';
+        nextSub.textContent = 'Keeps current screen open';
+      }
+
+      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? '0%' : '';
+      document.querySelector('.stage').scrollTop = 0;
+
+      if (pushToComputer) {
+        broadcastScreenState(beat.screen);
+      }
+
+      // Auto-start meeting timer on first advance if not running yet
+      if (beatIdx > 0 && !timerRunning && elapsedSec === 0) {
+        toggleTimer(true);
+      }
+    }
+
+    let lastRenderedQaSection = null;
+    function renderPageQA(sectionKey) {
+      const box = document.getElementById('qa-box');
+      const items = PAGE_QA[sectionKey] || [];
+      if (sectionKey !== lastRenderedQaSection) {
+        box.classList.remove('open');
+        lastRenderedQaSection = sectionKey;
+      }
+      document.getElementById('qa-count').textContent = String(items.length);
+      document.getElementById('qa-list').innerHTML = items.map((item) => `
+        <div class="qa-item">
+          <div class="qa-q">${item.q}</div>
+          <div class="qa-a">${item.a}</div>
+        </div>
+      `).join('');
+    }
+
+    function togglePageQA() {
+      const box = document.getElementById('qa-box');
+      const willOpen = !box.classList.contains('open');
+      box.classList.toggle('open', willOpen);
+      // Automatically pause voice auto-advance while looking at Q&A answers so the script never jumps mid-answer
+      if (willOpen && voiceEnabled && !voicePaused) {
+        cancelPendingAdvance(false);
+        voicePaused = true;
+        stopRecognition();
+        updateVoiceUI();
+        document.getElementById('heard-text').textContent = 'Voice paused while viewing Q&A — tap Voice button when ready.';
+      }
+    }
+
+    function renderWordsDOM() {
+      const container = document.getElementById('script-text');
+      const nextUnread = furthestIdx + 1;
+      container.innerHTML = currentWords.map((w, i) => {
+        const cls = matchedSet.has(i) || i <= furthestIdx
+          ? 'w spoken'
+          : (voiceEnabled && !voicePaused && i === nextUnread ? 'w current' : 'w');
+        return `<span class="${cls}" data-i="${i}">${w.raw}</span>`;
+      }).join(' ');
+    }
+
+    function stepBeat(delta) {
+      const next = Math.max(0, Math.min(BEATS.length - 1, beatIdx + delta));
+      if (next === beatIdx) return;
+      beatIdx = next;
+      advanceLockedUntil = Date.now() + 900;
+      renderBeat(true);
+    }
+
+    function jumpToBeat(idx) {
+      beatIdx = Math.max(0, Math.min(BEATS.length - 1, idx));
+      advanceLockedUntil = Date.now() + 900;
+      renderBeat(true);
+      closeSheets();
+    }
+
+    function resetCurrentLine() {
+      cancelPendingAdvance(false);
+      matchedSet = new Set();
+      furthestIdx = -1;
+      beatActivatedAt = Date.now();
+      renderWordsDOM();
+      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? '0%' : '';
+      showToast('Line reset');
+    }
+
+    // =========================================================================
+    // 5. VOICE-FOLLOW THOUGHT-COMPLETION AUTO-ADVANCE ENGINE
+    // =========================================================================
+    async function requestWakeLock() {
+      try {
+        if ('wakeLock' in navigator && !wakeLock) {
+          wakeLock = await navigator.wakeLock.request('screen');
+          wakeLock.addEventListener('release', () => { wakeLock = null; });
+        }
+      } catch {}
+    }
+
+    function updateVoiceUI() {
+      const btn = document.getElementById('voice-btn');
+      const lbl = document.getElementById('voice-btn-label');
+      const card = document.getElementById('script-card');
+      btn.classList.remove('active', 'paused');
+      card.classList.remove('listening');
+
+      if (!voiceEnabled) {
+        lbl.textContent = 'Start Voice Auto-Advance';
+      } else if (voicePaused) {
+        btn.classList.add('paused');
+        lbl.textContent = 'Voice Paused (Tap to Resume)';
+      } else {
+        btn.classList.add('active');
+        card.classList.add('listening');
+        lbl.textContent = 'Listening · Tap to Pause (Ethan Talking)';
+      }
+    }
+
+    function toggleVoice() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        showToast('Voice API unavailable — use Next button');
+        document.getElementById('heard-text').textContent = 'This browser does not support Web Speech API. Use Safari/Chrome or manual Next.';
+        return;
+      }
+
+      if (!voiceEnabled) {
+        voiceEnabled = true;
+        voicePaused = false;
+        if (!timerRunning && elapsedSec === 0) toggleTimer(true);
+        requestWakeLock();
+        startRecognition();
+        updateVoiceUI();
+        renderWordsDOM();
+        document.getElementById('heard-text').textContent = 'Listening… read the line aloud naturally.';
+        return;
+      }
+
+      // Toggle pause/resume while keeping session warm
+      voicePaused = !voicePaused;
+      if (voicePaused) {
+        cancelPendingAdvance(false);
+        stopRecognition();
+        document.getElementById('heard-text').textContent = 'Paused — take your time talking with Ethan.';
+      } else {
+        startRecognition();
+        document.getElementById('heard-text').textContent = 'Listening again…';
+      }
+      updateVoiceUI();
+      renderWordsDOM();
+    }
+
+    function startRecognition() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) return;
+      stopRecognition();
+
+      try {
+        recognition = new SR();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = 'en-US';
+        recognition.maxAlternatives = 2;
+
+        recognition.onresult = (event) => {
+          if (!voiceEnabled || voicePaused) return;
+          if (Date.now() < advanceLockedUntil) return;
+
+          // Collect the most recent spoken text from this recognition burst
+          let recentChunk = '';
+          const startIdx = Math.max(0, event.resultIndex - 1);
+          for (let i = startIdx; i < event.results.length; i++) {
+            recentChunk += ' ' + (event.results[i][0]?.transcript || '');
+          }
+          const trimmed = recentChunk.trim();
+          if (!trimmed) return;
+
+          lastSpeechAt = Date.now();
+          document.getElementById('heard-text').textContent = '“' + trimmed.slice(-72) + '”';
+          processSpokenChunk(trimmed);
+        };
+
+        recognition.onerror = (ev) => {
+          if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+            voiceEnabled = false;
+            voicePaused = false;
+            updateVoiceUI();
+            document.getElementById('heard-text').textContent = 'Microphone permission blocked. Allow mic access in Safari/Chrome settings.';
+          }
+        };
+
+        recognition.onend = () => {
+          // Mobile Safari/Chrome auto-stop after pauses — seamlessly restart if still active
+          if (voiceEnabled && !voicePaused) {
+            window.setTimeout(() => {
+              if (voiceEnabled && !voicePaused) startRecognition();
+            }, 220);
+          }
+        };
+
+        recognition.start();
+      } catch (err) {
+        console.warn('[Voice] Could not start recognition:', err);
+      }
+    }
+
+    function stopRecognition() {
+      if (recognition) {
+        try {
+          recognition.onend = null;
+          recognition.stop();
+        } catch {}
+        recognition = null;
+      }
+    }
+
+    function processSpokenChunk(transcript) {
+      const spokenTokens = transcript
+        .split(/\s+/)
+        .map(cleanWord)
+        .filter(Boolean);
+
+      if (spokenTokens.length === 0 || currentWords.length === 0) return;
+
+      // Forward-sliding alignment: match incoming tokens against current line words
+      let changed = false;
+      for (const tok of spokenTokens) {
+        // Look ahead up to 14 words from furthestIdx so dropped words never stall tracking
+        const searchStart = Math.max(0, furthestIdx - 2);
+        const searchEnd = Math.min(currentWords.length - 1, Math.max(12, furthestIdx + 14));
+        for (let i = searchStart; i <= searchEnd; i++) {
+          if (matchedSet.has(i)) continue;
+          if (wordsMatch(currentWords[i].norm, tok)) {
+            matchedSet.add(i);
+            if (i > furthestIdx) furthestIdx = i;
+            changed = true;
+            break;
+          }
+        }
+      }
+
+      if (changed) {
+        renderWordsDOM();
+      }
+
+      evaluateCompletion();
+    }
+
+    function getLineCompletionStats() {
+      const contentIndices = [];
+      for (let i = 0; i < currentWords.length; i++) {
+        if (currentWords[i].isContent) contentIndices.push(i);
+      }
+      const totalContent = Math.max(1, contentIndices.length);
+      let matchedContent = 0;
+      for (const idx of contentIndices) {
+        if (matchedSet.has(idx) || idx <= furthestIdx - 1) {
+          matchedContent++;
+        }
+      }
+      const coverage = matchedContent / totalContent;
+      const lastTwoContent = contentIndices.slice(-2);
+      const reachedEnd = lastTwoContent.some((idx) => matchedSet.has(idx) || furthestIdx >= idx);
+      return { coverage, reachedEnd };
+    }
+
+    function evaluateCompletion() {
+      if (beatIdx >= BEATS.length - 1) return; // Don't auto-advance past final Q&A beat
+      if (advanceTimer) return;
+      if (Date.now() - beatActivatedAt < 1800) return; // Minimum read time guard
+
+      const { coverage, reachedEnd } = getLineCompletionStats();
+      document.getElementById('match-pct').textContent = `${Math.min(100, Math.round(coverage * 100))}%`;
+
+      // Condition A: Spoke >= 60% of content words AND reached the ending phrase of the line
+      if (reachedEnd && coverage >= 0.60) {
+        scheduleAutoAdvance(800);
+        return;
+      }
+
+      // Condition B: Spoke >= 78% of content words (paraphrased ending) -> wait 1.3s natural pause
+      if (coverage >= 0.78) {
+        window.clearTimeout(silenceCheckTimer);
+        silenceCheckTimer = window.setTimeout(() => {
+          if (!voiceEnabled || voicePaused || advanceTimer) return;
+          const idleMs = Date.now() - lastSpeechAt;
+          const stats = getLineCompletionStats();
+          if (idleMs >= 1100 && stats.coverage >= 0.78) {
+            scheduleAutoAdvance(750);
+          }
+        }, 1250);
+      }
+    }
+
+    function scheduleAutoAdvance(delayMs) {
+      if (advanceTimer || beatIdx >= BEATS.length - 1) return;
+      const wrap = document.getElementById('advance-bar-wrap');
+      const fill = document.getElementById('advance-fill');
+      const lbl = document.getElementById('advance-lbl');
+      const card = document.getElementById('script-card');
+
+      const nextBeat = BEATS[beatIdx + 1];
+      const willFlip = nextBeat && screenSignature(BEATS[beatIdx].screen) !== screenSignature(nextBeat.screen);
+      lbl.textContent = willFlip ? `Flipping PC → ${nextBeat.pcLabel}` : 'Line complete — next…';
+
+      card.classList.add('advancing');
+      wrap.classList.add('show');
+      fill.style.transition = 'none';
+      fill.style.width = '0%';
+      void fill.offsetWidth;
+      fill.style.transition = `width ${delayMs}ms linear`;
+      fill.style.width = '100%';
+
+      advanceTimer = window.setTimeout(() => {
+        advanceTimer = null;
+        wrap.classList.remove('show');
+        card.classList.remove('advancing');
+        if (voiceEnabled && !voicePaused && beatIdx < BEATS.length - 1) {
+          stepBeat(1);
+        }
+      }, delayMs);
+    }
+
+    function cancelPendingAdvance(pauseVoiceToo) {
+      if (advanceTimer) {
+        window.clearTimeout(advanceTimer);
+        advanceTimer = null;
+      }
+      if (silenceCheckTimer) {
+        window.clearTimeout(silenceCheckTimer);
+        silenceCheckTimer = null;
+      }
+      document.getElementById('advance-bar-wrap').classList.remove('show');
+      document.getElementById('script-card').classList.remove('advancing');
+      if (pauseVoiceToo && voiceEnabled && !voicePaused) {
+        voicePaused = true;
+        stopRecognition();
+        updateVoiceUI();
+        document.getElementById('heard-text').textContent = 'Held on this line — tap Voice button when ready to resume.';
+      }
+    }
+
+    // =========================================================================
+    // 6. TIMER, FONT SIZE, JUMP SHEET & PAIRING HELPERS
+    // =========================================================================
+    function formatMMSS(sec) {
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    function renderTimer() {
+      const pill = document.getElementById('timer-pill');
+      document.getElementById('timer-val').textContent = formatMMSS(elapsedSec);
+      pill.classList.toggle('warn', elapsedSec >= 600 && elapsedSec < 900);
+      pill.classList.toggle('over', elapsedSec >= 900);
+    }
+
+    function toggleTimer(forceStart) {
+      timerRunning = typeof forceStart === 'boolean' ? forceStart : !timerRunning;
+      if (timerRunning && !timerInterval) {
+        timerInterval = window.setInterval(() => {
+          elapsedSec++;
+          renderTimer();
+        }, 1000);
+      } else if (!timerRunning && timerInterval) {
+        window.clearInterval(timerInterval);
+        timerInterval = null;
+      }
+    }
+
+    function resetTimer() {
+      toggleTimer(false);
+      elapsedSec = 0;
+      renderTimer();
+      closeSheets();
+      showToast('Timer reset to 00:00');
+    }
+
+    function adjustFont(delta) {
+      fontSize = Math.max(17, Math.min(32, fontSize + delta));
+      document.documentElement.style.setProperty('--script-size', fontSize + 'px');
+      try { localStorage.setItem('sr_teleprompter_font', String(fontSize)); } catch {}
+    }
+
+    function openSheet(name) {
+      closeSheets();
+      if (name === 'pair') {
+        document.getElementById('room-code-input').value = room;
+        document.getElementById('pc-url-input').value = getComputerUrl();
+      }
+      document.getElementById('sheet-' + name).classList.add('open');
+    }
+    function closeSheets() {
+      document.querySelectorAll('.sheet-backdrop').forEach((el) => el.classList.remove('open'));
+    }
+
+    async function copyPcUrl() {
+      const val = getComputerUrl();
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast('Computer link copied!');
+      } catch {
+        const inp = document.getElementById('pc-url-input');
+        inp.select();
+        document.execCommand('copy');
+        showToast('Computer link copied!');
+      }
+    }
+
+    function applyRoomCode() {
+      const raw = document.getElementById('room-code-input').value;
+      const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      if (!cleaned) return;
+      room = cleaned;
+      try { localStorage.setItem('sr_camino_room', room); } catch {}
+      connectSync();
+      showToast(`Switched room to "${room}"`);
+    }
+
+    function buildJumpButtons() {
+      const seen = new Map();
+      BEATS.forEach((b, idx) => {
+        if (!seen.has(b.section)) seen.set(b.section, idx);
+      });
+      const el = document.getElementById('jump-sections');
+      el.innerHTML = Array.from(seen.entries()).map(([sec, idx]) =>
+        `<button type="button" class="chip-btn" onclick="jumpToBeat(${idx})">${sec}</button>`
+      ).join('');
+    }
+
+    // Keyboard shortcuts if opened on a tablet/laptop too
+    document.addEventListener('keydown', (e) => {
+      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+      if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); stepBeat(1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); stepBeat(-1); }
+    });
+
+    buildJumpButtons();
+    renderTimer();
+    renderBeat(false);
+    connectSync();
+  </script>
+</body>
+</html>

@@ -34,26 +34,44 @@ interface GlobalModeSwitcherProps {
 export function buildGlobalModeOptions(
   dbSurveyTypes: SurveyType[],
   canAccessLdarMode: boolean,
+  allowedModes?: string[] | null,
 ): GlobalModeOption[] {
+  const isModeAllowed = (t: SurveyType) => {
+    if (t.system_kind === 'ldar' && !canAccessLdarMode) return false;
+    if (allowedModes == null) return true;
+    const key = t.system_kind || t.id;
+    return allowedModes.includes(key) || allowedModes.includes(t.id);
+  };
+
   const ordered = dbSurveyTypes
     .filter(
       (t) =>
         t.enabled &&
         (t.show_as_route_mode || !t.is_system) &&
-        (t.system_kind !== 'ldar' || canAccessLdarMode),
+        isModeAllowed(t),
     )
     .slice()
     .sort((a, b) => a.sort_order - b.sort_order);
 
-  const result: GlobalModeOption[] = [
-    {
+  const ldarFallbackAllowed =
+    canAccessLdarMode &&
+    !ordered.some((t) => t.system_kind === 'ldar') &&
+    (allowedModes == null || allowedModes.includes('ldar'));
+
+  const result: GlobalModeOption[] = [];
+
+  // Only include the combined "All" mode when the user has unrestricted mode access.
+  // Restricted users (e.g. LDAR-only or SPCC-excluded) stay cleanly within their
+  // enabled modes so disallowed domains never bleed into an "All" view.
+  if (allowedModes == null) {
+    result.push({
       id: 'all',
       label: 'All',
       icon: ClipboardList,
       accent: 'blue',
       isSystem: true,
-    },
-  ];
+    });
+  }
 
   for (const t of ordered) {
     const isLdar = t.system_kind === 'ldar';
@@ -74,7 +92,7 @@ export function buildGlobalModeOptions(
     });
   }
 
-  if (canAccessLdarMode && !ordered.some((t) => t.system_kind === 'ldar')) {
+  if (ldarFallbackAllowed) {
     result.push({
       id: 'ldar',
       label: 'LDAR',

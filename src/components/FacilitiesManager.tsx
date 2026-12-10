@@ -55,7 +55,7 @@ import { hapticTick } from '../utils/haptics';
 import { getFacilityInspectionExpiry, isExternalCompletionCurrent, INSPECTION_COUNTDOWN_DAYS } from '../utils/inspectionUtils';
 import { getSPCCPlanStatus, getSPCCPlanStatusText, formatDayCount, isRecertificationActive } from '../utils/spccStatus';
 import { buildPlanFilename, pickFacilityFilenameName } from '../utils/spccPlans';
-import { getLdarSitePlanState, isLdarSitePlanRequired, buildLdarSitePlanFilename, LDAR_PROXY_NOTE, LDAR_CUTOFF_LABEL, getFacilityLdarCompliance, LDAR_FREQUENCY_LABELS, canUserAccessLdarMode } from '../utils/ldar';
+import { getLdarSitePlanState, isLdarSitePlanRequired, buildLdarSitePlanFilename, LDAR_PROXY_NOTE, LDAR_CUTOFF_LABEL, getFacilityLdarCompliance, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
 import { formatDate, nowInAccountTimeZone, parseLocalDate, parseDateInput } from '../utils/dateUtils';
 import { ParseResult, ParsedFacility } from '../utils/csvParser';
 import { getCoords } from '../utils/coordinates';
@@ -291,9 +291,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   // users still get a responsive local-only UI for their session, but the
   // team-wide default they see on a fresh load is whatever the owner
   // curated. See the docstring on useFacilitiesPreferences for details.
-  const { isAgencyAdmin } = useAccount();
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const { isAgencyAdmin, canAccessMode } = useAccount();
+  const { user: authUser } = useAuth();
+  const canAccessLdarMode = canAccessMode('ldar');
   // Stamped onto resolved_by_name when a comment is checked off from the
   // quick-peek popover — same expression the full editor uses, so the two
   // paths attribute completions identically.

@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import type { ResetRouteStatusScope } from '../lib/supabase';
 import ModalPortal from './ModalPortal';
-import { useAuth } from '../contexts/AuthContext';
-import { canUserAccessLdarMode } from '../utils/ldar';
+import { useAccount } from '../contexts/AccountContext';
 
 interface Props {
   open: boolean;
@@ -30,21 +29,23 @@ export default function ResetRouteStatusModal({
   open, routeName, teamNumber, stopCount, defaultScope, canReset, offline,
   resetting, error, onClose, onReset,
 }: Props) {
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
-  const visibleOptions = (Object.keys(LABELS) as ResetRouteStatusScope[]).filter(
-    option => option !== 'ldar' || canAccessLdarMode,
-  );
-  const [scope, setScope] = useState<ResetRouteStatusScope>(
-    defaultScope === 'ldar' && !canAccessLdarMode ? 'all' : defaultScope,
-  );
+  const { canAccessMode, allowedModes } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
+  const visibleOptions = (Object.keys(LABELS) as ResetRouteStatusScope[]).filter((option) => {
+    if (option === 'all') return allowedModes === null;
+    return canAccessMode(option);
+  });
+  const fallbackScope: ResetRouteStatusScope = visibleOptions.includes(defaultScope)
+    ? defaultScope
+    : (visibleOptions[0] ?? 'all');
+  const [scope, setScope] = useState<ResetRouteStatusScope>(fallbackScope);
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
 
   useEffect(() => {
     if (!open) return;
-    setScope(defaultScope === 'ldar' && !canAccessLdarMode ? 'all' : defaultScope);
+    setScope(fallbackScope);
     setRequestId(crypto.randomUUID());
-  }, [canAccessLdarMode, defaultScope, open, routeName, teamNumber]);
+  }, [fallbackScope, open, routeName, teamNumber]);
 
   useEffect(() => {
     if (!open) return;

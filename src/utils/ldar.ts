@@ -197,13 +197,32 @@ export function getLdarPlanFileHref(
 // ============================================================================
 
 /**
- * Preview access gate: until Israel approves LDAR Mode for remaining accounts,
- * only `contact@myaileads.co` sees the LDAR mode switcher, hub, surveys & leaks UI.
+ * Per-user mode access check for LDAR Mode.
+ *   - Agency admins & account admins (`isAdminOrOwner = true`) always have access.
+ *   - Unrestricted members (`allowedModes === null || allowedModes === undefined`) have access.
+ *   - Restricted members have access only when `'ldar'` is included in `allowedModes`.
  */
-export const LDAR_MODE_PREVIEW_EMAIL = 'contact@myaileads.co';
+export function canUserAccessLdarMode(
+  allowedModes?: string[] | null,
+  isAdminOrOwner?: boolean,
+): boolean {
+  if (isAdminOrOwner) return true;
+  if (allowedModes == null) return true;
+  return allowedModes.includes('ldar');
+}
 
-export function canUserAccessLdarMode(email?: string | null): boolean {
-  return typeof email === 'string' && email.trim().toLowerCase() === LDAR_MODE_PREVIEW_EMAIL;
+/**
+ * Generic per-user mode access check for any system mode (`'ldar'`, `'spcc_plan'`,
+ * `'spcc_inspection'`) or custom survey type ID.
+ */
+export function canUserAccessSurveyMode(
+  modeKey: string,
+  allowedModes?: string[] | null,
+  isAdminOrOwner?: boolean,
+): boolean {
+  if (isAdminOrOwner) return true;
+  if (allowedModes == null) return true;
+  return allowedModes.includes(modeKey);
 }
 
 export interface LDARRegulationSpec {

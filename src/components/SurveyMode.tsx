@@ -15,8 +15,9 @@ import FacilitySurveyView from './FacilitySurveyView';
 import SPCCStatusBadge from './SPCCStatusBadge';
 import SPCCInspectionBadge from './SPCCInspectionBadge';
 import { getEffectiveInspectionTimestamp, getFacilityInspectionExpiry, getNewestCompletedInspection, isFacilityInspectionCurrent, isInspectionValid } from '../utils/inspectionUtils';
-import { getFacilityLdarCompliance, canUserAccessLdarMode, facilityNeedsLdarAttention, getLdarPlanFileHref, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
+import { getFacilityLdarCompliance, facilityNeedsLdarAttention, getLdarPlanFileHref, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
 import { useAuth } from '../contexts/AuthContext';
+import { useAccount } from '../contexts/AccountContext';
 import { getRouteStatusRenderModel, resolveInspectionDisplayStatus, type InspectionDisplayStatus, type RouteStatusRenderModel } from '../utils/routeStatus';
 import { APP_TIME_ZONE, parseLocalDate } from '../utils/dateUtils';
 import { statePersistence, restoreScrollPosition, setupScrollPersistence, getScrollPosition } from '../utils/statePersistence';
@@ -160,7 +161,8 @@ type SPCCPlanStatusType = 'valid' | 'recertified' | 'expiring' | 'expired' | 'ov
 
 export default function SurveyMode({ result, facilities, routeFacilityIds, userId, teamNumber, accountId, userRole = 'user', onFacilitiesChange, onShowOnMap, surveyType: externalSurveyType, onSurveyTypeChange: _onSurveyTypeChange, dbSurveyTypes, planRouteStopsByFacilityId, onPlanRouteStopChange, planRouteSavingFacilityId, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, routeStatusStopsByScope, routeStatusRunInitialized, getFieldsForType, getSurveyData, getCompletionStatus, onSurveyDataSaved }: SurveyModeProps) {
   const { user: authUser, supabaseUser, loading: authLoading } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const { canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
   const activeCustomSurveyType = useMemo(
     () => dbSurveyTypes?.find(t => t.id === externalSurveyType && !t.system_kind) ?? null,
     [dbSurveyTypes, externalSurveyType],

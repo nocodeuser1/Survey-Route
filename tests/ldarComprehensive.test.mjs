@@ -253,12 +253,15 @@ function makeFacility(overrides = {}) {
 // ============================================================================
 // 1. Access Gate & Global Mode Switcher
 // ============================================================================
-test('LDAR preview access gate and GlobalModeSwitcher strictly gate LDAR mode', () => {
-  assert.equal(ldar.canUserAccessLdarMode('contact@myaileads.co'), true);
-  assert.equal(ldar.canUserAccessLdarMode('  CONTACT@MYAILEADS.CO '), true);
-  assert.equal(ldar.canUserAccessLdarMode('inspector@other.com'), false);
-  assert.equal(ldar.canUserAccessLdarMode(null), false);
-  assert.equal(ldar.canUserAccessLdarMode(undefined), false);
+test('Per-user mode access gate and GlobalModeSwitcher enforce allowed_modes cleanly', () => {
+  // Admins always have access regardless of allowedModes
+  assert.equal(ldar.canUserAccessLdarMode(['spcc_plan'], true), true);
+  // Unrestricted members (null / undefined) have access
+  assert.equal(ldar.canUserAccessLdarMode(null, false), true);
+  assert.equal(ldar.canUserAccessLdarMode(undefined, false), true);
+  // Restricted members only have LDAR access when 'ldar' is enabled
+  assert.equal(ldar.canUserAccessLdarMode(['ldar'], false), true);
+  assert.equal(ldar.canUserAccessLdarMode(['spcc_plan', 'spcc_inspection'], false), false);
 
   const dbSurveyTypes = [
     { id: 'st-plan', name: 'SPCC Plan', enabled: true, is_system: true, sort_order: 0, icon: 'file-text', system_kind: 'spcc_plan', show_as_route_mode: true },
@@ -266,13 +269,19 @@ test('LDAR preview access gate and GlobalModeSwitcher strictly gate LDAR mode', 
     { id: 'st-ldar', name: 'LDAR', enabled: true, is_system: true, sort_order: 2, icon: 'wind', system_kind: 'ldar', show_as_route_mode: true },
   ];
 
-  const nonPreviewOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, false);
-  assert.equal(nonPreviewOptions.some((o) => o.label === 'LDAR'), false);
+  const noLdarOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, false);
+  assert.equal(noLdarOptions.some((o) => o.label === 'LDAR'), false);
 
-  const previewOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, true);
-  const ldarOpt = previewOptions.find((o) => o.label === 'LDAR');
+  const fullOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, true, null);
+  assert.equal(fullOptions.some((o) => o.id === 'all'), true);
+  const ldarOpt = fullOptions.find((o) => o.label === 'LDAR');
   assert.ok(ldarOpt);
   assert.equal(ldarOpt.id, 'st-ldar');
+
+  const ldarOnlyOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, true, ['ldar']);
+  assert.equal(ldarOnlyOptions.length, 1);
+  assert.equal(ldarOnlyOptions[0].id, 'st-ldar');
+  assert.equal(ldarOnlyOptions.some((o) => o.id === 'all'), false);
   assert.equal(ldarOpt.accent, 'teal');
 
   // Synthesizes fallback LDAR option if DB row has not seeded yet

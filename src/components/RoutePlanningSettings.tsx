@@ -3,8 +3,7 @@ import { Clock, MapPin, ChevronDown, ChevronUp, RefreshCw, Zap, Home, Coffee, Na
 import { supabase, UserSettings } from '../lib/supabase';
 import { convertTo12Hour } from '../utils/timeFormat';
 import { getDefaultReturnByTime, minutesTo12Hour, getSunTimes, getSeasonLabel } from '../utils/sunset';
-import { useAuth } from '../contexts/AuthContext';
-import { canUserAccessLdarMode } from '../utils/ldar';
+import { useAccount } from '../contexts/AccountContext';
 
 interface RoutePlanningSettingsProps {
   accountId: string;
@@ -42,8 +41,8 @@ const defaultRouteSettings = (accountId: string): UserSettings => ({
 });
 
 export default function RoutePlanningSettings({ accountId, authUserId, onVisitDurationChange, onApplyWithTimeRefresh, onApplyWithFullOptimization }: RoutePlanningSettingsProps) {
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const { canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
   const [settings, setSettings] = useState<UserSettings>(() => defaultRouteSettings(accountId));
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);

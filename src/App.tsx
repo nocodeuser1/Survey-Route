@@ -580,7 +580,7 @@ const hydrateSavedRoutePlan = (
 
 function App() {
   const { user, supabaseUser, loading: authLoading, signOut } = useAuth();
-  const { currentAccount, accounts, accountRole, isAgencyAdmin, loading: accountLoading, selectAccount } = useAccount();
+  const { currentAccount, accounts, accountRole, isAgencyAdmin, allowedModes, canAccessMode, loading: accountLoading, selectAccount } = useAccount();
   const { isOnline } = useOnlineStatus();
 
   // Facility & Hub modals opened from the AI Teammate bubble.
@@ -919,7 +919,11 @@ function App() {
     [surveyType, dbSurveyTypes]
   );
 
-  const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
+  const canAccessLdarMode = canUserAccessLdarMode(allowedModes, isAgencyAdmin || accountRole === 'account_admin');
+  const globalModeOptions = useMemo(
+    () => buildGlobalModeOptions(dbSurveyTypes, canAccessLdarMode, allowedModes),
+    [dbSurveyTypes, canAccessLdarMode, allowedModes],
+  );
 
   // Per-account AI Account Manager access gate:
   // - Agency owners & agency admins: always enabled
@@ -986,9 +990,9 @@ function App() {
         facility: fac,
         tab: (link.tab as any) || 'schedule',
       });
-    } else if (link.modal === 'spcc_plan') {
+    } else if (link.modal === 'spcc_plan' && canAccessMode('spcc_plan')) {
       setAiOpenedSpccPlanFacility(fac);
-    } else if (link.modal === 'inspection_findings') {
+    } else if (link.modal === 'inspection_findings' && canAccessMode('spcc_inspection')) {
       void (async () => {
         const latest = inspections
           .filter((ins) => ins.facility_id === fac.id && ins.status === 'completed')
@@ -1012,13 +1016,31 @@ function App() {
     }
   }, [accountLoading, accounts, canAccessLdarMode, currentAccount?.id, facilities, inspections, selectAccount]);
 
-  // Guard: if a user without LDAR preview access somehow holds 'ldar' in
-  // localStorage, reset to 'all' immediately.
+  // Guard: keep surveyType inside the user's allowed modes.
+  // Restricted users (e.g. LDAR-only) auto-switch to their first allowed mode
+  // whenever localStorage or defaults point at 'all' or a disallowed mode.
   useEffect(() => {
-    if (!authLoading && !canAccessLdarMode && (surveyType === 'ldar' || surveyTypeKind === 'ldar')) {
+    if (authLoading || accountLoading) return;
+    if (allowedModes !== null) {
+      if (globalModeOptions.length === 0) return;
+      const isAllowedDirect = globalModeOptions.some((o) => o.id === surveyType);
+      const isAllowedByKind = dbSurveyTypes.some(
+        (t) =>
+          t.system_kind != null &&
+          t.system_kind === surveyType &&
+          globalModeOptions.some((o) => o.id === t.id),
+      );
+      if (!isAllowedDirect && !isAllowedByKind) {
+        const fallback = globalModeOptions[0];
+        setSurveyType(fallback.id);
+        setActiveSurveyTypeId(fallback.isSystem ? null : fallback.id);
+      }
+      return;
+    }
+    if (!canAccessLdarMode && (surveyType === 'ldar' || surveyTypeKind === 'ldar')) {
       setSurveyType('all');
     }
-  }, [authLoading, canAccessLdarMode, surveyType, surveyTypeKind]);
+  }, [accountLoading, allowedModes, authLoading, canAccessLdarMode, dbSurveyTypes, globalModeOptions, surveyType, surveyTypeKind]);
 
   // One-shot migration: if localStorage still holds the legacy 'spcc_inspection' /
   // 'spcc_plan' string, swap it for the corresponding system_kind row's UUID so
@@ -5466,7 +5488,7 @@ function App() {
       )}
 
       {(!isFullScreenMap || (currentView !== 'route-planning' && currentView !== 'survey')) && (() => {
-        const modeOptions = buildGlobalModeOptions(dbSurveyTypes, canAccessLdarMode);
+        const modeOptions = globalModeOptions;
         const resolvedActiveModeId = (() => {
           if (activeSurveyTypeId && modeOptions.some((o) => o.id === activeSurveyTypeId)) {
             return activeSurveyTypeId;
@@ -5474,7 +5496,7 @@ function App() {
           if (modeOptions.some((o) => o.id === surveyType)) return surveyType;
           const byKind = dbSurveyTypes.find((t) => t.system_kind != null && t.system_kind === surveyType);
           if (byKind && modeOptions.some((o) => o.id === byKind.id)) return byKind.id;
-          return 'all';
+          return modeOptions[0]?.id ?? 'all';
         })();
 
         const handleSelectGlobalMode = (nextId: string) => {

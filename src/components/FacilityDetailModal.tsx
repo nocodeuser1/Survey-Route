@@ -77,7 +77,6 @@ import SPCCInspectionBadge from './SPCCInspectionBadge';
 import SPCCExternalCompletionBadge from './SPCCExternalCompletionBadge';
 import InlineEditField from './InlineEditField';
 import { useAuth } from '../contexts/AuthContext';
-import { canUserAccessLdarMode } from '../utils/ldar';
 import SiteVisitChecklist from './SiteVisitChecklist';
 import { useAccount } from '../contexts/AccountContext';
 import { prefetchInspectionTemplate } from '../utils/inspectionTemplateCache';
@@ -176,9 +175,11 @@ export default function FacilityDetailModal({
   initialTab = 'general',
   scrollToComments = false,
 }: FacilityDetailModalProps) {
-  const { user, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
-  const { isAgencyAdmin } = useAccount();
+  const { user } = useAuth();
+  const { isAgencyAdmin, canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
+  const canAccessSpccPlan = canAccessMode('spcc_plan');
+  const canAccessSpccInspection = canAccessMode('spcc_inspection');
   // Brand-aware facility-id label (e.g. "Camino Facility ID" /
   // "Validus Facility ID" / generic "Facility ID"). See hook src.
   const facilityIdLabel = useFacilityIdLabel();
@@ -226,7 +227,13 @@ export default function FacilityDetailModal({
   const [nearbyFacilitiesData, setNearbyFacilitiesData] = useState<NearbyFacilityWithDistance[]>([]);
   const [viewingInspection, setViewingInspection] = useState<Inspection | null>(null);
   const [showCompletionMenu, setShowCompletionMenu] = useState(false);
-  const [activeTab, setActiveTab] = useState<FacilityTab>(initialTab);
+  const resolveAllowedTab = (tab: FacilityTab): FacilityTab => {
+    if (tab === 'spcc' && !canAccessSpccPlan) return 'general';
+    if (tab === 'ldar' && !canAccessLdarMode) return 'general';
+    if (tab === 'inspections' && !canAccessSpccInspection) return 'general';
+    return tab;
+  };
+  const [activeTab, setActiveTab] = useState<FacilityTab>(() => resolveAllowedTab(initialTab));
 
   const [editingIpDate, setEditingIpDate] = useState(false);
   const [ipDateValue, setIpDateValue] = useState(facility.first_prod_date ? formatDate(facility.first_prod_date) : '');
@@ -1668,9 +1675,9 @@ export default function FacilityDetailModal({
 
   const tabItems: Array<{ id: FacilityTab; label: string; icon: typeof Building2 }> = [
     { id: 'general', label: 'General', icon: Building2 },
-    { id: 'spcc', label: 'SPCC Plan', icon: ShieldCheck },
-    { id: 'ldar', label: 'LDAR', icon: Gauge },
-    { id: 'inspections', label: 'Inspections', icon: Shield },
+    ...(canAccessSpccPlan ? [{ id: 'spcc' as const, label: 'SPCC Plan', icon: ShieldCheck }] : []),
+    ...(canAccessLdarMode ? [{ id: 'ldar' as const, label: 'LDAR', icon: Gauge }] : []),
+    ...(canAccessSpccInspection ? [{ id: 'inspections' as const, label: 'Inspections', icon: Shield }] : []),
     { id: 'documents', label: 'Documents', icon: Files },
   ];
 
