@@ -253,12 +253,15 @@ function makeFacility(overrides = {}) {
 // ============================================================================
 // 1. Access Gate & Global Mode Switcher
 // ============================================================================
-test('LDAR preview access gate and GlobalModeSwitcher strictly gate LDAR mode', () => {
-  assert.equal(ldar.canUserAccessLdarMode('contact@myaileads.co'), true);
-  assert.equal(ldar.canUserAccessLdarMode('  CONTACT@MYAILEADS.CO '), true);
-  assert.equal(ldar.canUserAccessLdarMode('inspector@other.com'), false);
-  assert.equal(ldar.canUserAccessLdarMode(null), false);
-  assert.equal(ldar.canUserAccessLdarMode(undefined), false);
+test('Per-user mode access gate and GlobalModeSwitcher enforce allowed_modes cleanly', () => {
+  // Admins always have access regardless of allowedModes
+  assert.equal(ldar.canUserAccessLdarMode(['spcc_plan'], true), true);
+  // Unrestricted members (null / undefined) have access
+  assert.equal(ldar.canUserAccessLdarMode(null, false), true);
+  assert.equal(ldar.canUserAccessLdarMode(undefined, false), true);
+  // Restricted members only have LDAR access when 'ldar' is enabled
+  assert.equal(ldar.canUserAccessLdarMode(['ldar'], false), true);
+  assert.equal(ldar.canUserAccessLdarMode(['spcc_plan', 'spcc_inspection'], false), false);
 
   const dbSurveyTypes = [
     { id: 'st-plan', name: 'SPCC Plan', enabled: true, is_system: true, sort_order: 0, icon: 'file-text', system_kind: 'spcc_plan', show_as_route_mode: true },
@@ -266,13 +269,19 @@ test('LDAR preview access gate and GlobalModeSwitcher strictly gate LDAR mode', 
     { id: 'st-ldar', name: 'LDAR', enabled: true, is_system: true, sort_order: 2, icon: 'wind', system_kind: 'ldar', show_as_route_mode: true },
   ];
 
-  const nonPreviewOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, false);
-  assert.equal(nonPreviewOptions.some((o) => o.label === 'LDAR'), false);
+  const noLdarOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, false);
+  assert.equal(noLdarOptions.some((o) => o.label === 'LDAR'), false);
 
-  const previewOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, true);
-  const ldarOpt = previewOptions.find((o) => o.label === 'LDAR');
+  const fullOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, true, null);
+  assert.equal(fullOptions.some((o) => o.id === 'all'), true);
+  const ldarOpt = fullOptions.find((o) => o.label === 'LDAR');
   assert.ok(ldarOpt);
   assert.equal(ldarOpt.id, 'st-ldar');
+
+  const ldarOnlyOptions = ldar.buildGlobalModeOptions(dbSurveyTypes, true, ['ldar']);
+  assert.equal(ldarOnlyOptions.length, 1);
+  assert.equal(ldarOnlyOptions[0].id, 'st-ldar');
+  assert.equal(ldarOnlyOptions.some((o) => o.id === 'all'), false);
   assert.equal(ldarOpt.accent, 'teal');
 
   // Synthesizes fallback LDAR option if DB row has not seeded yet
@@ -1106,6 +1115,90 @@ test('LDAR component and SQL migration source guards remain intact', async () =>
   assert.match(migrationSrc, /NULLIF\(btrim\(s\.sub_facility_name\), ''\) IS NULL/);
   assert.match(migrationSrc, /ADD CONSTRAINT facilities_ldar_paid_requires_invoiced/);
   assert.match(migrationSrc, /ldar_can_write_storage_object\(name\)/);
+});
+
+// ============================================================================
+// 9. Dual OGI + AVO Compliance Clocks & Annual EPA Filing Deadlines
+// ============================================================================
+test('independent 90-day OGI and 60-day AVO clocks, map pin dual items, and annual EPA filing countdowns', () => {
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(makeFacility({ ldar_applicable_regulations: ['EPA NSPS OOOOb'] })),
+    'bi_monthly',
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(makeFacility({ ldar_applicable_regulations: ['NM OCD Rule 27'] })),
+    'monthly',
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(
+      makeFacility({ first_prod_date: '2019-05-01', ldar_applicable_regulations: ['EPA NSPS OOOOa'] }),
+    ),
+    null,
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(
+      makeFacility({ ldar_primary_method: 'AVO', ldar_applicable_regulations: ['EPA NSPS OOOOb'] }),
+    ),
+    null,
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(
+      makeFacility({ ldar_avo_frequency: 'none', ldar_applicable_regulations: ['EPA NSPS OOOOb'] }),
+    ),
+    null,
+  );
+
+  // When 90d OGI is far out (+75d) but 60d AVO is overdue (-3d), compliance surfaces AVO Overdue & needsRouting
+  const today = ldar.getTodayInAccountTimeZone();
+  const futureOgi = ldar.addDaysToIso(today, 75);
+  const overdueAvo = ldar.addDaysToIso(today, -3);
+  const dualFac = makeFacility({
+    ldar_last_survey_date: ldar.addDaysToIso(today, -15),
+    ldar_next_survey_due: futureOgi,
+    ldar_last_avo_date: ldar.addDaysToIso(today, -63),
+    ldar_next_avo_due: overdueAvo,
+  });
+  const dualComp = ldar.getFacilityLdarCompliance(dualFac);
+  assert.equal(dualComp.status, 'overdue');
+  assert.match(dualComp.label, /^AVO Overdue/);
+  assert.equal(dualComp.needsRouting, true);
+  assert.equal(dualComp.nextDueDate, futureOgi);
+  assert.equal(dualComp.nextAvoDueDate, overdueAvo);
+
+  // Map status evaluator includes both OGI Survey and AVO Walk-Around items
+  const dualMap = ldar.evaluateFacilityMapStatus({
+    facility: dualFac,
+    effectiveKind: 'ldar',
+    filter: ldar.createDefaultMapFilterState('ldar', false),
+    todayIso: today,
+  });
+  assert.equal(dualMap.bucket, 'overdue');
+  assert.equal(dualMap.surveyItems.length, 2);
+  assert.ok(dualMap.surveyItems.some((item) => item.title === 'AVO Walk-Around'));
+
+  // Annual EPA report deadlines include sold pads that hold reporting-period survey history
+  const filings = ldar.getAccountAnnualLdarReportDeadlines(
+    [
+      makeFacility({ ldar_applicable_regulations: ['EPA NSPS OOOOb'] }),
+      makeFacility({
+        id: 'sold-oa',
+        status: 'sold',
+        first_prod_date: '2018-04-01',
+        ldar_applicable_regulations: ['EPA NSPS OOOOa'],
+        ldar_last_survey_date: '2026-06-10',
+      }),
+    ],
+    '2026-12-10',
+  );
+  assert.equal(filings.length, 3);
+  assert.equal(filings[0].id, 'subpart_w');
+  assert.equal(filings[0].dueDateIso, '2027-03-31');
+  assert.equal(filings[0].appliesToAccount, true);
+  assert.equal(filings[1].id, 'cedri_oooob');
+  assert.equal(filings[1].dueDateIso, '2027-08-04');
+  assert.equal(filings[2].id, 'cedri_ooooa');
+  assert.equal(filings[2].dueDateIso, '2027-10-30');
+  assert.equal(filings[2].appliesToAccount, true);
 });
 
 test.after(async () => {

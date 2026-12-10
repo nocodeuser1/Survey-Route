@@ -1,0 +1,2086 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Survey Route × Camino Natural Resources — 2027 LDAR Program Review</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --bg-dots: #d7e1ef;
+      --surface: #ffffff;
+      --surface-2: #f8fafd;
+      --surface-3: #eef3fb;
+      --border: #dde5f0;
+      --border-strong: #c2d0e4;
+      --text: #0f172a;
+      --text-2: #334155;
+      --muted: #64748b;
+      --brand: #3360e2;
+      --brand-hover: #254cc2;
+      --brand-soft: rgba(51, 96, 226, 0.09);
+      --brand-ring: rgba(51, 96, 226, 0.24);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.11);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --violet: #6d28d9;
+      --violet-soft: rgba(109, 40, 217, 0.10);
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
+      --shadow-lg: 0 22px 52px rgba(15, 23, 42, 0.12), 0 4px 14px rgba(15, 23, 42, 0.05);
+    }
+
+    html[data-theme="dark"] {
+      --bg: #090f1c;
+      --bg-dots: #1a2742;
+      --surface: #111b2e;
+      --surface-2: #16233b;
+      --surface-3: #1c2c49;
+      --border: #243554;
+      --border-strong: #324973;
+      --text: #f1f5f9;
+      --text-2: #cbd5e1;
+      --muted: #94a3b8;
+      --brand: #5b82f6;
+      --brand-hover: #7496f8;
+      --brand-soft: rgba(91, 130, 246, 0.16);
+      --brand-ring: rgba(91, 130, 246, 0.34);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.15);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.15);
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.15);
+      --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.45);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--bg);
+      background-image: radial-gradient(var(--bg-dots) 1px, transparent 1px);
+      background-size: 22px 22px;
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      background: color-mix(in srgb, var(--surface) 90%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1320px; margin: 0 auto; padding: 11px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    }
+    .brand-lockup { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 10px; background: #3360e2;
+      display: grid; place-items: center; box-shadow: 0 4px 12px rgba(51, 96, 226, 0.28); flex-shrink: 0;
+    }
+    .brand-title { font-weight: 700; font-size: 15px; letter-spacing: -0.015em; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .brand-x { color: var(--muted); font-weight: 400; }
+    .brand-sub { font-size: 12px; color: var(--muted); }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    .btn {
+      appearance: none; border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      font: inherit; font-size: 13px; font-weight: 600; padding: 7px 13px; border-radius: 10px;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: all 150ms ease; white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--border-strong); background: var(--surface-2); transform: translateY(-1px); }
+    .btn-primary { background: var(--brand); border-color: var(--brand); color: #fff; box-shadow: 0 4px 12px rgba(51, 96, 226, 0.26); }
+    .btn-primary:hover { background: var(--brand-hover); border-color: var(--brand-hover); color: #fff; }
+    .btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+
+    .seg-bar {
+      display: inline-flex; background: var(--surface-3); border: 1px solid var(--border);
+      border-radius: 11px; padding: 3px; gap: 3px; flex-wrap: wrap;
+    }
+    .seg-btn {
+      appearance: none; border: none; background: transparent; color: var(--text-2);
+      font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: 8px;
+      cursor: pointer; transition: all 150ms ease; white-space: nowrap;
+    }
+    .seg-btn.active { background: var(--surface); color: var(--brand); box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08); }
+
+    .stage { max-width: 1320px; margin: 0 auto; padding: 22px 24px 98px; }
+    .view-hidden { display: none !important; }
+    @keyframes zoomInStage { from { opacity: 0; transform: scale(0.96) translateY(8px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+    @keyframes zoomOutOverview { from { opacity: 0; transform: scale(1.025); } to { opacity: 1; transform: scale(1); } }
+    .anim-zoom-in { animation: zoomInStage 270ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    .anim-overview { animation: zoomOutOverview 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
+    .hero {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 22px;
+      padding: 26px 30px; box-shadow: var(--shadow-sm); margin-bottom: 20px;
+      display: grid; grid-template-columns: 1.35fr 1fr; gap: 22px; align-items: center; position: relative; overflow: hidden;
+    }
+    .hero::before {
+      content: ""; position: absolute; inset: 0;
+      background: radial-gradient(circle at 92% 10%, var(--brand-soft), transparent 52%); pointer-events: none;
+    }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.05em; color: var(--brand); background: var(--brand-soft);
+      padding: 5px 11px; border-radius: 999px; margin-bottom: 10px;
+    }
+    .dot-pulse { width: 7px; height: 7px; border-radius: 999px; background: var(--emerald); box-shadow: 0 0 0 4px var(--emerald-soft); }
+    .hero h1 { margin: 0 0 9px; font-size: clamp(23px, 2.8vw, 32px); line-height: 1.16; letter-spacing: -0.025em; }
+    .hero p { margin: 0 0 16px; color: var(--text-2); font-size: 14.5px; max-width: 640px; }
+    .hero-cta-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .kbd-hint { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+    kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 2px 6px; border-radius: 5px; background: var(--surface-3); border: 1px solid var(--border); color: var(--text-2); }
+
+    .hero-metrics { display: grid; grid-template-columns: repeat(2, 1fr); gap: 11px; position: relative; z-index: 1; }
+    .metric-tile { background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+    .metric-val { font-size: 24px; font-weight: 800; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+    .metric-val.brand { color: var(--brand); }
+    .metric-val.emerald { color: var(--emerald); }
+    .metric-val.amber { color: var(--amber); }
+    .metric-lbl { font-size: 12px; color: var(--muted); margin-top: 3px; font-weight: 500; }
+
+    .canvas-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .board-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 18px;
+      padding: 20px; box-shadow: var(--shadow-sm); cursor: pointer;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+      transition: transform 190ms ease, box-shadow 190ms ease, border-color 190ms ease; min-height: 256px;
+    }
+    .board-card:hover { transform: translateY(-4px); border-color: var(--brand); box-shadow: var(--shadow-md), 0 0 0 3px var(--brand-soft); }
+    .board-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .step-badge {
+      font-size: 11.5px; font-weight: 800; padding: 4px 10px; border-radius: 999px;
+      background: var(--surface-3); color: var(--brand); letter-spacing: 0.04em; text-transform: uppercase;
+    }
+    .zoom-pill { font-size: 12px; font-weight: 600; color: var(--muted); transition: color 150ms ease, transform 150ms ease; }
+    .board-card:hover .zoom-pill { color: var(--brand); transform: translateX(2px); }
+    .board-card h2 { margin: 5px 0 5px; font-size: 17.5px; letter-spacing: -0.015em; line-height: 1.25; }
+    .board-card .card-desc { margin: 0; font-size: 13px; color: var(--text-2); }
+
+    .mini-box { background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px; font-size: 12px; }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 999px; background: var(--surface-3); color: var(--text-2); border: 1px solid var(--border); }
+    .chip.brand { background: var(--brand-soft); color: var(--brand); border-color: transparent; }
+    .chip.emerald { background: var(--emerald-soft); color: var(--emerald); border-color: transparent; }
+    .chip.amber { background: var(--amber-soft); color: var(--amber); border-color: transparent; }
+    .chip.violet { background: var(--violet-soft); color: var(--violet); border-color: transparent; }
+    .mini-bar-track { height: 10px; border-radius: 999px; background: var(--surface-3); overflow: hidden; display: flex; gap: 2px; margin: 7px 0 5px; }
+    .mini-bar-seg { height: 100%; border-radius: 2px; }
+
+    .detail-shell { background: var(--surface); border: 1px solid var(--border); border-radius: 22px; box-shadow: var(--shadow-lg); overflow: hidden; }
+    .detail-header {
+      padding: 24px 30px 20px; border-bottom: 1px solid var(--border);
+      background: linear-gradient(135deg, var(--surface) 0%, var(--surface-2) 100%);
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+    }
+    .detail-header h2 { margin: 8px 0 5px; font-size: clamp(21px, 2.5vw, 28px); letter-spacing: -0.025em; line-height: 1.18; }
+    .detail-header p { margin: 0; color: var(--text-2); font-size: 14.5px; max-width: 760px; }
+    .detail-body { padding: 26px 30px 30px; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+    .subcard { background: var(--surface-2); border: 1px solid var(--border); border-radius: 16px; padding: 18px 20px; }
+    .subcard h3 { margin: 0 0 7px; font-size: 15.5px; letter-spacing: -0.01em; }
+    .subcard p { margin: 0; font-size: 13.5px; color: var(--text-2); }
+
+    .diagram-box {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 16px;
+      padding: 18px 20px; margin-bottom: 18px; overflow-x: auto;
+    }
+    .diagram-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 12px; }
+
+    .check-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 9px; }
+    .check-list li { display: flex; align-items: flex-start; gap: 9px; font-size: 13.5px; color: var(--text-2); }
+    .check-icon { width: 19px; height: 19px; border-radius: 999px; background: var(--emerald-soft); color: var(--emerald); display: grid; place-items: center; flex-shrink: 0; margin-top: 2px; font-size: 11px; font-weight: 800; }
+    .warn-icon { background: var(--amber-soft); color: var(--amber); }
+
+    .pricing-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 20px; align-items: start; }
+    input[type="range"] { width: 100%; height: 8px; border-radius: 999px; accent-color: var(--brand); cursor: pointer; }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+    .preset-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: inherit; font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 999px; cursor: pointer; transition: all 140ms ease; }
+    .preset-btn:hover, .preset-btn.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+    .quote-summary-card {
+      background: linear-gradient(155deg, #162b63 0%, #2447ad 55%, #3360e2 100%);
+      color: #ffffff; border-radius: 20px; padding: 24px; box-shadow: 0 16px 36px rgba(51, 96, 226, 0.28);
+    }
+    .quote-summary-card .q-muted { color: rgba(255, 255, 255, 0.80); font-size: 13px; }
+    .quote-big { font-size: clamp(34px, 3.8vw, 46px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; font-variant-numeric: tabular-nums; margin: 6px 0; }
+    .quote-line { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-top: 1px solid rgba(255, 255, 255, 0.16); font-size: 13px; gap: 12px; }
+    .quote-line strong { font-variant-numeric: tabular-nums; }
+
+    .tier-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 12px; }
+    .tier-table th { text-align: left; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    .tier-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; vertical-align: top; }
+    .tier-row-active { background: var(--brand-soft); font-weight: 600; }
+
+    .reg-pills { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
+    .reg-pill { border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font: inherit; font-size: 12.5px; font-weight: 600; padding: 7px 13px; border-radius: 10px; cursor: pointer; transition: all 140ms ease; }
+    .reg-pill:hover { border-color: var(--brand); color: var(--brand); }
+    .reg-pill.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+    .timeline-track { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .t-node { border: 1px solid var(--border); background: var(--surface-2); border-radius: 14px; padding: 14px; cursor: pointer; transition: all 150ms ease; text-align: left; font: inherit; color: inherit; }
+    .t-node:hover { border-color: var(--brand); }
+    .t-node.active { border-color: var(--brand); background: var(--brand-soft); box-shadow: 0 0 0 2px var(--brand-ring); }
+    .t-date { font-size: 11.5px; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: 0.04em; }
+    .t-title { font-size: 14px; font-weight: 700; margin-top: 3px; }
+
+    /* Interactive Compliance & Notification Lifecycle Timeline */
+    .alert-tl-wrap { position: relative; margin-bottom: 18px; }
+    .alert-tl-rail {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(128px, 1fr));
+      gap: 9px;
+      overflow-x: auto;
+      padding: 4px 2px 8px;
+    }
+    .alert-tl-node {
+      position: relative;
+      border: 1.5px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 14px;
+      padding: 12px 11px;
+      cursor: pointer;
+      text-align: left;
+      font: inherit;
+      color: inherit;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      transition: transform 150ms ease, border-color 150ms ease, background 150ms ease, box-shadow 150ms ease;
+    }
+    .alert-tl-node:hover { border-color: var(--brand); transform: translateY(-2px); }
+    .alert-tl-node.active {
+      border-color: var(--brand);
+      background: var(--brand-soft);
+      box-shadow: 0 0 0 2.5px var(--brand-ring);
+    }
+    .alert-tl-step {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--brand);
+    }
+    .alert-tl-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--brand);
+      flex-shrink: 0;
+    }
+    .alert-tl-node.tone-emerald .alert-tl-step { color: var(--emerald); }
+    .alert-tl-node.tone-emerald .alert-tl-dot { background: var(--emerald); }
+    .alert-tl-node.tone-amber .alert-tl-step { color: var(--amber); }
+    .alert-tl-node.tone-amber .alert-tl-dot { background: var(--amber); }
+    .alert-tl-node.tone-violet .alert-tl-step { color: var(--violet); }
+    .alert-tl-node.tone-violet .alert-tl-dot { background: var(--violet); }
+    .alert-tl-name { font-size: 12.8px; font-weight: 700; line-height: 1.25; color: var(--text); }
+    .alert-tl-sub { font-size: 11px; color: var(--muted); line-height: 1.3; }
+
+    .alert-preview-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 18px;
+      align-items: stretch;
+    }
+    .trigger-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .trigger-chip {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .trigger-chip.urgent {
+      background: var(--amber-soft);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+    .email-mock {
+      border-radius: 16px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      overflow: hidden;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+    }
+    .email-mock-top {
+      background: #0f172a;
+      color: #ffffff;
+      padding: 13px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .email-mock-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 11px; flex: 1; }
+    .email-mock-rows {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px 14px;
+      display: grid;
+      gap: 7px;
+      font-size: 12.5px;
+    }
+    .email-mock-row { display: flex; justify-content: space-between; gap: 12px; }
+    .email-mock-cta {
+      margin-top: auto;
+      text-align: center;
+      padding: 10px 14px;
+      border-radius: 9px;
+      background: #0d9488;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+
+    /* Visual Bar Chart */
+    .bar-chart { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; align-items: end; height: 148px; padding-top: 18px; }
+    .bar-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+    .bar-num { font-size: 11px; font-weight: 700; color: var(--text-2); margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+    .bar-stack { width: 100%; max-width: 34px; display: flex; flex-direction: column; border-radius: 5px 5px 3px 3px; overflow: hidden; }
+    .bar-yr { font-size: 11px; color: var(--muted); margin-top: 5px; font-weight: 600; }
+
+    .dock-wrap { position: fixed; bottom: 16px; left: 0; right: 0; z-index: 50; display: flex; justify-content: center; padding: 0 14px; pointer-events: none; }
+    .dock {
+      pointer-events: auto; background: color-mix(in srgb, var(--surface) 95%, transparent);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border-strong); border-radius: 999px; padding: 7px 11px;
+      box-shadow: var(--shadow-lg); display: flex; align-items: center; gap: 11px; max-width: 100%;
+    }
+    .dock-dots { display: flex; align-items: center; gap: 6px; padding: 0 4px; }
+    .dock-dot { width: 10px; height: 10px; border-radius: 999px; border: none; padding: 0; background: var(--border-strong); cursor: pointer; transition: all 170ms ease; }
+    .dock-dot:hover { background: var(--brand); transform: scale(1.2); }
+    .dock-dot.active { width: 26px; background: var(--brand); }
+    .dock-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); padding: 0 4px; white-space: nowrap; }
+
+    @media (max-width: 1024px) {
+      .hero, .pricing-grid, .alert-preview-grid { grid-template-columns: 1fr; }
+      .canvas-grid, .timeline-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 720px) {
+      .stage { padding: 14px 12px 96px; }
+      .topbar-inner { padding: 10px 14px; }
+      .hero, .detail-header, .detail-body { padding: 18px; }
+      .canvas-grid, .grid-2, .grid-3, .grid-4, .grid-5, .timeline-track { grid-template-columns: 1fr; }
+      .dock-label { display: none; }
+    }
+    @media print {
+      .topbar, .dock-wrap, .kbd-hint { display: none !important; }
+      body { background: #fff !important; }
+      .stage { padding: 0; max-width: 100%; }
+      .detail-shell, .board-card, .hero { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-lockup" onclick="showOverview()" title="Return to Full View">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="19" r="3"></circle>
+            <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"></path>
+            <circle cx="18" cy="5" r="3"></circle>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title"><span>Survey Route</span><span class="brand-x">×</span><span>Camino Natural Resources</span></div>
+          <div class="brand-sub" id="hdr-sub">2027 LDAR Working Brief · Baber Contractor PO · Target Go-Live: Jan 1, 2027</div>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <div class="seg-bar" role="group" aria-label="Agreement Structure">
+          <button class="seg-btn active" id="mode-contractor" onclick="setOfferMode('contractor')">Contractor PO</button>
+          <button class="seg-btn" id="mode-compare" onclick="openCompareView()">Compare Both</button>
+          <button class="seg-btn" id="mode-saas" onclick="setOfferMode('saas')">Direct SaaS</button>
+        </div>
+        <button class="btn btn-sm" id="btn-checklist" onclick="toggleChecklist()" style="border-color:var(--amber);background:var(--amber-soft);">
+          Pre-Jan 1 Reminders (<span id="chk-count">0/7</span>)
+        </button>
+        <button class="btn btn-sm" onclick="showOverview()">Full View</button>
+        <button class="btn btn-sm" onclick="toggleTheme()" title="Switch Theme"><span id="theme-icon">🌙</span></button>
+        <button class="btn btn-sm" onclick="toggleFullscreen()" title="Fullscreen">⛶</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="stage">
+    <!-- PRE-JAN 1 REMINDERS & FOLLOW-UP CHECKLIST PANEL -->
+    <section id="checklist-banner" class="view-hidden" style="background:var(--surface);border:1.5px solid var(--amber);border-radius:20px;padding:22px 26px;margin-bottom:20px;box-shadow:var(--shadow-md);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:14px;">
+        <div>
+          <span class="chip amber" style="font-weight:800;text-transform:uppercase;letter-spacing:0.04em;">Pre-January 1, 2027 Launch &amp; Follow-Up Checklist</span>
+          <h2 style="margin:8px 0 4px;font-size:20px;letter-spacing:-0.02em;">Action Reminders Before Jan 1 Go-Live</h2>
+          <p style="margin:0;font-size:13px;color:var(--muted);">Check items off as completed (progress saves automatically in your browser).</p>
+        </div>
+        <button class="btn btn-sm" onclick="toggleChecklist(false)">Close ✕</button>
+      </div>
+      <div id="checklist-items-top" class="grid-2" style="gap:10px;"></div>
+    </section>
+
+    <!-- CONTRACTUAL STRUCTURE COMPARISON (Shown on "Compare Both" or first entering "Direct SaaS") -->
+    <section id="compare-banner" class="view-hidden" style="background:var(--surface);border:1.5px solid var(--brand);border-radius:20px;padding:24px 28px;margin-bottom:22px;box-shadow:var(--shadow-md);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:14px;">
+        <div>
+          <span class="step-badge">CONTRACTUAL STRUCTURE COMPARISON</span>
+          <h2 style="margin:8px 0 6px;font-size:21px;letter-spacing:-0.02em;">What’s the Difference Between Contractor PO and Direct SaaS Contractually?</h2>
+          <p style="margin:0;font-size:14px;color:var(--text-2);max-width:880px;">
+            Under <strong>Contractor PO</strong>, Camino pays <strong>Baber</strong> (your existing contractor) for the <strong>service of tracking and managing your LDAR data</strong> in Survey Route—so you don’t have to get a new SaaS vendor approved to go live by January 1st. If Camino ever brings LDAR in-house or switches contractors, <strong>Baber is removed from your Survey Route account and Camino simply steps into the Direct SaaS Agreement</strong> at the exact same annual pricing ($3,600/yr base for up to 25 active sites).
+          </p>
+        </div>
+        <button class="btn btn-sm" onclick="hideCompareBanner()">Dismiss ✕</button>
+      </div>
+
+      <div style="overflow-x:auto;">
+        <table class="tier-table" style="margin-top:4px;">
+          <thead>
+            <tr>
+              <th style="width:19%;">Contractual Area</th>
+              <th style="width:40.5%;">Contractor PO (Baber Managed Tracking)</th>
+              <th style="width:40.5%;color:var(--brand);">Direct SaaS Agreement (Self-Managed)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>What Camino Is Buying</strong></td>
+              <td>A <strong>managed contractor service</strong>: Baber tracks and maintains Camino’s LDAR compliance data inside Survey Route—no separate SaaS vendor approval needed.</td>
+              <td>A <strong>standalone software license</strong>: Camino licenses Survey Route directly and manages the workspace in-house or with any contractor.</td>
+            </tr>
+            <tr>
+              <td><strong>Billing &amp; Pricing</strong></td>
+              <td><strong>$3,600/yr base</strong> (up to 25 active sites) billed once per year on a single Baber Purchase Order (Net 30). No monthly software bills.</td>
+              <td><strong>Same $3,600/yr base</strong> billed once per year via direct annual SaaS Purchase Order (Net 30). No monthly credit-card billing.</td>
+            </tr>
+            <tr>
+              <td><strong>If Camino Switches Contractors</strong></td>
+              <td><strong>Baber is removed from Camino’s Survey Route account</strong>, and Camino takes over directly under the Direct SaaS Agreement—keeping all live data and history untouched.</td>
+              <td>Already 100% independent from Day 1—Camino owns the admin login directly and adds or removes any field contractor at will.</td>
+            </tr>
+            <tr>
+              <td><strong>Support &amp; Consulting</strong></td>
+              <td>3 hrs/mo platform support included (typical 25-site accounts use &lt;1 hr/mo); extra platform support $80/hr; field/consulting at existing Baber–Camino rates.</td>
+              <td>3 hrs/mo platform support included ($80/hr overage); optional field/consulting work governed under separate service agreements.</td>
+            </tr>
+            <tr>
+              <td><strong>Data Ownership &amp; Export</strong></td>
+              <td>100% Camino-owned. On-demand full bulk export + 90-day exit archive + 24-month rate cap if stepping into Direct SaaS.</td>
+              <td>100% Camino-owned. On-demand full bulk export + 90-day post-termination archive + manual annual renewal (no auto-renew).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);font-size:13px;">
+        <span style="color:var(--text-2);">Bottom line: <strong>Same software, same annual price, zero lock-in</strong>—pick whichever billing setup is easier for Camino’s accounting and IT teams.</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="setOfferMode('contractor'); hideCompareBanner();">Use Contractor PO View</button>
+          <button class="btn btn-primary btn-sm" onclick="setOfferMode('saas', true); hideCompareBanner();">Continue in Direct SaaS View →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         MODE A: FULL OVERVIEW CANVAS
+         ========================================================= -->
+    <section id="overview-view" class="anim-overview">
+      <div class="hero">
+        <div>
+          <div class="eyebrow"><span class="dot-pulse"></span> <span id="hero-eyebrow">2027 LDAR Working Brief · Target Go-Live: Jan 1, 2027</span></div>
+          <h1 id="hero-title">Camino LDAR Program Review &amp; 2027 Transition Plan</h1>
+          <p id="hero-desc">
+            Live Oklahoma facility counts, partial history preview, Camino export onboarding plan, multi-state coverage, annual PO fee structure, and IT data-control terms for Camino Natural Resources.
+          </p>
+          <div class="hero-cta-row">
+            <button class="btn btn-primary" onclick="openSection(3)">Interactive Alert Timeline</button>
+            <button class="btn" onclick="openSection(4)">Pricing Calculator</button>
+            <button class="btn" onclick="openSection(5)">IT &amp; Exit Protection</button>
+            <span class="kbd-hint">Click any card to zoom · <kbd>←</kbd> <kbd>→</kbd> walk through · <kbd>Esc</kbd> full view</span>
+          </div>
+        </div>
+
+        <div class="hero-metrics">
+          <div class="metric-tile">
+            <div class="metric-val brand">25 Active</div>
+            <div class="metric-lbl">Oklahoma pads (synced with SPCC)</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-val emerald">Partial Snapshot</div>
+            <div class="metric-lbl">Sample OK history loaded for preview</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-val">Full Import Ready</div>
+            <div class="metric-lbl">Loaded directly from Camino’s exports</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-val brand" id="hero-price-preview">$3,600<span style="font-size:14px;font-weight:600;color:var(--muted)">/yr</span></div>
+            <div class="metric-lbl" id="hero-price-sub">Annual Baber PO (up to 25 active sites)</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="canvas-grid">
+        <!-- Card 0 -->
+        <article class="board-card" onclick="openSection(0)">
+          <div>
+            <div class="board-card-head"><span class="step-badge">How It Works</span><span class="zoom-pill">Diagram →</span></div>
+            <h2 id="c0-title">Baber + Survey Route Setup</h2>
+            <p class="card-desc" id="c0-desc">How LDAR runs alongside Camino’s existing SPCC workspace under one annual Baber PO—with built-in direct SaaS exit protection.</p>
+          </div>
+          <div class="mini-box">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:700;font-size:11.5px;">
+              <span class="chip brand" id="c0-chip1">1 Annual PO</span>
+              <span style="color:var(--muted)">→</span>
+              <span class="chip">SPCC + LDAR</span>
+              <span style="color:var(--muted)">→</span>
+              <span class="chip emerald">Zero Lock-In</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card 1 -->
+        <article class="board-card" onclick="openSection(1)">
+          <div>
+            <div class="board-card-head"><span class="step-badge">Live Data Snapshot</span><span class="zoom-pill">Charts →</span></div>
+            <h2>Camino’s Current Snapshot &amp; Full Import</h2>
+            <p class="card-desc">25 active OK pads, 2027 Q1/Q2 due dates, a partial OK history snapshot, and the exact exports needed from Camino for full history.</p>
+          </div>
+          <div class="mini-box">
+            <div style="display:flex;justify-content:space-between;font-weight:600;">
+              <span>25 Active OK Pads</span>
+              <span style="color:var(--emerald)">15 OOOOb · 9 OOOOa · 1 New</span>
+            </div>
+            <div class="mini-bar-track">
+              <div class="mini-bar-seg" style="width:60%;background:var(--brand)"></div>
+              <div class="mini-bar-seg" style="width:36%;background:var(--emerald)"></div>
+              <div class="mini-bar-seg" style="width:4%;background:var(--amber)"></div>
+            </div>
+            <div style="color:var(--muted);">11 due Jan ’27 · 7 due Feb ’27 · 3 new pads staged</div>
+          </div>
+        </article>
+
+        <!-- Card 2 -->
+        <article class="board-card" onclick="openSection(2)">
+          <div>
+            <div class="board-card-head"><span class="step-badge">Compliance Engine</span><span class="zoom-pill">Explorer →</span></div>
+            <h2>Multi-State &amp; EPA CEDRI Workflow</h2>
+            <p class="card-desc">Federal OOOOa/OOOOb/Subpart W + OK, TX, WY, CO &amp; NM rules, observation path PDFs, and 1-click annual CEDRI workbooks.</p>
+          </div>
+          <div class="mini-box">
+            <div class="pill-row">
+              <span class="chip brand">OOOOb</span>
+              <span class="chip brand">OOOOa</span>
+              <span class="chip emerald">OK (25)</span>
+              <span class="chip">TX</span>
+              <span class="chip">WY</span>
+              <span class="chip">CO</span>
+              <span class="chip">NM</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card 3: Interactive Compliance & Alert Timeline (Full-Width Featured Card) -->
+        <article class="board-card" onclick="openSection(3)" style="grid-column: 1 / -1; min-height: auto;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;">
+            <div>
+              <div class="board-card-head" style="justify-content:flex-start;gap:10px;">
+                <span class="step-badge">Automated Compliance Timeline · 11 / 11 Rules Active</span>
+                <span class="chip emerald" style="font-size:11px;padding:2px 8px;">Interactive Preview</span>
+              </div>
+              <h2 style="margin-top:7px;">Every LDAR Deadline &amp; Automated Notification — From Initial Production Date to Annual EPA Filings</h2>
+              <p class="card-desc">Click any point in a facility’s lifecycle to inspect exact reminder schedules and preview the actual Survey Route alert Camino’s team receives.</p>
+            </div>
+            <span class="zoom-pill" style="align-self:center;font-size:13px;font-weight:700;color:var(--brand);">Explore Interactive Timeline →</span>
+          </div>
+          <div class="mini-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;">
+            <span class="chip brand">Day 0: IP Date &amp; Site Plan</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip brand">Day 90: First Camera Survey</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip emerald">Every 60d: Visual/Audio Check</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip emerald">Every 90 / 180d: Camera + Daily QA</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip amber">Leak Found: 15d → 30d → 15d</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip violet">Annual EPA CEDRI &amp; Subpart W</span>
+          </div>
+        </article>
+
+        <!-- Card 4 -->
+        <article class="board-card" onclick="openSection(4)">
+          <div>
+            <div class="board-card-head"><span class="step-badge">Annual Pricing</span><span class="zoom-pill">Calculator →</span></div>
+            <h2>Transparent Tiered Annual Fee</h2>
+            <p class="card-desc">$3,600/yr flat base up to 25 active sites, volume discounts as you add states, and $0 hosting for any retired/sold sites Camino imports.</p>
+          </div>
+          <div class="mini-box">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;">
+              <strong style="font-size:20px;color:var(--brand);font-variant-numeric:tabular-nums;" id="card-price-val">$3,600 / yr</strong>
+              <span class="chip emerald">OK Setup $0</span>
+            </div>
+            <div style="color:var(--muted);margin-top:3px;" id="card-price-sub">25 active sites · up to ±5 mid-year changes at $0</div>
+          </div>
+        </article>
+
+        <!-- Card 5 -->
+        <article class="board-card" onclick="openSection(5)">
+          <div>
+            <div class="board-card-head"><span class="step-badge">IT &amp; Data Control</span><span class="zoom-pill">Flowchart →</span></div>
+            <h2>100% Ownership &amp; Exit Protection</h2>
+            <p class="card-desc">Clear visual answer for Camino IT &amp; Legal: 1-click full bulk export OR step directly into standalone software if you ever leave Baber.</p>
+          </div>
+          <div class="mini-box">
+            <div class="pill-row">
+              <span class="chip emerald">1-Click ZIP Export</span>
+              <span class="chip violet">Direct SaaS Step-Over</span>
+              <span class="chip">90-Day Archive</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card 6 -->
+        <article class="board-card" onclick="openSection(6)">
+          <div>
+            <div class="board-card-head"><span class="step-badge">Go-Live Schedule</span><span class="zoom-pill">Timeline →</span></div>
+            <h2>3-Week Path to January 1, 2027</h2>
+            <p class="card-desc">Concrete dates from today’s scope confirmation through data QA, live team training, and Jan 1 production launch.</p>
+          </div>
+          <div class="mini-box">
+            <div style="display:flex;justify-content:space-between;font-weight:600;color:var(--text-2);">
+              <span>Dec 10 Scope</span><span>→</span><span>Dec 22 QA</span><span>→</span><span style="color:var(--emerald)">Jan 1 Live</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         MODE B: ZOOMED DETAIL STAGE
+         ========================================================= -->
+    <section id="detail-view" class="view-hidden">
+      <div class="detail-shell" id="detail-shell">
+
+        <!-- SLIDE 0: HOW IT WORKS (Visual Architecture Diagram) -->
+        <div class="slide" data-slide="0">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">How It Works · Baber + Survey Route</span>
+              <h2>One Workspace for SPCC &amp; LDAR, With Built-In Client Control</h2>
+              <p>How Camino avoids a slow new-vendor SaaS approval before January 1st while keeping 100% ownership and full independence if anything ever changes.</p>
+            </div>
+          </div>
+          <div class="detail-body">
+            <!-- Visual Architecture Flow Diagram (SVG) -->
+            <div class="diagram-box">
+              <div class="diagram-title">How Camino’s Data, Billing, and Control Flow</div>
+              <svg viewBox="0 0 1020 214" width="100%" style="min-width:680px;display:block;" aria-label="Survey Route Architecture Diagram">
+                <!-- Column 1: Inputs -->
+                <rect x="10" y="18" width="224" height="54" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+                <text x="122" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">Existing SPCC Roster</text>
+                <text x="122" y="60" text-anchor="middle" font-size="11.5" fill="var(--muted)">25 Active OK Pads + Plans</text>
+
+                <rect x="10" y="84" width="224" height="54" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+                <text x="122" y="108" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">Camino LDAR Exports</text>
+                <text x="122" y="126" text-anchor="middle" font-size="11.5" fill="var(--muted)">Full History &amp; Media Import</text>
+
+                <rect x="10" y="150" width="224" height="48" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+                <text x="122" y="178" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text)">Future States (TX / WY / CO / NM)</text>
+
+                <!-- Arrows to Center -->
+                <path d="M238 45 L286 92" stroke="var(--brand)" stroke-width="2" fill="none" stroke-dasharray="4 3"/>
+                <path d="M238 111 L286 111" stroke="var(--brand)" stroke-width="2.2" fill="none"/>
+                <path d="M238 174 L286 130" stroke="var(--brand)" stroke-width="2" fill="none" stroke-dasharray="4 3"/>
+
+                <!-- Column 2: Central Workspace -->
+                <rect x="290" y="28" width="320" height="158" rx="16" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="2"/>
+                <text x="450" y="60" text-anchor="middle" font-size="15.5" font-weight="800" fill="var(--brand)">Camino Survey Route Account</text>
+                <text x="450" y="83" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--text)">100% Owned by Camino Natural Resources</text>
+                <rect x="306" y="99" width="288" height="30" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+                <text x="450" y="118" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-2)">OGI/AVO Logs · Repair Clocks · Site Plans</text>
+                <rect x="306" y="138" width="288" height="30" rx="9" fill="var(--surface)" stroke="var(--border)"/>
+                <text x="450" y="157" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--emerald)">1-Click EPA CEDRI .xlsx &amp; Full ZIP Export</text>
+
+                <!-- Arrows to Right -->
+                <path d="M614 80 L664 62" stroke="var(--brand)" stroke-width="2.2" fill="none"/>
+                <path d="M614 138 L664 156" stroke="var(--emerald)" stroke-width="2.2" fill="none" stroke-dasharray="5 3"/>
+
+                <!-- Column 3: Today vs Future Protection -->
+                <rect x="668" y="18" width="342" height="82" rx="14" fill="var(--surface)" stroke="var(--brand)" stroke-width="1.8"/>
+                <text x="686" y="42" font-size="11" font-weight="800" fill="var(--brand)" letter-spacing="0.05em">DAY 1 (FAST PATH FOR JAN 1)</text>
+                <text x="686" y="63" font-size="13.5" font-weight="700" fill="var(--text)" id="svg-path1">Baber Tracks LDAR via 1 Annual PO</text>
+                <text x="686" y="83" font-size="12" fill="var(--muted)">Existing vendor · No monthly software bills</text>
+
+                <rect x="668" y="114" width="342" height="82" rx="14" fill="var(--surface)" stroke="var(--emerald)" stroke-width="1.8"/>
+                <text x="686" y="138" font-size="11" font-weight="800" fill="var(--emerald)" letter-spacing="0.05em">IF CAMINO EVER SWITCHES CONTRACTORS</text>
+                <text x="686" y="159" font-size="13.5" font-weight="700" fill="var(--text)">Baber Removed → Direct SaaS or ZIP Export</text>
+                <text x="686" y="179" font-size="12" fill="var(--muted)">Same live account, same $3,600/yr base schedule</text>
+              </svg>
+            </div>
+
+            <div class="grid-3">
+              <div class="subcard">
+                <span class="chip brand" id="s0-p1-tag">Existing Vendor Path</span>
+                <h3 style="margin-top:9px;" id="s0-p1-title">One Annual Baber PO</h3>
+                <p id="s0-p1-desc">Billed once per year through Baber on Net 30 terms—so Camino avoids opening a new SaaS vendor account or managing monthly software charges.</p>
+              </div>
+              <div class="subcard">
+                <span class="chip emerald">Single Roster</span>
+                <h3 style="margin-top:9px;">SPCC &amp; LDAR Stay Synced</h3>
+                <p>When a pad is added, renamed, or sold, it updates once for both SPCC and LDAR—eliminating spreadsheet drift between compliance programs.</p>
+              </div>
+              <div class="subcard">
+                <span class="chip violet">Zero Lock-In</span>
+                <h3 style="margin-top:9px;">Camino Keeps Full Control</h3>
+                <p>Unlimited Camino logins, 100% data ownership, on-demand exports, and a written right to take over the account directly if you ever leave Baber.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SLIDE 1: LIVE DATA SNAPSHOT (Donut + Calendar + 10-Year Bar Chart) -->
+        <div class="slide view-hidden" data-slide="1">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">Live Data Snapshot · Partial Preview</span>
+              <h2>Camino’s Active OK Pads &amp; Full History Import</h2>
+              <p>Your 25 active Oklahoma pads, 2027 Q1/Q2 schedule, a partial history snapshot for preview, and the exact exports needed from Camino to load complete history.</p>
+            </div>
+            <div class="seg-bar">
+              <button class="seg-btn active" onclick="setReadinessTab('active', this)">25 Active OK + 2027 Due</button>
+              <button class="seg-btn" onclick="setReadinessTab('history', this)">Partial History Snapshot</button>
+              <button class="seg-btn" onclick="setReadinessTab('archive', this)">Exports Needed From Camino</button>
+            </div>
+          </div>
+          <div class="detail-body">
+            <!-- Tab 1: Active + Donut + Due Calendar -->
+            <div id="ready-active">
+              <div class="grid-2" style="margin-bottom:18px;">
+                <!-- Visual Donut Card -->
+                <div class="subcard" style="display:flex;align-items:center;gap:22px;flex-wrap:wrap;">
+                  <svg viewBox="0 0 140 140" width="132" height="132" style="flex-shrink:0;" aria-label="25 Active Oklahoma Pads Regulatory Split">
+                    <circle cx="70" cy="70" r="52" fill="none" stroke="var(--surface-3)" stroke-width="18"/>
+                    <!-- 15/25 = 60% of 326.7 = 196.0 -->
+                    <circle cx="70" cy="70" r="52" fill="none" stroke="var(--brand)" stroke-width="18" stroke-dasharray="196 327" transform="rotate(-90 70 70)"/>
+                    <!-- 9/25 = 36% of 326.7 = 117.6 -->
+                    <circle cx="70" cy="70" r="52" fill="none" stroke="var(--emerald)" stroke-width="18" stroke-dasharray="117.6 327" stroke-dashoffset="-196" transform="rotate(-90 70 70)"/>
+                    <!-- 1/25 = 4% = 13.1 -->
+                    <circle cx="70" cy="70" r="52" fill="none" stroke="var(--amber)" stroke-width="18" stroke-dasharray="13.1 327" stroke-dashoffset="-313.6" transform="rotate(-90 70 70)"/>
+                    <text x="70" y="67" text-anchor="middle" font-size="24" font-weight="800" fill="var(--text)">25</text>
+                    <text x="70" y="84" text-anchor="middle" font-size="11" font-weight="600" fill="var(--muted)">ACTIVE OK</text>
+                  </svg>
+                  <div style="flex:1;min-width:190px;">
+                    <h3 style="margin-bottom:10px;">Active Regulatory Split (Grady Co.)</h3>
+                    <div style="display:grid;gap:7px;font-size:13px;">
+                      <div style="display:flex;justify-content:space-between;"><span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--brand);margin-right:7px;"></span>NSPS OOOOb (Quarterly OGI / Bimonthly AVO)</span><strong>15</strong></div>
+                      <div style="display:flex;justify-content:space-between;"><span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--emerald);margin-right:7px;"></span>NSPS OOOOa (Semi-Annual OGI)</span><strong>9</strong></div>
+                      <div style="display:flex;justify-content:space-between;"><span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--amber);margin-right:7px;"></span>New Pad Awaiting First Production (Bar K 1UMXH, 2UMXH)</span><strong>1</strong></div>
+                    </div>
+                    <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);">100% match with active SPCC roster · 15 LDAR Site Plans uploaded</div>
+                  </div>
+                </div>
+
+                <!-- Visual 2027 Upcoming Due-Date Strip -->
+                <div class="subcard">
+                  <h3 style="margin-bottom:12px;">Upcoming 2027 Survey Schedule (25 Active Sites)</h3>
+                  <div class="grid-4" style="gap:10px;margin-bottom:12px;">
+                    <div style="background:var(--brand-soft);border:1px solid var(--brand);border-radius:12px;padding:10px;text-align:center;">
+                      <div style="font-size:22px;font-weight:800;color:var(--brand);">11</div>
+                      <div style="font-size:11.5px;font-weight:700;">Jan 2027</div>
+                      <div style="font-size:11px;color:var(--muted);">6 Ob · 5 Oa</div>
+                    </div>
+                    <div style="background:var(--emerald-soft);border-radius:12px;padding:10px;text-align:center;">
+                      <div style="font-size:22px;font-weight:800;color:var(--emerald);">7</div>
+                      <div style="font-size:11.5px;font-weight:700;">Feb 2027</div>
+                      <div style="font-size:11px;color:var(--muted);">7 OOOOb</div>
+                    </div>
+                    <div style="background:var(--violet-soft);border-radius:12px;padding:10px;text-align:center;">
+                      <div style="font-size:22px;font-weight:800;color:var(--violet);">3</div>
+                      <div style="font-size:11.5px;font-weight:700;">May 2027</div>
+                      <div style="font-size:11px;color:var(--muted);">3 OOOOa</div>
+                    </div>
+                    <div style="background:var(--amber-soft);border-radius:12px;padding:10px;text-align:center;">
+                      <div style="font-size:22px;font-weight:800;color:var(--amber);">3</div>
+                      <div style="font-size:11.5px;font-weight:700;">New Pads</div>
+                      <div style="font-size:11px;color:var(--muted);">2 Tracking · 1 New</div>
+                    </div>
+                  </div>
+                  <p style="font-size:12.5px;"><strong>New Oklahoma pads already tracked:</strong> <em>Salt Plains / Gloss Mtn</em> (Oct 3 startup) and <em>Roberts 3, 4, &amp; 5</em> (Nov 10 startup) are tracking their 90-day initial Quad O-b windows. <em>Bar K 1UMXH, 2UMXH</em> is staged to start its 90-day clock at first production, and <em>Monty 1XH</em> is marked shut-in with alerts paused.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 2: Partial History Snapshot -->
+            <div id="ready-history" class="view-hidden">
+              <div class="subcard" style="border-color:var(--amber);background:var(--amber-soft);margin-bottom:16px;">
+                <p style="margin:0;font-size:13px;color:var(--text);"><strong>Partial Preview Only:</strong> The chart below reflects an initial partial snapshot loaded so you can see how Survey Route visualizes Camino’s historical trends and prepares EPA CEDRI reports. Once your team sends over Camino’s direct exports (next tab), we will load your complete, verified compliance history.</p>
+              </div>
+              <div class="subcard">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                  <h3 style="margin:0;">Sample Historical Survey Trend (Partial Preview Snapshot)</h3>
+                  <div style="display:flex;gap:14px;font-size:12px;color:var(--muted);font-weight:600;">
+                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--brand);margin-right:5px;"></span>OGI Surveys</span>
+                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--emerald);margin-right:5px;"></span>AVO Inspections</span>
+                  </div>
+                </div>
+                <div class="bar-chart" id="history-chart"></div>
+                <p style="margin-top:12px;font-size:12.5px;">Once Camino’s full spreadsheet exports are imported, every historical survey, leak repair, and camera certification feeds directly into 1-click 2026 and 2027 EPA CEDRI workbooks.</p>
+              </div>
+            </div>
+
+            <!-- Tab 3: Full History Exports Needed From Camino -->
+            <div id="ready-archive" class="view-hidden">
+              <div class="grid-3" style="margin-bottom:16px;">
+                <div class="subcard">
+                  <div class="metric-val brand" style="font-size:20px;">1. Facility Roster</div>
+                  <h3 style="margin-top:6px;">Active, Shut-In &amp; Retired Pads</h3>
+                  <p>Export your full facility list (.xlsx or .csv) — including any active WY, TX, CO, or NM pads — so active billing counts and retired records are 100% Camino-verified.</p>
+                </div>
+                <div class="subcard">
+                  <div class="metric-val emerald" style="font-size:20px;">2. Survey &amp; Leak Logs</div>
+                  <h3 style="margin-top:6px;">Complete Compliance History</h3>
+                  <p>Export your full historical OGI/AVO survey logs, leak repair records, Delay of Repair entries, and camera/inspector certifications (.xlsx or .csv).</p>
+                </div>
+                <div class="subcard">
+                  <div class="metric-val" style="font-size:20px;">3. Plans &amp; Media</div>
+                  <h3 style="margin-top:6px;">Site Plans, Photos &amp; IR Videos</h3>
+                  <p>Export any LDAR site plans (PDF), leak photos, or IR videos you want stored in Survey Route. Any retired/sold sites Camino includes are hosted read-only at <strong>$0</strong>.</p>
+                </div>
+              </div>
+              <div class="subcard" style="border-color:var(--brand);background:var(--brand-soft);">
+                <h3>Clean Client-Supplied Onboarding</h3>
+                <p>Having Camino’s team export these standard files directly ensures we load <strong>100% of Camino’s complete, authoritative records</strong> cleanly before January 1st — with zero third-party portal credentials ever needed.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SLIDE 2: MULTI-STATE & COMPLIANCE PIPELINE -->
+        <div class="slide view-hidden" data-slide="2">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">Compliance Engine · Multi-State Ready</span>
+              <h2>End-to-End LDAR Workflow &amp; State Rule Coverage</h2>
+              <p>From field OGI/AVO capture through repair deadlines to 1-click EPA CEDRI annual workbooks—pre-configured for federal and 5 state programs.</p>
+            </div>
+          </div>
+          <div class="detail-body">
+            <!-- Visual 5-Step Leak Lifecycle SVG -->
+            <div class="diagram-box">
+              <div class="diagram-title">Automated Leak &amp; Reporting Workflow</div>
+              <svg viewBox="0 0 980 96" width="100%" style="min-width:680px;display:block;" aria-label="LDAR Compliance Pipeline">
+                <g>
+                  <rect x="6" y="14" width="170" height="68" rx="12" fill="var(--surface)" stroke="var(--brand)" stroke-width="1.6"/>
+                  <text x="91" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">1. Field Survey</text>
+                  <text x="91" y="61" text-anchor="middle" font-size="11.5" fill="var(--muted)">OGI / AVO + Camera QA</text>
+                </g>
+                <path d="M180 48 L204 48" stroke="var(--brand)" stroke-width="2" marker-end="url(#arr)"/>
+                <g>
+                  <rect x="206" y="14" width="170" height="68" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+                  <text x="291" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">2. Leak &amp; Media</text>
+                  <text x="291" y="61" text-anchor="middle" font-size="11.5" fill="var(--muted)">Tag + Optical/IR Video</text>
+                </g>
+                <path d="M380 48 L404 48" stroke="var(--brand)" stroke-width="2"/>
+                <g>
+                  <rect x="406" y="14" width="170" height="68" rx="12" fill="var(--surface)" stroke="var(--amber)" stroke-width="1.6"/>
+                  <text x="491" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">3. Repair Clocks</text>
+                  <text x="491" y="61" text-anchor="middle" font-size="11.5" fill="var(--muted)">5-Day First · 30-Day Final</text>
+                </g>
+                <path d="M580 48 L604 48" stroke="var(--brand)" stroke-width="2"/>
+                <g>
+                  <rect x="606" y="14" width="170" height="68" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
+                  <text x="691" y="42" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">4. Re-Monitor / DOR</text>
+                  <text x="691" y="61" text-anchor="middle" font-size="11.5" fill="var(--muted)">Confirm Fix or Delay Log</text>
+                </g>
+                <path d="M780 48 L804 48" stroke="var(--emerald)" stroke-width="2"/>
+                <g>
+                  <rect x="806" y="14" width="168" height="68" rx="12" fill="var(--emerald-soft)" stroke="var(--emerald)" stroke-width="1.8"/>
+                  <text x="890" y="42" text-anchor="middle" font-size="13" font-weight="800" fill="var(--emerald)">5. 1-Click Reports</text>
+                  <text x="890" y="61" text-anchor="middle" font-size="11.5" fill="var(--text-2)">CEDRI .xlsx + Media ZIP</text>
+                </g>
+              </svg>
+            </div>
+
+            <div class="reg-pills" id="reg-pills">
+              <button class="reg-pill active" onclick="selectReg('oooob', this)">EPA NSPS OOOOb</button>
+              <button class="reg-pill" onclick="selectReg('ooooa', this)">EPA NSPS OOOOa</button>
+              <button class="reg-pill" onclick="selectReg('subpartw', this)">EPA Subpart W</button>
+              <button class="reg-pill" onclick="selectReg('ok', this)">Oklahoma (25 Active)</button>
+              <button class="reg-pill" onclick="selectReg('tx', this)">Texas</button>
+              <button class="reg-pill" onclick="selectReg('wy', this)">Wyoming</button>
+              <button class="reg-pill" onclick="selectReg('co', this)">Colorado</button>
+              <button class="reg-pill" onclick="selectReg('nm', this)">New Mexico</button>
+            </div>
+
+            <div class="subcard" id="reg-detail-box"></div>
+          </div>
+        </div>
+
+        <!-- SLIDE 3: INTERACTIVE COMPLIANCE & NOTIFICATION TIMELINE -->
+        <div class="slide view-hidden" data-slide="3">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">Automated Compliance Alerts · Interactive Lifecycle Timeline</span>
+              <h2>What Happens From Initial Production Date Through Annual EPA Filings</h2>
+              <p>Click any milestone on the timeline below to see what triggers at that stage, how many days ahead reminders go out, and an exact preview of the notification Camino receives.</p>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <span class="chip emerald">7:00 AM Central Daily Check</span>
+              <span class="chip brand">State &amp; Feature Filtered</span>
+            </div>
+          </div>
+          <div class="detail-body">
+            <!-- 7-Stage Interactive Horizontal Lifecycle Timeline -->
+            <div class="alert-tl-wrap">
+              <div class="alert-tl-rail" id="alert-tl-rail" role="tablist" aria-label="LDAR Compliance Notification Timeline">
+                <button type="button" class="alert-tl-node active" onclick="selectAlertStage(0, this)">
+                  <div class="alert-tl-step"><span>Day 0 · IP Date</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">1. Well Startup &amp; Site Plan</div>
+                  <div class="alert-tl-sub">Quad O-b Site Plan &amp; Walking Path</div>
+                </button>
+                <button type="button" class="alert-tl-node" onclick="selectAlertStage(1, this)">
+                  <div class="alert-tl-step"><span>Within 90 Days</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">2. First Startup Survey</div>
+                  <div class="alert-tl-sub">90 days after Initial Production</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-emerald" onclick="selectAlertStage(2, this)">
+                  <div class="alert-tl-step"><span>Every 60 Days</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">3. Visual &amp; Audio Walk-Around</div>
+                  <div class="alert-tl-sub">Independent 60-day AVO clock</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-emerald" onclick="selectAlertStage(3, this)">
+                  <div class="alert-tl-step"><span>Every 90 / 180d</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">4. Routine Camera + Daily QA</div>
+                  <div class="alert-tl-sub">OGI survey &amp; daily camera check</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-amber" onclick="selectAlertStage(4, this)">
+                  <div class="alert-tl-step"><span>If Leak Found</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">5. 15d → 30d → 15d Repair</div>
+                  <div class="alert-tl-sub">First try, fix, re-check &amp; DOR</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-amber" onclick="selectAlertStage(5, this)">
+                  <div class="alert-tl-step"><span>30 Days Ahead</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">6. Camera &amp; Inspector Certs</div>
+                  <div class="alert-tl-sub">Cameras, cal gas &amp; training</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-violet" onclick="selectAlertStage(6, this)">
+                  <div class="alert-tl-step"><span>Annual Filings</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">7. EPA CEDRI &amp; Subpart W</div>
+                  <div class="alert-tl-sub">Mar 31 · Aug 4 · Oct 30</div>
+                </button>
+              </div>
+            </div>
+
+            <!-- Interactive 2-Column Breakdown + Authentic Live Notification Preview -->
+            <div class="alert-preview-grid" id="alert-stage-detail"></div>
+
+            <!-- Bottom Guardrails Strip -->
+            <div class="grid-3" style="margin-top:16px;">
+              <div class="subcard" style="padding:14px 16px;">
+                <span class="chip brand" style="margin-bottom:6px;">No Inbox Overload</span>
+                <h3>Opt-In + Single Daily Digest</h3>
+                <p style="font-size:12.5px;">Each user chooses in-app bell alerts, individual emails, or <strong>one consolidated morning summary email</strong>.</p>
+              </div>
+              <div class="subcard" style="padding:14px 16px;">
+                <span class="chip emerald" style="margin-bottom:6px;">Right Person, Right State</span>
+                <h3>Automatic State &amp; Role Filtering</h3>
+                <p style="font-size:12.5px;">Users restricted to one state or one team only receive alerts for their assigned pads—never another basin’s sites.</p>
+              </div>
+              <div class="subcard" style="padding:14px 16px;">
+                <span class="chip violet" style="margin-bottom:6px;">Zero False Alarms</span>
+                <h3>Shut-In &amp; Sold Pads Auto-Pause</h3>
+                <p style="font-size:12.5px;">Marking a pad <strong>Shut-In</strong> (like <em>Monty 1XH</em>) or <strong>Sold</strong> pauses routine alerts immediately while preserving audit history.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SLIDE 4: INTERACTIVE PRICING CALCULATOR -->
+        <div class="slide view-hidden" data-slide="4">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">Annual Investment · Interactive Calculator</span>
+              <h2 id="s3-title">Simple Annual PO Pricing That Scales With Camino</h2>
+              <p id="s3-desc">Slide to model Oklahoma today or multi-state growth—showing exact tier breakdowns, effective per-site rate, and $0 archive hosting.</p>
+            </div>
+          </div>
+          <div class="detail-body">
+            <div class="pricing-grid">
+              <div>
+                <div class="subcard">
+                  <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;">
+                    <label for="site-slider" style="font-weight:700;font-size:15px;">Active LDAR Facilities</label>
+                    <span style="font-size:26px;font-weight:800;color:var(--brand);font-variant-numeric:tabular-nums;" id="slider-readout">25 sites</span>
+                  </div>
+
+                  <div style="margin:14px 0 10px;">
+                    <input type="range" id="site-slider" min="10" max="150" step="1" value="25" oninput="updatePricing()" />
+                    <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:4px;">
+                      <span>10</span><span>25 (Current OK)</span><span>60</span><span>100</span><span>150</span>
+                    </div>
+                  </div>
+
+                  <div class="preset-row" id="preset-row">
+                    <button class="preset-btn active" onclick="setSites(25)">25 · Current OK</button>
+                    <button class="preset-btn" onclick="setSites(40)">40 · Growth</button>
+                    <button class="preset-btn" onclick="setSites(60)">60 · Multi-State</button>
+                    <button class="preset-btn" onclick="setSites(100)">100 · Enterprise</button>
+                  </div>
+
+                  <!-- Live Visual Tier Composition Bar -->
+                  <div style="margin-top:16px;">
+                    <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:5px;">
+                      <span>Visual Cost Share by Tier</span>
+                      <span id="eff-rate-badge" style="font-weight:700;color:var(--emerald);">$144 / site / yr</span>
+                    </div>
+                    <div id="tier-visual-bar" style="height:14px;border-radius:999px;background:var(--surface-3);overflow:hidden;display:flex;gap:2px;"></div>
+                  </div>
+
+                  <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                    <div>
+                      <div style="font-weight:700;font-size:13px;">Additional State Historical Data Imports</div>
+                      <div style="font-size:12px;color:var(--muted);">Oklahoma history is already loaded (<strong>$0</strong>). Optional one-time import for other states (~$2,000/state):</div>
+                    </div>
+                    <div class="seg-bar">
+                      <button class="seg-btn active" onclick="setExtraBasins(0, this)">OK Only ($0)</button>
+                      <button class="seg-btn" onclick="setExtraBasins(1, this)">+1 State</button>
+                      <button class="seg-btn" onclick="setExtraBasins(2, this)">+2 States</button>
+                    </div>
+                  </div>
+
+                  <table class="tier-table">
+                    <thead>
+                      <tr><th>Active Facility Tier</th><th>Annual Rate</th><th style="text-align:right;">Sites</th><th style="text-align:right;">Subtotal</th></tr>
+                    </thead>
+                    <tbody id="tier-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div>
+                <div class="quote-summary-card">
+                  <div class="q-muted" id="quote-hdr" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Annual Baber PO Total</div>
+                  <div class="quote-big" id="quote-annual">$3,600</div>
+                  <div class="q-muted" id="quote-effective">Effective rate: $144 / active site / year · Net 30 Annual Invoice</div>
+
+                  <div style="margin-top:16px;">
+                    <div class="quote-line"><span class="q-muted">Active LDAR Facilities</span><strong id="q-sites">25 active facilities</strong></div>
+                    <div class="quote-line"><span class="q-muted">Retired / Sold Sites (From Exports)</span><strong style="color:#6ee7b7;">$0 Included</strong></div>
+                    <div class="quote-line"><span class="q-muted">Platform Support Included</span><strong style="color:#6ee7b7;">3 hrs/mo ($80/hr overage)</strong></div>
+                    <div class="quote-line"><span class="q-muted">Unlimited Users + 4 Trainings/Yr</span><strong style="color:#6ee7b7;">Included</strong></div>
+                    <div class="quote-line"><span class="q-muted">Mid-Year Site Changes</span><strong id="q-buffer">Up to ±5 sites at $0</strong></div>
+                    <div class="quote-line"><span class="q-muted">Oklahoma History Setup</span><strong style="color:#6ee7b7;">Included ($0)</strong></div>
+                    <div class="quote-line" id="q-extra-row" style="display:none;"><span class="q-muted">Extra State Data Import (Est.)</span><strong id="q-extra-val">$0</strong></div>
+                  </div>
+                </div>
+
+                <div class="subcard" style="margin-top:14px;">
+                  <h3>How Mid-Year Changes &amp; Renewals Work</h3>
+                  <p>Camino can add or retire up to <strong>5 active sites (or 10% of your total, whichever is greater)</strong> during the year with <strong>no change to your bill</strong>. Each December, we check your active site count as of December 1 and send a simple renewal quote for the next year—no surprise mid-year invoices.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SLIDE 5: IT & DATA CONTROL (Visual Exit Decision Flowchart) -->
+        <div class="slide view-hidden" data-slide="5">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">IT &amp; Data Control · Zero Lock-In</span>
+              <h2>Built for Camino’s IT &amp; Legal Team</h2>
+              <p>Clear visual answer to every question Camino’s tech team raised: annual billing without monthly SaaS friction, 100% data ownership, full bulk export, and what happens if Camino ever stops using Baber.</p>
+            </div>
+            <div class="seg-bar">
+              <button class="seg-btn active" onclick="setExitTab('optionA', this)">Option A: Keep Software Directly</button>
+              <button class="seg-btn" onclick="setExitTab('optionB', this)">Option B: 1-Click Bulk Export</button>
+            </div>
+          </div>
+          <div class="detail-body">
+            <!-- Visual Exit Flowchart SVG -->
+            <div class="diagram-box">
+              <div class="diagram-title">What Happens If Camino Ever Ends Its Relationship With Baber?</div>
+              <svg viewBox="0 0 980 176" width="100%" style="min-width:680px;display:block;" aria-label="Contract Exit and Data Control Flowchart">
+                <rect x="10" y="50" width="236" height="76" rx="14" fill="var(--surface)" stroke="var(--brand)" stroke-width="1.8"/>
+                <text x="128" y="80" text-anchor="middle" font-size="13.5" font-weight="800" fill="var(--text)">Camino Decides to Switch</text>
+                <text x="128" y="100" text-anchor="middle" font-size="11.5" fill="var(--muted)">In-house or another contractor</text>
+
+                <path d="M250 88 L302 88" stroke="var(--brand)" stroke-width="2"/>
+
+                <rect x="306" y="50" width="214" height="76" rx="14" fill="var(--brand-soft)" stroke="var(--brand)" stroke-width="1.8"/>
+                <text x="413" y="80" text-anchor="middle" font-size="13" font-weight="800" fill="var(--brand)">Baber Access Removed</text>
+                <text x="413" y="100" text-anchor="middle" font-size="11.5" fill="var(--text-2)">Camino keeps 100% of data</text>
+
+                <path d="M524 72 L584 44" stroke="var(--brand)" stroke-width="2"/>
+                <path d="M524 104 L584 132" stroke="var(--emerald)" stroke-width="2"/>
+
+                <rect x="588" y="10" width="380" height="70" rx="14" fill="var(--surface)" stroke="var(--brand)" stroke-width="1.8"/>
+                <text x="606" y="34" font-size="11" font-weight="800" fill="var(--brand)">OPTION A · KEEP USING SURVEY ROUTE</text>
+                <text x="606" y="54" font-size="13" font-weight="700" fill="var(--text)">Step Into Direct SaaS Agreement ($3,600/yr base)</text>
+                <text x="606" y="70" font-size="11.5" fill="var(--muted)">Zero downtime · Zero re-migration · 24-month rate cap</text>
+
+                <rect x="588" y="96" width="380" height="70" rx="14" fill="var(--surface)" stroke="var(--emerald)" stroke-width="1.8"/>
+                <text x="606" y="120" font-size="11" font-weight="800" fill="var(--emerald)">OPTION B · LEAVE SURVEY ROUTE ENTIRELY</text>
+                <text x="606" y="140" font-size="13" font-weight="700" fill="var(--text)">1-Click Full Data Archive ZIP ($0 Export Fee)</text>
+                <text x="606" y="156" font-size="11.5" fill="var(--muted)">All .xlsx/.csv/.json + photos, videos &amp; PDFs · 90-day window</text>
+              </svg>
+            </div>
+
+            <div class="grid-3" style="margin-bottom:16px;">
+              <div class="subcard">
+                <span class="chip brand">Billing</span>
+                <h3 style="margin-top:9px;" id="s4-b1-title">Baber Annual PO</h3>
+                <p id="s4-b1-desc">Invoiced once per year through Baber on Net 30 terms. No monthly SaaS bills, no corporate card on file, and no new vendor setup.</p>
+              </div>
+              <div class="subcard">
+                <span class="chip emerald">Ownership &amp; Security</span>
+                <h3 style="margin-top:9px;">100% Camino-Owned</h3>
+                <p>Camino owns every survey, leak, repair, site plan, observation path, photo, and video in a private, isolated database encrypted in transit and at rest.</p>
+              </div>
+              <div class="subcard">
+                <span class="chip violet">Support Clarity</span>
+                <h3 style="margin-top:9px;" id="s4-b3-title">3 hrs/mo Included</h3>
+                <p id="s4-b3-desc">Typical 25-site accounts use under 1 hr/month. Extra software support is $80/hr; broader field/consulting work uses existing Baber–Camino rates.</p>
+              </div>
+            </div>
+
+            <div id="exit-optionA" class="subcard" style="border-color:var(--brand);background:var(--brand-soft);">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+                <h3 style="margin:0;font-size:17px;" id="s4-optA-title">Option A: Step Directly Into Standalone Direct SaaS (Zero Downtime)</h3>
+                <span class="chip brand">24-Month Rate Cap Protected</span>
+              </div>
+              <p style="margin-bottom:10px;" id="s4-optA-intro">If Camino ever moves LDAR in-house or hires another contractor, Baber is removed from your account and Camino continues live under a Direct SaaS Agreement:</p>
+              <div class="grid-2">
+                <ul class="check-list" style="margin-top:0;">
+                  <li><span class="check-icon">✓</span><span id="s4-optA-p1"><strong>Zero Data Re-Migration:</strong> All active pads, historical records, users, and schedules stay live in place.</span></li>
+                  <li><span class="check-icon">✓</span><span id="s4-optA-p2"><strong>Immediate Access Removal:</strong> Baber admin access is removed immediately upon Camino’s written notice.</span></li>
+                </ul>
+                <ul class="check-list" style="margin-top:0;">
+                  <li><span class="check-icon">✓</span><span><strong>Rate Protection:</strong> Direct annual rates capped at this schedule (plus max 5%/yr or inflation) for 24 months, with a $3,600/yr minimum annual platform fee.</span></li>
+                  <li><span class="check-icon">✓</span><span><strong>Support Continuity:</strong> Same 3 hrs/mo platform support included ($80/hr overage).</span></li>
+                </ul>
+              </div>
+            </div>
+
+            <div id="exit-optionB" class="subcard view-hidden" style="border-color:var(--emerald);background:var(--emerald-soft);">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:8px;">
+                <h3 style="margin:0;font-size:17px;">Option B: On-Demand &amp; Post-Termination Complete Bulk Data Export</h3>
+                <span class="chip emerald">$0 Export Fee · 90-Day Window</span>
+              </div>
+              <div class="grid-2">
+                <ul class="check-list" style="margin-top:0;">
+                  <li><span class="check-icon">✓</span><span><strong>Open Standard Formats:</strong> Multi-sheet EPA CEDRI .xlsx workbooks plus .csv, .xlsx, and .json master registers.</span></li>
+                  <li><span class="check-icon">✓</span><span><strong>All Files &amp; Media Included:</strong> Optical/IR photos, IR videos, LDAR site plans, and observation path PDFs packaged in .zip.</span></li>
+                </ul>
+                <ul class="check-list" style="margin-top:0;">
+                  <li><span class="check-icon">✓</span><span><strong>90-Day Retrieval Window:</strong> Full time to download and verify every record after contract end.</span></li>
+                  <li><span class="check-icon">✓</span><span><strong>Certified Deletion:</strong> Secure production deletion within 30 days after Camino confirms receipt.</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SLIDE 6: GO-LIVE SCHEDULE & TODAY'S CALL CHECKLIST -->
+        <div class="slide view-hidden" data-slide="6">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">Go-Live Schedule · January 1, 2027</span>
+              <h2>3-Week Launch Plan &amp; Today’s 2 Quick Decisions</h2>
+              <p>Click any milestone below to see exact deliverables and owners, plus the 2 quick items to confirm on today’s call.</p>
+            </div>
+            <button class="btn" onclick="window.print()">Print / Save PDF</button>
+          </div>
+          <div class="detail-body">
+            <!-- Today's 2 Quick Decisions Strip -->
+            <div class="subcard" style="border-color:var(--brand);background:var(--brand-soft);margin-bottom:18px;">
+              <h3 style="margin-bottom:8px;">2 Quick Items to Confirm on Today’s Call</h3>
+              <div class="grid-2">
+                <div style="font-size:13px;"><strong>1. Active Sites &amp; Full Exports:</strong> Confirm whether any Wyoming, Texas, Colorado, or New Mexico pads are active for 2027, and who on Camino’s team can send over the full exported history spreadsheets.</div>
+                <div style="font-size:13px;"><strong>2. Billing Path:</strong> Confirm whether the annual Baber Purchase Order route (fastest path for Jan 1) or a Direct SaaS Agreement works best for Camino’s accounting and IT teams.</div>
+              </div>
+            </div>
+
+            <div class="timeline-track">
+              <button class="t-node active" onclick="selectMilestone(0, this)"><div class="t-date">Dec 10–15</div><div class="t-title">1. Scope &amp; PO</div></button>
+              <button class="t-node" onclick="selectMilestone(1, this)"><div class="t-date">Dec 16–22</div><div class="t-title">2. Data QA</div></button>
+              <button class="t-node" onclick="selectMilestone(2, this)"><div class="t-date">Dec 23–30</div><div class="t-title">3. Users &amp; Training</div></button>
+              <button class="t-node" onclick="selectMilestone(3, this)"><div class="t-date">Jan 1, 2027</div><div class="t-title">4. Go-Live</div></button>
+            </div>
+
+            <div class="subcard" id="milestone-detail" style="margin-bottom:18px;"></div>
+
+            <!-- Embedded Pre-Jan 1 Follow-Up Reminders inside Go-Live Schedule -->
+            <div class="subcard" style="border-color:var(--amber);background:var(--amber-soft);margin-bottom:18px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+                <h3 style="margin:0;">Pre-January 1st Launch &amp; Data Follow-Up Reminders</h3>
+                <span style="font-size:12px;font-weight:700;color:var(--muted);" id="chk-count-inline">0 of 7 completed</span>
+              </div>
+              <div id="checklist-items-slide" class="grid-2" style="gap:10px;"></div>
+            </div>
+
+            <div class="grid-3">
+              <div class="subcard"><div class="metric-val brand" style="font-size:21px;">99.9% Uptime</div><h3 style="margin-top:6px;">Reliability &amp; Backups</h3><p>Weekly off-peak maintenance (Wed 10 p.m.–2 a.m. CT) with 48-hr notice of changes, plus automated daily cloud backups.</p></div>
+              <div class="subcard"><div class="metric-val emerald" style="font-size:21px;">3 hrs/mo + 4 Trainings</div><h3 style="margin-top:6px;">Support &amp; Training</h3><p>M–F 8–5 CT help desk + 4 live web trainings/yr included. Extra platform support $80/hr; field/consulting at Baber–Camino rates.</p></div>
+              <div class="subcard"><div class="metric-val" style="font-size:21px;">No Auto-Renew</div><h3 style="margin-top:6px;">Manual Annual Renewal</h3><p>Initial 12-month term (Jan 1 – Dec 31, 2027). Renews only when Camino approves the December quote and issues a new PO.</p></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+  </main>
+
+  <div class="dock-wrap view-hidden" id="dock-wrap">
+    <nav class="dock" aria-label="Navigation">
+      <button class="btn btn-sm" onclick="showOverview()">Full View</button>
+      <div class="dock-dots" id="dock-dots"></div>
+      <span class="dock-label" id="dock-label"></span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-sm" id="btn-prev" onclick="stepSlide(-1)">← Back</button>
+        <button class="btn btn-primary btn-sm" id="btn-next" onclick="stepSlide(1)">Next →</button>
+      </div>
+    </nav>
+  </div>
+
+  <script>
+    const SLIDE_META = [
+      { id: 0, short: 'How It Works' },
+      { id: 1, short: 'Live Data Snapshot' },
+      { id: 2, short: 'Compliance Engine' },
+      { id: 3, short: 'Alert Timeline' },
+      { id: 4, short: 'Annual Pricing' },
+      { id: 5, short: 'IT & Data Control' },
+      { id: 6, short: 'Jan 1 Schedule' },
+    ];
+
+    const ALERT_TIMELINE_STAGES = [
+      {
+        badge: 'Day 0 · Initial Production (IP) Date',
+        title: 'New Well Comes Online → Quad O-b Site Plan & Observation Path',
+        rule: 'EPA 40 CFR 60.5397b(b)–(d) · Applies to well pads built or modified after December 6, 2022',
+        plainExplain: 'As soon as an Initial Production (IP) Date is entered on a new well pad, Survey Route automatically flags that pad for its required Quad O-b Fugitive Emissions Site Plan and Observation Walking Path PDF—and starts the 90-day initial survey countdown without anyone having to set a timer manually.',
+        triggers: ['30 days before initial due', '14 days before', '7 days before', '1 day before', 'Due day', 'Every 14 days until uploaded'],
+        bullets: [
+          'Pulls existing site diagrams straight from your SPCC plan so you never draw from scratch',
+          'Generates the numbered Quad O-b Observation Walking Path PDF inside Survey Route',
+          'Alerts stop automatically the moment the Site Plan and Walking Path are marked complete'
+        ],
+        emailBadge: 'Quad O-b Site Plan Needed',
+        emailBadgeBg: '#fef3c7',
+        emailBadgeColor: '#92400e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'Missing Quad O-b LDAR Site Plan & Observation Path — Salt Plains 1WXH; Gloss Mountain 1MXH',
+        emailBody: 'Salt Plains 1WXH; Gloss Mountain 1MXH (Initial Production Date: Oct 3, 2026) is subject to EPA NSPS Quad O-b and requires a completed LDAR Site Plan and Observation Walking Path ahead of its Jan 1, 2027 initial survey.',
+        emailRows: [
+          ['Facility', 'Salt Plains 1WXH; Gloss Mountain 1MXH'],
+          ['State & Rule', 'OK · EPA 40 CFR 60.5397b(b)–(d)'],
+          ['Initial Production (IP) Date', 'Oct 3, 2026'],
+          ['Action Needed', 'Upload Site Plan & Walking Path PDF']
+        ],
+        emailCta: 'Open Facility Site Plan & Path Tab →'
+      },
+      {
+        badge: 'Within 90 Days of Initial Production Date',
+        title: 'First 90-Day Startup Leak Survey (Optical Gas Imaging Camera)',
+        rule: 'EPA 40 CFR 60.5397b(f)(1) · Initial monitoring within 90 days of startup of production',
+        plainExplain: 'Under federal Quad O-b rules, every new or modified well pad must receive its first Optical Gas Imaging (OGI) camera leak survey within 90 days of its Initial Production (IP) Date. Survey Route calculates that exact 90-day deadline automatically and sends early reminders starting 45 days out.',
+        triggers: ['45 days before', '30 days before', '14 days before', '7 days before', '3 days before', '1 day before', 'Day 90 due date', 'Weekly if overdue'],
+        bullets: [
+          'Live Camino examples already scheduled: Salt Plains (Oct 3 IP → due Jan 1, 2027) and Roberts 3–5 (Nov 10 IP → due Feb 8, 2027)',
+          'Bar K 1UMXH, 2UMXH will start its 90-day clock automatically once first production is entered',
+          'Completing the initial survey automatically launches both the 90-day camera clock and 60-day walk-around clock'
+        ],
+        emailBadge: 'Initial 90-Day Startup Survey',
+        emailBadgeBg: '#ccfbf1',
+        emailBadgeColor: '#0f766e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'Initial 90-Day Startup Survey (14 days remaining) — Salt Plains 1WXH; Gloss Mountain 1MXH',
+        emailBody: 'New facility Salt Plains 1WXH; Gloss Mountain 1MXH (startup Oct 3, 2026) requires its initial 90-day Optical Gas Imaging (OGI) leak survey by Jan 1, 2027 under EPA NSPS Quad O-b.',
+        emailRows: [
+          ['Facility', 'Salt Plains 1WXH; Gloss Mountain 1MXH'],
+          ['Requirement', 'Initial 90-Day Startup Survey (OGI)'],
+          ['Hard Due Date', 'Jan 1, 2027'],
+          ['Countdown', '14 days remaining']
+        ],
+        emailCta: 'Open Pad Schedule & Route Planner →'
+      },
+      {
+        badge: 'Every 60 Days · Independent Walk-Around Clock',
+        title: 'Bi-Monthly Audio, Visual, and Olfactory (AVO) Walk-Around Inspection',
+        rule: 'EPA 40 CFR 60.5397b(g)(1)(iv) · Every 60 days on Quad O-b pads (30 days in New Mexico OCD)',
+        plainExplain: 'Quad O-b well sites with major production equipment require an Audio, Visual, and Olfactory (AVO) walk-around—checking thief hatches, tank seals, and fittings—every 60 days. Survey Route runs this 60-day timer completely separate from your 90-day camera timer so logging a walk-around never hides an upcoming camera deadline.',
+        triggers: ['14 days before', '7 days before', '3 days before', '1 day before', 'Day 60 due date', '1 day & weekly if overdue'],
+        bullets: [
+          'Separate database clock prevents a 60-day walk-around from accidentally resetting a 90-day camera due date',
+          'Full-pad Optical Gas Imaging camera visits automatically satisfy that window’s walk-around check',
+          'Supports 30-day monthly walk-arounds automatically if Camino activates New Mexico or Colorado pads'
+        ],
+        emailBadge: '60-Day AVO Walk-Around Due',
+        emailBadgeBg: '#ccfbf1',
+        emailBadgeColor: '#0f766e',
+        emailCtaColor: '#0d9488',
+        emailSubject: '60-Day AVO Walk-Around Reminder (7 days remaining) — Bennett 1MXH, 2WXH',
+        emailBody: 'The bi-monthly Audio, Visual, and Olfactory (AVO) walk-around inspection (thief hatches, tank seals, and audible/visual check) for Bennett 1MXH, 2WXH is due on Jan 23, 2027.',
+        emailRows: [
+          ['Facility', 'Bennett 1MXH, 2WXH'],
+          ['Inspection Type', '60-Day Bi-Monthly AVO Walk-Around'],
+          ['Walk-Around Due Date', 'Jan 23, 2027 (7 days remaining)'],
+          ['90-Day Camera Clock', 'Tracked Separately (Untouched)']
+        ],
+        emailCta: 'Log Walk-Around Inspection →'
+      },
+      {
+        badge: 'Every 90 or 180 Days + Daily Camera QA',
+        title: 'Routine Optical Gas Imaging (OGI) Camera Surveys & Daily Camera Verification',
+        rule: 'Quad O-b (Every 90 Days, min 60d apart) · Quad O-a (Every 180 Days) · Appendix K Daily QA',
+        plainExplain: 'Tracks every quarterly (90-day) Quad O-b pad, semi-annual (180-day) Quad O-a pad, and any split sub-facility equipment schedules (such as monthly compressors). Also alerts immediately if an Optical Gas Imaging survey is saved without verifying the mandatory Daily Camera Quality Assurance check.',
+        triggers: ['30 days before', '14 days before', '7 days before', '1 day before', 'Due day', 'Same-day alert if Daily Camera QA unchecked'],
+        bullets: [
+          'Built-in spacing guard warns inspectors if a routine survey is started before the earliest allowed compliance window',
+          'Auto-captures local GPS temperature, wind speed, gusts, and sky conditions on every field log',
+          'Flags any unverified Daily Camera QA check on Days 0, 1, 3, and 7 so audit logs stay spotless'
+        ],
+        emailBadge: 'LDAR OGI Survey Due',
+        emailBadgeBg: '#ccfbf1',
+        emailBadgeColor: '#0f766e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'LDAR OGI Survey Reminder (14 days remaining) — Cowboys 1WXH | Pokes 1MXH',
+        emailBody: 'The scheduled quarterly Optical Gas Imaging (OGI) camera survey for Cowboys 1WXH | Pokes 1MXH is due on Jan 14, 2027 (14 days remaining).',
+        emailRows: [
+          ['Facility', 'Cowboys 1WXH | Pokes 1MXH'],
+          ['Monitoring Cadence', 'Quarterly OGI Camera (90-Day)'],
+          ['Compliance Window', 'Open Now → Hard Due Jan 14, 2027'],
+          ['Daily Camera QA Guard', 'Active on Field Sign-Off']
+        ],
+        emailCta: 'Open LDAR Schedule & Build Route →'
+      },
+      {
+        badge: 'When a Leak Is Found · 3 Linked Repair Clocks',
+        title: 'First Attempt (15d) → Final Repair (30d) → Verification Re-Check (15d) & Delay of Repair',
+        rule: 'EPA 40 CFR 60.5397b(h) & State Rules · Strictest applicable rule governs automatically',
+        plainExplain: 'The moment a leak is tagged in the field, Survey Route calculates 3 linked deadlines using the strictest rule on that pad: First Attempt at Repair (15 days in OK / 5 days in TX, CO, NM), Final Repair (30 days / 15 days), and Re-Monitor Verification (15 days after repair)—plus Delay of Repair admin approval and shutdown alerts.',
+        triggers: ['7 days before', '5 days before', '3 days before', '1 day before', 'Deadline day', 'Daily alerts if First Attempt or DOR Sign-Off overdue'],
+        bullets: [
+          'Stores optical photo, infrared photo, and infrared video right on the component leak tag',
+          'Alerts administrators before the 30-day repair deadline if a Delay of Repair request is waiting for sign-off',
+          'Tracks Delay of Repair extended deadlines to the next planned shutdown or 2-year federal maximum'
+        ],
+        emailBadge: 'LDAR Leak Repair Deadline',
+        emailBadgeBg: '#fef3c7',
+        emailBadgeColor: '#92400e',
+        emailCtaColor: '#d97706',
+        emailSubject: 'First Attempt at Repair (3 days remaining): Leak TAG-104 at Rhonda 1MXH',
+        emailBody: 'Leak TAG-104 (Thief Hatch / Tank Vent · Oil Tank #2) at Rhonda 1MXH requires a documented First Attempt at Repair by Jan 29, 2027 (3 days remaining).',
+        emailRows: [
+          ['Facility & Component', 'Rhonda 1MXH · Thief Hatch (TAG-104)'],
+          ['Governing Rule', 'EPA NSPS OOOOb + OK OAC 252:100'],
+          ['Current Milestone', 'First Attempt at Repair (15-Day Rule)'],
+          ['Hard Deadline', 'Jan 29, 2027 (3 days remaining)']
+        ],
+        emailCta: 'Log Repair Attempt or Request DOR →'
+      },
+      {
+        badge: '30 Days Before Expiration · Equipment & Training',
+        title: 'Optical Gas Imaging Cameras, Calibration Gas & Inspector Certifications',
+        rule: 'EPA 40 CFR 60.5397b / Method 21 · Prevents invalidated surveys from expired gear or certs',
+        plainExplain: 'Tracks calibration and certification expiration dates for FLIR Optical Gas Imaging cameras, Method 21 analyzers, calibration gas cylinders, and individual field inspector certifications—sending advance alerts a full month before anything expires.',
+        triggers: ['30 days before', '14 days before', '7 days before', '1 day before', 'Expiration day', '1 day & weekly if expired'],
+        bullets: [
+          'Centralized equipment & inspector certification register inside LDAR Overview → Certifications',
+          'Pre-populates verified camera serial numbers and operating envelopes into daily field logs',
+          'Exports a complete Equipment & QA Audit Log in 1 click during agency inspections'
+        ],
+        emailBadge: 'LDAR Certification Expiring',
+        emailBadgeBg: '#fef3c7',
+        emailBadgeColor: '#92400e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'LDAR Equipment/Cert Expiring (14 days remaining): FLIR GF320 #SN-44810',
+        emailBody: 'Optical Gas Imaging Camera FLIR GF320 #SN-44810 (assigned to Field Team 1) expires on Mar 15, 2027 (14 days remaining).',
+        emailRows: [
+          ['Equipment / Credential', 'FLIR GF320 #SN-44810'],
+          ['Category', 'Optical Gas Imaging Camera Calibration'],
+          ['Expiration Date', 'Mar 15, 2027'],
+          ['Status', '14 days remaining']
+        ],
+        emailCta: 'Open Certifications Register →'
+      },
+      {
+        badge: 'Annual EPA Filings · 60-Day Advance Countdown',
+        title: 'Annual EPA Subpart W (Mar 31), Quad O-b CEDRI (Aug 4) & Quad O-a CEDRI (Oct 30)',
+        rule: '40 CFR 98.236 (Mar 31) · 40 CFR 60.5420b (Aug 4) · 40 CFR 60.5420a (Oct 30)',
+        plainExplain: 'Sends 60-day advance filing countdowns ahead of all 3 annual federal reporting deadlines. One click in LDAR Reports builds your pre-formatted multi-sheet Excel workbooks—automatically including any surveys conducted on pads before they were sold during that reporting period.',
+        triggers: ['60 days before', '30 days before', '14 days before', '7 days before', '3 days before', '1 day before', 'Filing deadline day'],
+        bullets: [
+          'March 31: EPA Subpart W Greenhouse Gas Calendar-Year Fugitive Emissions Report (Jan 1 – Dec 31)',
+          'August 4: EPA NSPS Quad O-b Annual CEDRI Report (90 days after May 7 – May 6 compliance period)',
+          'October 30: EPA NSPS Quad O-a Annual CEDRI Report (90 days after Aug 2 – Aug 1 compliance period)'
+        ],
+        emailBadge: 'EPA Annual Filing Reminder',
+        emailBadgeBg: '#dbeafe',
+        emailBadgeColor: '#1e40af',
+        emailCtaColor: '#2563eb',
+        emailSubject: 'EPA NSPS OOOOb Annual CEDRI Report Due Aug 4, 2027 (30 days remaining)',
+        emailBody: 'EPA NSPS Quad O-b Annual CEDRI Report covering May 7, 2026 – May 6, 2027 (15 applicable Camino facilities) is due via EPA CDX / CEDRI on Aug 4, 2027. Export the pre-formatted workbook from LDAR Reports.',
+        emailRows: [
+          ['Annual Filing', 'EPA NSPS Quad O-b Annual CEDRI Report'],
+          ['Portal & Citation', 'EPA CDX / CEDRI (40 CFR 60.5420b)'],
+          ['Compliance Period', 'May 7, 2026 – May 6, 2027'],
+          ['Filing Deadline', 'Aug 4, 2027 (30 days remaining)']
+        ],
+        emailCta: 'Download CEDRI .xlsx Workbook →'
+      }
+    ];
+
+    const HISTORY_DATA = [
+      { yr: "'17", ogi: 3, avo: 0 },
+      { yr: "'18", ogi: 23, avo: 0 },
+      { yr: "'19", ogi: 118, avo: 0 },
+      { yr: "'20", ogi: 121, avo: 0 },
+      { yr: "'21", ogi: 185, avo: 0 },
+      { yr: "'22", ogi: 213, avo: 0 },
+      { yr: "'23", ogi: 218, avo: 9 },
+      { yr: "'24", ogi: 311, avo: 124 },
+      { yr: "'25", ogi: 480, avo: 224 },
+      { yr: "'26", ogi: 276, avo: 186 }
+    ];
+
+    const REG_DATA = {
+      oooob: { title: 'EPA 40 CFR Part 60 Subpart OOOOb', badge: '15 Active Camino OK Pads', summary: 'Full tracking for new & modified well sites with major production equipment—covering both quarterly OGI camera surveys and bimonthly AVO inspections.', bullets: ['Automatic 90-day initial monitoring clock from startup / IP date', 'Quarterly OGI + Bimonthly AVO schedules tracked independently per facility', 'Built-in LDAR Site Plan storage + annotated Observation Path PDF builder', '5-day first-attempt repair, 30-day final repair, re-monitoring, & Delay of Repair workflows', '1-click multi-sheet EPA CEDRI Annual Workbook (.xlsx) for May 7 – May 6 period'] },
+      ooooa: { title: 'EPA 40 CFR Part 60 Subpart OOOOa', badge: '9 Active Camino OK Pads', summary: 'Semi-annual OGI fugitive emissions monitoring, repair tracking, and annual federal compliance reporting.', bullets: ['Semi-annual OGI scheduling with automated due-date & overdue alerts', '30-day repair & 30-day confirmation re-monitoring tracking', 'Seamless linkage when legacy OOOOa sites transition into OOOOb', '1-click EPA CEDRI Annual Workbook (.xlsx) for Aug 2 – Aug 1 period'] },
+      subpartw: { title: 'EPA 40 CFR Part 98 Subpart W (GHG Reporting)', badge: 'CO₂e Quantification', summary: 'Automated fugitive emissions calculations using Subpart W factors and survey counts.', bullets: ['Estimated leak rate (scfh) and annualized metric tons CO₂e/yr per component', 'Component-level leak & survey summaries exportable straight to Excel', 'Dedicated Subpart W annual calendar-year workbook export'] },
+      ok: { title: 'Oklahoma — OK OAC 252:100 + Federal NSPS', badge: '25 Active · Ready for Full Import', summary: 'Camino’s primary active basin in Grady County is already synced with SPCC plans and ready to receive Camino’s complete exported history.', bullets: ['Facility-level Oklahoma state & federal rules applied across all 25 active pads', 'Shared coordinates, county records, and SPCC site plans—zero duplicate entry', 'Ready for immediate Q1 2027 OGI and bimonthly AVO field routing'] },
+      tx: { title: 'Texas — TX 30 TAC 115 + Federal NSPS', badge: 'Built-In State Profile', summary: 'Built-in Texas regulatory profile ready for immediate activation from Camino-supplied exports if Camino operates active Texas assets.', bullets: ['Supports TX 30 TAC 115 state VOC rules alongside federal OOOOa / OOOOb', 'Region & per-user state filters keep Texas dashboards cleanly separated or rolled up', 'Fast onboarding via standard Camino spreadsheet exports'] },
+      wy: { title: 'Wyoming — WY Chapter 6 + Federal NSPS', badge: 'Built-In State Profile', summary: 'Native Wyoming DEQ Chapter 6 support covering both Wyoming-North and Wyoming-South regions.', bullets: ['Supports WY Chapter 6 permitting & leak repair timelines alongside federal NSPS', 'Per-user state controls let Wyoming teams see only Wyoming LDAR sites', 'Fast onboarding of active or historical Wyoming pads via standard Camino spreadsheet exports'] },
+      co: { title: 'Colorado — CDPHE Regulation No. 7', badge: 'Built-In State Profile', summary: 'Pre-configured for Colorado Regulation 7 inspection cadences and strict repair deadlines.', bullets: ['Configurable semi-annual, quarterly, or monthly Reg 7 schedules', '5-day first-attempt and 30-day final repair alerts', 'Complete optical/IR photo, IR video, and equipment QA audit trails'] },
+      nm: { title: 'New Mexico — NMED 20.2.50 NMAC & OCD Rule 27', badge: 'Built-In State Profiles', summary: 'Pre-configured for New Mexico’s Ozone Precursor Rule (20.2.50 NMAC) and OCD Rule 27.', bullets: ['Tracks NMED Part 50 and OCD Rule 27 independently or paired with federal NSPS', 'Component-level leak tagging, repair attempts, and confirmation readings', 'Audit-ready logs exportable in .xlsx, .csv, and .html'] }
+    };
+
+    const MILESTONES = [
+      { title: 'Step 1: Scope Confirmation & Annual PO (Dec 10–15, 2026)', owner: 'Camino + Baber', bullets: ['Confirm 2027 Active Facility count (25 Oklahoma pads + any active out-of-state pads)', 'Camino IT & Legal review of Data Ownership, Bulk Export & Exit Protection terms', 'Execute Agreement and issue single annual Baber Purchase Order (Net 30)'] },
+      { title: 'Step 2: Full History Import & Schedule Verification (Dec 16–22, 2026)', owner: 'Baber + Camino Environmental', bullets: ['Import Camino-exported facility roster, full OGI/AVO survey history, leak logs, and site plans/media', 'Verify 2027 Q1/Q2 due-date calendar across all active pads (Salt Plains & Roberts 3–5 tracking 90-day initial Quad O-b windows; Bar K staged for first production; Monty 1XH shut-in & paused)', 'Import any confirmed out-of-state active facility rosters (if applicable)'] },
+      { title: 'Step 3: User Setup & Live Training (Dec 23–30, 2026)', owner: 'Baber + Camino Team', bullets: ['Invite unlimited Camino admins, compliance managers, and operators with role permissions', 'Configure automated email & in-app deadline alerts for survey windows and open leaks', 'Run Session 1 of 4 live web trainings (dashboard, mobile OGI/AVO entry, CEDRI exports)'] },
+      { title: 'Step 4: Production Go-Live (January 1, 2027)', owner: 'Joint Launch', bullets: ['Go live on Survey Route for all 2027 OGI and AVO compliance tracking', 'Full Camino-exported history immediately searchable for audits and 2026/2027 EPA CEDRI reports', 'Ongoing M–F 8–5 CT help desk support (3 hrs/mo included) + 3 remaining annual trainings'] }
+    ];
+
+    const REMINDERS = [
+      { id: 'r1', clientVisible: true, tag: 'Data Rule', title: 'Client-Supplied Exports Only (Out-of-State Data)', desc: 'If Camino adds WY/TX/CO/NM sites, Camino staff exports & emails standard .xlsx/.csv files directly from their own records (no third-party portal access by contractor).' },
+      { id: 'r2', clientVisible: false, tag: 'App Prep', title: 'Dual OGI/AVO Clocks, 11 Automated Alerts & Full LDAR Backup Live', desc: 'Independent 90d OGI + 60d AVO timers, all 11 daily compliance notifications, and full ldar_* JSON/ZIP backup in DataBackup.tsx are built and deployed.' },
+      { id: 'r3', clientVisible: false, tag: 'Internal Legal', title: 'Sign BEAR DATA LLC ↔ Baber Platform Agreement', desc: 'Execute Software Platform Authorization Agreement (Scott Baber, Sheila Baber, Israel Hindman) alongside Camino contract.' },
+      { id: 'r4', clientVisible: true, tag: 'Camino PO', title: 'Confirm Final 2027 Active Site Count & Execute Agreement / PO', desc: 'Confirm 25 OK sites + any active non-OK pads, finalize contract signature, and issue 2027 Annual PO.' },
+      { id: 'r5', clientVisible: true, tag: 'Data Import', title: 'Load Camino-Exported Full History & Confirm New Pad Dates', desc: 'Import full exported survey/leak history from Camino; verify Bar K 1UMXH / 2UMXH first-production date once online (Salt Plains & Roberts 3–5 already tracking 90-day clocks; Monty 1XH shut-in).' },
+      { id: 'r6', clientVisible: false, tag: 'Deploy', title: 'Deploy Cleaned UI Build to survey-route.com', desc: 'Push latest Survey Route build to Netlify and verify full-account archive & LDAR reports in production.' },
+      { id: 'r7', clientVisible: true, tag: 'Onboarding', title: 'Provision Camino Users, Alerts & Run Session 1 Training (Dec 23–30)', desc: 'Invite Camino team, verify Q1 2027 email/in-app due alerts (11 sites due Jan 2027), and complete live training before Jan 1.' }
+    ];
+    const CHK_KEY = 'sr_camino_pre_jan1_checks_v1';
+    let checkedMap = {};
+    try { checkedMap = JSON.parse(localStorage.getItem(CHK_KEY) || '{}') || {}; } catch { checkedMap = {}; }
+
+    function toggleCheckItem(id) {
+      checkedMap[id] = !checkedMap[id];
+      try { localStorage.setItem(CHK_KEY, JSON.stringify(checkedMap)); } catch {}
+      renderChecklists();
+    }
+
+    function toggleChecklist(force) {
+      const el = document.getElementById('checklist-banner');
+      const show = typeof force === 'boolean' ? force : el.classList.contains('view-hidden');
+      el.classList.toggle('view-hidden', !show);
+      if (show) window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function renderChecklists() {
+      const done = REMINDERS.filter(r => checkedMap[r.id]).length;
+      document.getElementById('chk-count').textContent = `${done}/${REMINDERS.length}`;
+      const clientList = REMINDERS.filter(r => r.clientVisible);
+      const clientDone = clientList.filter(r => checkedMap[r.id]).length;
+      const inlineCnt = document.getElementById('chk-count-inline');
+      if (inlineCnt) inlineCnt.textContent = `${clientDone} of ${clientList.length} joint action items completed`;
+
+      const buildItem = (r) => {
+        const isDone = !!checkedMap[r.id];
+        return `<label style="display:flex;align-items:flex-start;gap:10px;padding:11px 12px;border-radius:12px;border:1px solid var(--border);background:var(--surface);cursor:pointer;font-size:12.5px;${isDone ? 'opacity:0.65;' : ''}">
+          <input type="checkbox" ${isDone ? 'checked' : ''} onchange="toggleCheckItem('${r.id}')" style="margin-top:3px;accent-color:var(--brand);cursor:pointer;" />
+          <div style="min-width:0;">
+            <div style="font-weight:700;color:var(--text);${isDone ? 'text-decoration:line-through;' : ''}">
+              <span class="chip brand" style="font-size:10px;padding:1px 6px;margin-right:6px;text-transform:uppercase;">${r.tag}</span>${r.title}
+            </div>
+            <div style="color:var(--muted);margin-top:3px;font-size:12px;line-height:1.4;">${r.desc}</div>
+          </div>
+        </label>`;
+      };
+
+      const topEl = document.getElementById('checklist-items-top');
+      const slideEl = document.getElementById('checklist-items-slide');
+      if (topEl) topEl.innerHTML = REMINDERS.map(buildItem).join('');
+      if (slideEl) slideEl.innerHTML = clientList.map(buildItem).join('');
+    }
+
+    let currentSlide = null;
+    let extraBasins = 0;
+    let offerMode = 'contractor';
+    let activeMilestoneIdx = 0;
+    let activeAlertStageIdx = 0;
+
+    function init() {
+      // Build dock dots
+      const dotsEl = document.getElementById('dock-dots');
+      SLIDE_META.forEach((m, idx) => {
+        const b = document.createElement('button');
+        b.className = 'dock-dot';
+        b.title = m.short;
+        b.onclick = () => openSection(idx);
+        dotsEl.appendChild(b);
+      });
+
+      // Build 10-year stacked bar chart
+      const chartEl = document.getElementById('history-chart');
+      const maxVal = 704;
+      chartEl.innerHTML = HISTORY_DATA.map(d => {
+        const tot = d.ogi + d.avo;
+        const ogiH = Math.max(2, Math.round((d.ogi / maxVal) * 104));
+        const avoH = d.avo > 0 ? Math.max(3, Math.round((d.avo / maxVal) * 104)) : 0;
+        return `
+          <div class="bar-col" title="${d.yr}: ${d.ogi} OGI + ${d.avo} AVO = ${tot} total">
+            <div class="bar-num">${tot}</div>
+            <div class="bar-stack">
+              ${avoH > 0 ? `<div style="height:${avoH}px;background:var(--emerald);"></div>` : ''}
+              <div style="height:${ogiH}px;background:var(--brand);"></div>
+            </div>
+            <div class="bar-yr">${d.yr}</div>
+          </div>`;
+      }).join('');
+
+      selectReg('oooob', document.querySelector('#reg-pills .reg-pill'));
+      selectAlertStage(0, document.querySelector('#alert-tl-rail .alert-tl-node'));
+      selectMilestone(0, document.querySelector('.timeline-track .t-node'));
+      updatePricing();
+      renderChecklists();
+
+      document.addEventListener('keydown', (e) => {
+        if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+        if (e.key === 'Escape' && currentSlide !== null) showOverview();
+        else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          if (currentSlide === null) openSection(0);
+          else if (currentSlide < SLIDE_META.length - 1) stepSlide(1);
+          else showOverview();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          if (currentSlide === null) openSection(SLIDE_META.length - 1);
+          else if (currentSlide > 0) stepSlide(-1);
+          else showOverview();
+        } else if (e.key >= '1' && e.key <= '7') openSection(parseInt(e.key, 10) - 1);
+      });
+    }
+
+    function openCompareView() {
+      document.getElementById('compare-banner').classList.remove('view-hidden');
+      updateModeButtons('compare');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    function hideCompareBanner() {
+      document.getElementById('compare-banner').classList.add('view-hidden');
+      updateModeButtons(offerMode);
+    }
+    function updateModeButtons(active) {
+      document.getElementById('mode-contractor').classList.toggle('active', active === 'contractor');
+      document.getElementById('mode-compare').classList.toggle('active', active === 'compare');
+      document.getElementById('mode-saas').classList.toggle('active', active === 'saas');
+    }
+    function setOfferMode(mode, suppressBanner = false) {
+      offerMode = mode;
+      const isSaas = mode === 'saas';
+      updateModeButtons(mode);
+      const banner = document.getElementById('compare-banner');
+      if (isSaas && !suppressBanner) {
+        banner.classList.remove('view-hidden');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (!isSaas) banner.classList.add('view-hidden');
+
+      document.getElementById('hdr-sub').textContent = isSaas
+        ? '2027 LDAR Software-as-a-Service (SaaS) Agreement · Target Go-Live: Jan 1, 2027'
+        : '2027 LDAR Working Brief · Baber Contractor PO · Target Go-Live: Jan 1, 2027';
+      document.getElementById('hero-eyebrow').textContent = isSaas
+        ? '2027 Direct Software-as-a-Service (SaaS) Agreement · Target Go-Live: Jan 1, 2027'
+        : '2027 LDAR Working Brief · Target Go-Live: Jan 1, 2027';
+      document.getElementById('hero-title').textContent = isSaas
+        ? 'Camino LDAR Software-as-a-Service (SaaS) Agreement & 2027 Plan'
+        : 'Camino LDAR Program Review & 2027 Transition Plan';
+      document.getElementById('hero-desc').textContent = isSaas
+        ? 'Direct annual Software-as-a-Service license for Camino Natural Resources—completely independent of field-service contracts, ready for Camino’s full exported history and full admin control.'
+        : 'Live Oklahoma facility counts, partial history preview, Camino export onboarding plan, multi-state coverage, annual PO fee structure, and IT data-control terms for Camino Natural Resources.';
+      document.getElementById('hero-price-sub').textContent = isSaas
+        ? 'Direct Annual SaaS License (up to 25 active sites)'
+        : 'Annual Baber PO (up to 25 active sites)';
+
+      document.getElementById('c0-title').textContent = isSaas ? 'Direct SaaS License Setup' : 'Baber + Survey Route Setup';
+      document.getElementById('c0-desc').textContent = isSaas
+        ? 'Direct annual Software-as-a-Service agreement with Camino holding primary workspace ownership from Day 1.'
+        : 'How LDAR runs alongside Camino’s existing SPCC workspace under one annual Baber PO—with built-in direct SaaS exit protection.';
+      document.getElementById('c0-chip1').textContent = isSaas ? 'Direct SaaS' : '1 Annual PO';
+      document.getElementById('svg-path1').textContent = isSaas ? 'Camino Licenses Survey Route Directly' : 'Baber Tracks LDAR via 1 Annual PO';
+
+      document.getElementById('s0-p1-tag').textContent = isSaas ? 'Direct SaaS Path' : 'Existing Vendor Path';
+      document.getElementById('s0-p1-title').textContent = isSaas ? 'Direct Annual SaaS License' : 'One Annual Baber PO';
+      document.getElementById('s0-p1-desc').textContent = isSaas
+        ? 'Standard annual Software-as-a-Service agreement billed directly via annual PO (Net 30), completely independent of field-service contracts.'
+        : 'Billed once per year through Baber on Net 30 terms—so Camino avoids opening a new SaaS vendor account or managing monthly software charges.';
+
+      document.getElementById('s3-title').textContent = isSaas ? 'Direct Annual SaaS Subscription Pricing' : 'Simple Annual PO Pricing That Scales With Camino';
+      document.getElementById('quote-hdr').textContent = isSaas ? 'Annual SaaS Subscription Total' : 'Annual Baber PO Total';
+      document.getElementById('s4-b1-title').textContent = isSaas ? 'Direct Annual SaaS PO' : 'Baber Annual PO';
+      document.getElementById('s4-b1-desc').textContent = isSaas
+        ? 'Direct annual Software-as-a-Service license billed via annual Purchase Order (Net 30)—independent of field contracts.'
+        : 'Invoiced once per year through Baber on Net 30 terms. No monthly SaaS bills, no corporate card on file, and no new vendor setup.';
+      document.getElementById('s4-optA-title').textContent = isSaas
+        ? 'Direct Ownership From Day 1 (Contractor-Independent)'
+        : 'Option A: Step Directly Into Standalone Direct SaaS (Zero Downtime)';
+      document.getElementById('s4-optA-intro').textContent = isSaas
+        ? 'Under a Direct SaaS Agreement, Camino holds full primary workspace ownership from Day 1 with zero contractor dependency:'
+        : 'If Camino ever moves LDAR in-house or hires another contractor, Baber is removed from your account and Camino continues live under a Direct SaaS Agreement:';
+
+      MILESTONES[0].bullets[2] = isSaas
+        ? 'Execute Direct Software-as-a-Service (SaaS) Agreement and issue annual Purchase Order (Net 30)'
+        : 'Execute Agreement and issue single annual Baber Purchase Order (Net 30)';
+      selectMilestone(activeMilestoneIdx, document.querySelectorAll('.timeline-track .t-node')[activeMilestoneIdx]);
+      updatePricing();
+    }
+
+    function showOverview() {
+      currentSlide = null;
+      document.getElementById('detail-view').classList.add('view-hidden');
+      document.getElementById('dock-wrap').classList.add('view-hidden');
+      const ov = document.getElementById('overview-view');
+      ov.classList.remove('view-hidden', 'anim-overview');
+      void ov.offsetWidth;
+      ov.classList.add('anim-overview');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function openSection(idx) {
+      currentSlide = idx;
+      document.getElementById('overview-view').classList.add('view-hidden');
+      document.getElementById('detail-view').classList.remove('view-hidden');
+      document.getElementById('dock-wrap').classList.remove('view-hidden');
+      document.querySelectorAll('.slide').forEach((s, i) => s.classList.toggle('view-hidden', i !== idx));
+
+      const shell = document.getElementById('detail-shell');
+      shell.classList.remove('anim-zoom-in');
+      void shell.offsetWidth;
+      shell.classList.add('anim-zoom-in');
+
+      document.querySelectorAll('.dock-dot').forEach((d, i) => d.classList.toggle('active', i === idx));
+      document.getElementById('dock-label').textContent = SLIDE_META[idx].short;
+      const prevBtn = document.getElementById('btn-prev');
+      prevBtn.textContent = idx === 0 ? '← Full View' : '← Back';
+      prevBtn.onclick = idx === 0 ? showOverview : () => stepSlide(-1);
+      const nextBtn = document.getElementById('btn-next');
+      nextBtn.textContent = idx === SLIDE_META.length - 1 ? 'Full View ↺' : 'Next →';
+      nextBtn.onclick = idx === SLIDE_META.length - 1 ? showOverview : () => stepSlide(1);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function stepSlide(delta) {
+      if (currentSlide === null) { openSection(0); return; }
+      openSection(Math.max(0, Math.min(SLIDE_META.length - 1, currentSlide + delta)));
+    }
+
+    function setReadinessTab(tab, btn) {
+      btn.parentElement.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      ['active', 'history', 'archive'].forEach(t => document.getElementById('ready-' + t).classList.toggle('view-hidden', t !== tab));
+    }
+
+    function selectReg(key, btn) {
+      document.querySelectorAll('#reg-pills .reg-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      const d = REG_DATA[key];
+      document.getElementById('reg-detail-box').innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;font-size:17px;">${d.title}</h3>
+          <span class="chip brand">${d.badge}</span>
+        </div>
+        <p style="margin-bottom:10px;">${d.summary}</p>
+        <ul class="check-list">${d.bullets.map(b => `<li><span class="check-icon">✓</span><span>${b}</span></li>`).join('')}</ul>`;
+    }
+
+    function setSites(n) { document.getElementById('site-slider').value = n; updatePricing(); }
+    function setExtraBasins(n, btn) {
+      extraBasins = n;
+      btn.parentElement.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      updatePricing();
+    }
+    const fmtUSD = (n) => '$' + Math.round(n).toLocaleString('en-US');
+
+    function updatePricing() {
+      const sites = parseInt(document.getElementById('site-slider').value, 10);
+      document.getElementById('slider-readout').textContent = sites + ' active sites';
+      document.querySelectorAll('#preset-row .preset-btn').forEach(b => b.classList.toggle('active', b.textContent.trim().startsWith(sites + ' ')));
+
+      const t1Sites = Math.min(sites, 25);
+      const t2Sites = Math.max(0, Math.min(sites, 50) - 25);
+      const t3Sites = Math.max(0, Math.min(sites, 100) - 50);
+      const t4Sites = Math.max(0, sites - 100);
+      const t1Cost = 3600, t2Cost = t2Sites * 140, t3Cost = t3Sites * 130, t4Cost = t4Sites * 115;
+      const total = t1Cost + t2Cost + t3Cost + t4Cost;
+      const eff = total / sites;
+      const buf = Math.max(5, Math.round(sites * 0.10));
+
+      const rows = [
+        { name: 'Base Tier (1–25 Active)', rate: '$3,600 flat/yr', count: t1Sites, cost: t1Cost, active: true, color: 'var(--brand)' },
+        { name: 'Tier 2 (Sites 26–50)', rate: '$140 / site / yr', count: t2Sites, cost: t2Cost, active: t2Sites > 0, color: 'var(--emerald)' },
+        { name: 'Tier 3 (Sites 51–100)', rate: '$130 / site / yr', count: t3Sites, cost: t3Cost, active: t3Sites > 0, color: 'var(--violet)' },
+        { name: 'Tier 4 (Sites 101+)', rate: '$115 / site / yr', count: t4Sites, cost: t4Cost, active: t4Sites > 0, color: 'var(--amber)' },
+      ];
+
+      document.getElementById('tier-tbody').innerHTML = rows.map(r => `
+        <tr class="${r.active ? 'tier-row-active' : ''}">
+          <td><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${r.color};margin-right:7px;"></span>${r.name}</td>
+          <td>${r.rate}</td>
+          <td style="text-align:right;">${r.count}</td>
+          <td style="text-align:right;">${fmtUSD(r.cost)}</td>
+        </tr>`).join('');
+
+      document.getElementById('tier-visual-bar').innerHTML = rows.filter(r => r.cost > 0).map(r =>
+        `<div style="width:${(r.cost / total) * 100}%;background:${r.color};height:100%;" title="${r.name}: ${fmtUSD(r.cost)}"></div>`
+      ).join('');
+      document.getElementById('eff-rate-badge').textContent = `${fmtUSD(eff)} / site / yr`;
+
+      document.getElementById('quote-annual').textContent = fmtUSD(total);
+      document.getElementById('quote-effective').textContent = offerMode === 'saas'
+        ? `Effective rate: ${fmtUSD(eff)} / active site / year · Direct SaaS · Net 30 Annual PO`
+        : `Effective rate: ${fmtUSD(eff)} / active site / year · Net 30 Annual Invoice`;
+      document.getElementById('q-sites').textContent = `${sites} active facilities`;
+      document.getElementById('q-buffer').textContent = `Up to ±${buf} sites at $0`;
+
+      const extraRow = document.getElementById('q-extra-row');
+      if (extraBasins > 0) {
+        extraRow.style.display = 'flex';
+        document.getElementById('q-extra-val').textContent = fmtUSD(extraBasins * 2000) + ' (one-time)';
+      } else extraRow.style.display = 'none';
+
+      document.getElementById('hero-price-preview').innerHTML = `${fmtUSD(total)}<span style="font-size:14px;font-weight:600;color:var(--muted)">/yr</span>`;
+      document.getElementById('card-price-val').textContent = `${fmtUSD(total)} / yr`;
+      document.getElementById('card-price-sub').textContent = `${sites} active sites · up to ±${buf} mid-year changes at $0`;
+    }
+
+    function setExitTab(opt, btn) {
+      btn.parentElement.querySelectorAll('.seg-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('exit-optionA').classList.toggle('view-hidden', opt !== 'optionA');
+      document.getElementById('exit-optionB').classList.toggle('view-hidden', opt !== 'optionB');
+    }
+
+    function selectAlertStage(idx, btn) {
+      const safeIdx = Math.max(0, Math.min(ALERT_TIMELINE_STAGES.length - 1, idx));
+      activeAlertStageIdx = safeIdx;
+      const nodes = document.querySelectorAll('#alert-tl-rail .alert-tl-node');
+      nodes.forEach((n, i) => n.classList.toggle('active', i === safeIdx));
+      if (btn) btn.classList.add('active');
+      const st = ALERT_TIMELINE_STAGES[safeIdx];
+      const box = document.getElementById('alert-stage-detail');
+      if (!box || !st) return;
+      box.innerHTML = `
+        <div class="subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:14px;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <span class="chip brand">${st.badge}</span>
+              <span style="font-size:11.5px;font-weight:600;color:var(--muted);">${st.rule}</span>
+            </div>
+            <h3 style="font-size:17px;margin-bottom:8px;">${st.title}</h3>
+            <p style="font-size:13.5px;line-height:1.5;">${st.plainExplain}</p>
+            <div style="margin-top:13px;">
+              <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted);">Automated Reminder Countdown</div>
+              <div class="trigger-strip">
+                ${st.triggers.map((t, i) => `<span class="trigger-chip ${i >= st.triggers.length - 2 ? 'urgent' : ''}">${t}</span>`).join('')}
+              </div>
+            </div>
+          </div>
+          <ul class="check-list" style="margin-top:4px;padding-top:12px;border-top:1px solid var(--border);">
+            ${st.bullets.map(b => `<li><span class="check-icon">✓</span><span>${b}</span></li>`).join('')}
+          </ul>
+        </div>
+        <div class="email-mock" aria-label="Sample Survey Route Notification Preview">
+          <div class="email-mock-top">
+            <span style="font-weight:800;letter-spacing:-0.01em;">Survey Route · LDAR Alert Preview</span>
+            <span style="font-size:11px;color:#94a3b8;">In-App Bell + Email</span>
+          </div>
+          <div class="email-mock-body">
+            <div>
+              <span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;background:${st.emailBadgeBg};color:${st.emailBadgeColor};">${st.emailBadge}</span>
+            </div>
+            <div style="font-size:15px;font-weight:800;color:var(--text);line-height:1.35;">${st.emailSubject}</div>
+            <div style="font-size:12.8px;color:var(--text-2);line-height:1.48;">${st.emailBody}</div>
+            <div class="email-mock-rows">
+              ${st.emailRows.map(r => `<div class="email-mock-row"><span style="color:var(--muted);">${r[0]}</span><strong style="color:var(--text);text-align:right;">${r[1]}</strong></div>`).join('')}
+            </div>
+            <div class="email-mock-cta" style="background:${st.emailCtaColor};">${st.emailCta}</div>
+          </div>
+        </div>`;
+    }
+
+    function selectMilestone(idx, btn) {
+      activeMilestoneIdx = idx;
+      document.querySelectorAll('.timeline-track .t-node').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      const m = MILESTONES[idx];
+      document.getElementById('milestone-detail').innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+          <h3 style="margin:0;font-size:17px;">${m.title}</h3>
+          <span class="chip brand">Owner: ${m.owner}</span>
+        </div>
+        <ul class="check-list">${m.bullets.map(b => `<li><span class="check-icon">✓</span><span>${b}</span></li>`).join('')}</ul>`;
+    }
+
+    function toggleTheme() {
+      const html = document.documentElement;
+      const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      html.setAttribute('data-theme', next);
+      document.getElementById('theme-icon').textContent = next === 'dark' ? '☀️' : '🌙';
+    }
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+      else document.exitFullscreen?.();
+    }
+
+    init();
+
+    // =========================================================================
+    // LIVE PHONE-TO-COMPUTER PRESENTER SYNC (Supabase Realtime + BroadcastChannel)
+    // Completely unobtrusive on screen share (tiny corner dot only).
+    // =========================================================================
+    (function initLivePresenterSync() {
+      const SUPABASE_URL = 'https://rbjvcwgmqnubxixneitb.supabase.co';
+      const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJianZjd2dtcW51YnhpeG5laXRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjIzMDE4MTksImV4cCI6MjA3Nzg3NzgxOX0.Lv09VJSTFPNu2tifyV8g2-GiIfp34a71_YvY9oSAiik';
+      const params = new URLSearchParams(window.location.search);
+      const room = (params.get('room') || 'camino-ethan-2027').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'camino-ethan-2027';
+      const syncDisabled = params.get('sync') === 'off';
+      if (syncDisabled) return;
+
+      // Tiny discreet corner indicator (invisible to clients, lets presenter confirm link)
+      const dot = document.createElement('div');
+      dot.id = 'sr-sync-dot';
+      dot.title = `Remote sync (${room}): waiting for phone`;
+      dot.style.cssText = 'position:fixed;bottom:10px;right:10px;width:8px;height:8px;border-radius:999px;background:#94a3b8;opacity:0.28;z-index:99;transition:all 250ms ease;pointer-events:auto;cursor:default;';
+      document.body.appendChild(dot);
+
+      // Floating Refresh pop-up if a newer deploy lands while this tab is already open
+      const updateBtn = document.createElement('button');
+      updateBtn.type = 'button';
+      updateBtn.innerHTML = '↻ New version available — Refresh';
+      updateBtn.style.cssText = 'position:fixed;bottom:18px;left:18px;z-index:100;display:none;align-items:center;gap:8px;background:#2563eb;color:#fff;border:1.5px solid #93c5fd;border-radius:999px;padding:9px 15px;font:inherit;font-size:13px;font-weight:700;box-shadow:0 10px 28px rgba(15,23,42,0.28);cursor:pointer;';
+      updateBtn.onclick = () => window.location.reload();
+      document.body.appendChild(updateBtn);
+
+      (function watchForDeployUpdate() {
+        let initialSig = null;
+        async function fetchSig() {
+          const res = await fetch(window.location.pathname + '?_chk=' + Date.now(), {
+            method: 'HEAD',
+            cache: 'no-store',
+          });
+          if (!res.ok) return null;
+          return res.headers.get('etag') || res.headers.get('last-modified') || res.headers.get('content-length');
+        }
+        async function check() {
+          try {
+            const sig = await fetchSig();
+            if (!sig) return;
+            if (!initialSig) initialSig = sig;
+            else if (sig !== initialSig) updateBtn.style.display = 'inline-flex';
+          } catch {}
+        }
+        void check();
+        window.setInterval(check, 15000);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') void check();
+        });
+      })();
+
+      const setDotState = (phoneOnline) => {
+        dot.style.background = phoneOnline ? '#10b981' : '#94a3b8';
+        dot.style.opacity = phoneOnline ? '0.55' : '0.25';
+        dot.style.boxShadow = phoneOnline ? '0 0 0 3px rgba(16,185,129,0.22)' : 'none';
+        dot.title = phoneOnline
+          ? `Phone remote connected (${room})`
+          : `Waiting for phone remote (${room})`;
+      };
+
+      let lastSeq = -1;
+      let applyingRemote = false;
+
+      function getCurrentScreenState() {
+        const compareOpen = !document.getElementById('compare-banner').classList.contains('view-hidden');
+        const sitesVal = parseInt(document.getElementById('site-slider')?.value || '25', 10);
+        return {
+          view: currentSlide === null ? 'overview' : 'slide',
+          slide: currentSlide,
+          compare: compareOpen,
+          offerMode,
+          sites: sitesVal,
+          milestoneIdx: activeMilestoneIdx,
+          alertStageIdx: activeAlertStageIdx,
+        };
+      }
+
+      function applyRemoteState(payload) {
+        if (!payload || typeof payload !== 'object') return;
+        if (typeof payload.seq === 'number' && payload.seq <= lastSeq) return;
+        if (typeof payload.seq === 'number') lastSeq = payload.seq;
+
+        applyingRemote = true;
+        try {
+          // 1. Offer mode (Contractor PO vs Direct SaaS)
+          if (payload.offerMode === 'contractor' || payload.offerMode === 'saas') {
+            if (offerMode !== payload.offerMode) {
+              setOfferMode(payload.offerMode, true);
+            }
+          }
+
+          // 2. Compare banner
+          if (typeof payload.compare === 'boolean') {
+            if (payload.compare) {
+              openCompareView();
+            } else {
+              hideCompareBanner();
+            }
+          }
+
+          // 3. View / Slide navigation
+          if (payload.view === 'overview') {
+            if (currentSlide !== null) showOverview();
+          } else if (payload.view === 'slide' && typeof payload.slide === 'number') {
+            const targetSlide = Math.max(0, Math.min(SLIDE_META.length - 1, payload.slide));
+            if (currentSlide !== targetSlide) {
+              openSection(targetSlide);
+            }
+          }
+
+          // 4. Slide 1 readiness sub-tab ('active' | 'history' | 'archive')
+          if (payload.readinessTab) {
+            const tabOrder = ['active', 'history', 'archive'];
+            const idx = tabOrder.indexOf(payload.readinessTab);
+            const btns = document.querySelectorAll('[data-slide="1"] .seg-bar .seg-btn');
+            if (idx >= 0 && btns[idx]) {
+              setReadinessTab(payload.readinessTab, btns[idx]);
+            }
+          }
+
+          // 5. Slide 2 regulation pill
+          if (payload.regKey && REG_DATA[payload.regKey]) {
+            const pills = Array.from(document.querySelectorAll('#reg-pills .reg-pill'));
+            const matchPill = pills.find((p) => (p.getAttribute('onclick') || '').includes(`'${payload.regKey}'`));
+            selectReg(payload.regKey, matchPill || null);
+          }
+
+          // 5b. Slide 3 interactive alert timeline stage
+          if (typeof payload.alertStageIdx === 'number' && payload.alertStageIdx >= 0 && payload.alertStageIdx < ALERT_TIMELINE_STAGES.length) {
+            const nodes = document.querySelectorAll('#alert-tl-rail .alert-tl-node');
+            selectAlertStage(payload.alertStageIdx, nodes[payload.alertStageIdx] || null);
+          }
+
+          // 6. Slide 4 pricing site slider
+          if (typeof payload.sites === 'number' && Number.isFinite(payload.sites)) {
+            setSites(payload.sites);
+          }
+
+          // 7. Slide 5 IT / exit tab ('optionA' | 'optionB')
+          if (payload.exitTab === 'optionA' || payload.exitTab === 'optionB') {
+            const btns = document.querySelectorAll('[data-slide="5"] .seg-bar .seg-btn');
+            const targetBtn = payload.exitTab === 'optionA' ? btns[0] : btns[1];
+            if (targetBtn) setExitTab(payload.exitTab, targetBtn);
+          }
+
+          // 8. Slide 6 milestone selector
+          if (typeof payload.milestoneIdx === 'number' && payload.milestoneIdx >= 0 && payload.milestoneIdx < MILESTONES.length) {
+            const nodes = document.querySelectorAll('.timeline-track .t-node');
+            selectMilestone(payload.milestoneIdx, nodes[payload.milestoneIdx] || null);
+          }
+        } finally {
+          applyingRemote = false;
+        }
+      }
+
+      // Local BroadcastChannel fallback for same-device / offline testing
+      let localBus = null;
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          localBus = new BroadcastChannel('sr-camino-sync-' + room);
+          localBus.onmessage = (ev) => {
+            const msg = ev.data;
+            if (!msg || msg.from === 'screen') return;
+            if (msg.type === 'sync_state') applyRemoteState(msg.payload);
+            if (msg.type === 'ping') {
+              setDotState(true);
+              localBus.postMessage({ from: 'screen', type: 'pong', state: getCurrentScreenState() });
+            }
+          };
+        }
+      } catch {}
+
+      // Supabase Realtime Broadcast + Presence for cross-device Phone <-> Computer sync
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        try {
+          const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+            auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+          });
+          const channel = client.channel('camino-presenter-' + room, {
+            config: { broadcast: { self: false }, presence: { key: 'screen-' + Math.random().toString(36).slice(2, 7) } },
+          });
+
+          channel
+            .on('broadcast', { event: 'sync_state' }, ({ payload }) => {
+              applyRemoteState(payload);
+            })
+            .on('broadcast', { event: 'ping' }, () => {
+              setDotState(true);
+              channel.send({ type: 'broadcast', event: 'pong', payload: getCurrentScreenState() });
+            })
+            .on('presence', { event: 'sync' }, () => {
+              const state = channel.presenceState();
+              const hasPhone = Object.values(state).some((entries) =>
+                Array.isArray(entries) && entries.some((e) => e && e.role === 'phone')
+              );
+              setDotState(hasPhone);
+            })
+            .subscribe(async (status) => {
+              if (status === 'SUBSCRIBED') {
+                await channel.track({ role: 'screen', joinedAt: Date.now() });
+                channel.send({ type: 'broadcast', event: 'pong', payload: getCurrentScreenState() });
+              }
+            });
+        } catch (err) {
+          console.warn('[PresenterSync] Could not initialize realtime receiver:', err);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

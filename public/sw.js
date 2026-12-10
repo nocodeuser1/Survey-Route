@@ -161,6 +161,16 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
+  // Standalone static HTML pages (e.g. /proposals/*.html) must bypass the SPA
+  // shell cache and load directly from the network.
+  if (
+    url.origin === self.location.origin &&
+    (url.pathname.indexOf('/proposals/') === 0 ||
+      (/\.html$/i.test(url.pathname) && url.pathname !== '/index.html'))
+  ) {
+    return;
+  }
+
   // SPA navigations — restore immediately from the atomic cached shell.
   var isNavigation =
     request.mode === 'navigate' ||

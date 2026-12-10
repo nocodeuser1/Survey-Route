@@ -32,6 +32,7 @@ import {
   type LDARSurvey,
   type LDARLeak,
   type LDARSurveyFrequency,
+  type LDARAvoFrequency,
   type LDARSurveyMethod,
   type LDAREquipmentUnit,
   type LDARSubFacility,
@@ -45,6 +46,7 @@ import {
   LDAR_REGULATIONS_CATALOG,
   LDAR_FREQUENCY_LABELS,
   LDAR_FREQUENCY_DAYS,
+  LDAR_AVO_FREQUENCY_OPTIONS,
   LDAR_SURVEY_METHODS,
   LDAR_FACILITY_TYPES,
   getFacilityLdarCompliance,
@@ -163,6 +165,11 @@ export default function LDARFacilityDetailModal({
   const [regionBasin, setRegionBasin] = useState(facility.ldar_region_basin || '');
   const [lastSurveyDate, setLastSurveyDate] = useState(facility.ldar_last_survey_date || '');
   const [nextSurveyDue, setNextSurveyDue] = useState(facility.ldar_next_survey_due || '');
+  const [avoFrequency, setAvoFrequency] = useState<'' | LDARAvoFrequency>(
+    facility.ldar_avo_frequency ?? '',
+  );
+  const [lastAvoDate, setLastAvoDate] = useState(facility.ldar_last_avo_date || '');
+  const [nextAvoDue, setNextAvoDue] = useState(facility.ldar_next_avo_due || '');
   const [plannedShutdownDate, setPlannedShutdownDate] = useState(
     facility.ldar_planned_shutdown_date || '',
   );
@@ -295,13 +302,16 @@ export default function LDARFacilityDetailModal({
         ldar_primary_method: primaryMethod,
         ldar_last_survey_date: lastSurveyDate || null,
         ldar_next_survey_due: nextSurveyDue || null,
+        ldar_avo_frequency: avoFrequency || null,
+        ldar_last_avo_date: lastAvoDate || null,
+        ldar_next_avo_due: nextAvoDue || null,
         ldar_applicable_regulations: regulations,
         ldar_open_leaks_count: leaks.filter(l => l.status !== 'repaired').length,
         ldar_dor_leaks_count: leaks.filter(
           l => l.status === 'dor_pending' || l.status === 'dor_approved',
         ).length,
       }),
-    [facility, frequency, primaryMethod, lastSurveyDate, nextSurveyDue, regulations, leaks],
+    [facility, frequency, primaryMethod, lastSurveyDate, nextSurveyDue, avoFrequency, lastAvoDate, nextAvoDue, regulations, leaks],
   );
 
   const strictestRules = useMemo(
@@ -361,6 +371,9 @@ export default function LDARFacilityDetailModal({
       ldar_last_survey_date: schedule.lastSurveyDate,
       ldar_next_survey_due: schedule.nextSurveyDue,
       ldar_earliest_window_date: schedule.earliestWindowDate,
+      ldar_avo_frequency: avoFrequency || null,
+      ldar_last_avo_date: lastAvoDate || null,
+      ldar_next_avo_due: nextAvoDue || null,
       ldar_planned_shutdown_date: plannedShutdownDate || null,
       ldar_applicable_regulations: regulations,
     };
@@ -833,11 +846,27 @@ export default function LDARFacilityDetailModal({
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-slate-500 dark:text-slate-400">Hard Due</span>
+                      <span className="text-slate-500 dark:text-slate-400">Hard Due ({primaryMethod})</span>
                       <span className="font-semibold text-slate-900 dark:text-slate-100">
                         {compliance.nextDueDate ? formatDate(compliance.nextDueDate) : 'Unset'}
                       </span>
                     </div>
+                    {compliance.avoFrequency && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          AVO ({LDAR_FREQUENCY_DAYS[compliance.avoFrequency].dueDays}d)
+                        </span>
+                        <span
+                          className={`font-semibold ${
+                            compliance.avoDaysUntilDue != null && compliance.avoDaysUntilDue < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {compliance.nextAvoDueDate ? formatDate(compliance.nextAvoDueDate) : 'After Initial'}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-white/[0.06]">
                       <span className="text-slate-500 dark:text-slate-400">Leak SLA</span>
                       <span className="font-semibold text-teal-600 dark:text-teal-400">
@@ -916,14 +945,14 @@ export default function LDARFacilityDetailModal({
                         </div>
                       )}
                       {/* Compliance Window KPI Strip */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+                      <div className={`grid grid-cols-2 ${compliance.avoFrequency ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-3.5`}>
                         <div
                           className={`p-4 rounded-xl border ${
                             darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90 shadow-sm'
                           }`}
                         >
                           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                            Last Routine Survey
+                            Last {primaryMethod} Survey
                           </span>
                           <span className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 block">
                             {compliance.lastSurveyDate ? formatDate(compliance.lastSurveyDate) : 'None Logged'}
@@ -935,7 +964,7 @@ export default function LDARFacilityDetailModal({
                           }`}
                         >
                           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                            Earliest Window Open
+                            {primaryMethod} Window Open
                           </span>
                           <span className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 block">
                             {compliance.windowStartDate ? formatDate(compliance.windowStartDate) : 'Open Now'}
@@ -947,12 +976,37 @@ export default function LDARFacilityDetailModal({
                           }`}
                         >
                           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                            Regulatory Hard Due
+                            {primaryMethod} Hard Due
                           </span>
                           <span className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 block">
                             {compliance.nextDueDate ? formatDate(compliance.nextDueDate) : 'Set Below'}
                           </span>
                         </div>
+                        {compliance.avoFrequency && (
+                          <div
+                            className={`p-4 rounded-xl border ${
+                              compliance.avoDaysUntilDue != null && compliance.avoDaysUntilDue < 0
+                                ? 'border-rose-300 bg-rose-50/70 dark:border-rose-500/35 dark:bg-rose-500/[0.08]'
+                                : darkMode
+                                  ? 'bg-[#111827] border-white/[0.08]'
+                                  : 'bg-white border-slate-200/90 shadow-sm'
+                            }`}
+                          >
+                            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                              AVO Walk-Around ({LDAR_FREQUENCY_DAYS[compliance.avoFrequency].dueDays}d)
+                            </span>
+                            <span className="text-sm font-bold text-slate-900 dark:text-slate-100 mt-1 block">
+                              {compliance.nextAvoDueDate
+                                ? formatDate(compliance.nextAvoDueDate)
+                                : 'Starts After Initial'}
+                            </span>
+                            {compliance.lastAvoDate && (
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 block">
+                                Last AVO/Visit: {formatDate(compliance.lastAvoDate)}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <div
                           className={`p-4 rounded-xl border ${
                             darkMode
@@ -1065,6 +1119,71 @@ export default function LDARFacilityDetailModal({
                               />
                             </div>
                           </div>
+
+                          {primaryMethod !== 'AVO' && frequency !== 'exempt' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-white/[0.06]">
+                              <div>
+                                <label className={labelClass}>Secondary AVO Walk-Around Schedule</label>
+                                <select
+                                  value={avoFrequency}
+                                  onChange={e => {
+                                    const val = e.target.value as '' | LDARAvoFrequency;
+                                    setAvoFrequency(val);
+                                    if (val === 'none') {
+                                      setNextAvoDue('');
+                                    } else {
+                                      const anchor = lastAvoDate || lastSurveyDate;
+                                      if (anchor) {
+                                        const resolved =
+                                          val ||
+                                          (regulations.includes('NM OCD Rule 27') ? 'monthly' : 'bi_monthly');
+                                        const cfg = LDAR_FREQUENCY_DAYS[resolved] || LDAR_FREQUENCY_DAYS.bi_monthly;
+                                        setNextAvoDue(addDaysToIso(anchor, cfg.dueDays));
+                                      }
+                                    }
+                                  }}
+                                  className={inputClass}
+                                >
+                                  {LDAR_AVO_FREQUENCY_OPTIONS.map(opt => (
+                                    <option key={opt.value || 'auto'} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label className={labelClass}>Last AVO / Walk-Around Date</label>
+                                <input
+                                  type="date"
+                                  value={lastAvoDate}
+                                  disabled={avoFrequency === 'none'}
+                                  onChange={e => {
+                                    const dt = e.target.value;
+                                    setLastAvoDate(dt);
+                                    if (!dt) {
+                                      setNextAvoDue('');
+                                    } else if (compliance.avoFrequency) {
+                                      const cfg =
+                                        LDAR_FREQUENCY_DAYS[compliance.avoFrequency] ||
+                                        LDAR_FREQUENCY_DAYS.bi_monthly;
+                                      setNextAvoDue(addDaysToIso(dt, cfg.dueDays));
+                                    }
+                                  }}
+                                  className={inputClass}
+                                />
+                              </div>
+                              <div>
+                                <label className={labelClass}>Next AVO Walk-Around Due</label>
+                                <input
+                                  type="date"
+                                  value={nextAvoDue}
+                                  disabled={avoFrequency === 'none'}
+                                  onChange={e => setNextAvoDue(e.target.value)}
+                                  className={inputClass}
+                                />
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </section>
 

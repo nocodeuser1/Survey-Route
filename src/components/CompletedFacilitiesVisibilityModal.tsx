@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { X, ClipboardList, FileCheck, Eye, Wind } from 'lucide-react';
 import ModalPortal from './ModalPortal';
-import { useAuth } from '../contexts/AuthContext';
-import { canUserAccessLdarMode } from '../utils/ldar';
+import { useAccount } from '../contexts/AccountContext';
 
 export interface CompletedVisibility {
   // Inspection-related
@@ -38,8 +37,8 @@ export default function CompletedFacilitiesVisibilityModal({
   onClose,
   onApply,
 }: CompletedFacilitiesVisibilityModalProps) {
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const { canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
   // Prefer the parent-supplied kind (knows about UUIDs); fall back to the
   // legacy enum-string check for callers that haven't been updated.
   const effectiveKind: 'all' | 'spcc_inspection' | 'spcc_plan' | 'ldar' | 'custom' =

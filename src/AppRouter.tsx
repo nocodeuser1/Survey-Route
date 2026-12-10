@@ -9,6 +9,7 @@ import SignupPage from './pages/SignupPage';
 import SignupRequestPage from './pages/SignupRequestPage';
 import AgencySignupPage from './pages/AgencySignupPage';
 import AgencyDashboard from './pages/AgencyDashboard';
+import AgencyUsersPage from './pages/AgencyUsersPage';
 import AcceptInvitePage from './pages/AcceptInvitePage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import SignatureSetupPage from './pages/SignatureSetupPage';
@@ -162,6 +163,16 @@ export default function AppRouter() {
                   <ProtectedRoute>
                     <AgencyOwnerRoute>
                       <AgencyDashboard />
+                    </AgencyOwnerRoute>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/agency/users"
+                element={
+                  <ProtectedRoute>
+                    <AgencyOwnerRoute>
+                      <AgencyUsersPage />
                     </AgencyOwnerRoute>
                   </ProtectedRoute>
                 }

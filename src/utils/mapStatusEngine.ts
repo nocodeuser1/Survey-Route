@@ -706,10 +706,13 @@ export function evaluateFacilityMapStatus(params: {
       windowStart = addCalendarDays(facility.ldar_last_survey_date, cfg.win);
     }
 
-    if (!dueDate && !facility.ldar_last_survey_date && isPostCutoffIp(facility.first_prod_date)) {
-      dueDate = addCalendarDays(facility.first_prod_date!, 90);
+    const startupAnchor =
+      facility.ldar_startup_date ||
+      (isPostCutoffIp(facility.first_prod_date) ? facility.first_prod_date! : null);
+    if (!dueDate && !facility.ldar_last_survey_date && startupAnchor) {
+      dueDate = addCalendarDays(startupAnchor, 90);
       if (!windowStart) {
-        windowStart = addCalendarDays(facility.first_prod_date!, 30);
+        windowStart = addCalendarDays(startupAnchor, 30);
       }
     }
 
@@ -738,6 +741,44 @@ export function evaluateFacilityMapStatus(params: {
       bucket,
       severityRank: BUCKET_SEVERITY_RANK[bucket],
     });
+
+    // Secondary AVO walk-around schedule item when tracked independently (e.g. 60d Quad O-b AVO)
+    if (
+      primaryMethod !== 'AVO' &&
+      facility.ldar_avo_frequency !== 'none' &&
+      (Boolean(facility.ldar_next_avo_due) || Boolean(facility.ldar_last_avo_date))
+    ) {
+      const explicitAvo = facility.ldar_avo_frequency;
+      const avoFreq: Exclude<LDARSurveyFrequency, 'exempt'> =
+        explicitAvo && explicitAvo !== 'none'
+          ? explicitAvo
+          : (facility.ldar_applicable_regulations || []).includes('NM OCD Rule 27')
+            ? 'monthly'
+            : 'bi_monthly';
+      const avoCfg = FREQ_DAYS[avoFreq] || FREQ_DAYS.bi_monthly;
+      const avoDue =
+        facility.ldar_next_avo_due ||
+        (facility.ldar_last_avo_date
+          ? addCalendarDays(facility.ldar_last_avo_date, avoCfg.due)
+          : null);
+      if (avoDue) {
+        const avoWinStart = addCalendarDays(avoDue, -(avoCfg.due - avoCfg.win));
+        const avoDays = diffCalendarDays(avoDue, todayIso);
+        const avoBucket = classifyDaysToBucket(avoDays, filter.dueSoonDays);
+        ldarSurveyItems.push({
+          id: `ldar-avo-survey:${facility.id}`,
+          kind: 'ldar_survey',
+          title: 'AVO Walk-Around',
+          subtitle: `${FREQ_SHORT_LABEL[avoFreq]} • AVO`,
+          windowLabel: `${formatShortSlashDate(avoWinStart)} - ${formatShortSlashDate(avoDue)}`,
+          dueDate: avoDue,
+          daysUntilDue: avoDays,
+          countdownLabel: formatCountdownPill(avoDays),
+          bucket: avoBucket,
+          severityRank: BUCKET_SEVERITY_RANK[avoBucket],
+        });
+      }
+    }
   }
 
   for (const sub of subFacilities) {

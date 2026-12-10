@@ -11,6 +11,7 @@ export interface FacilitiesPreferences {
   status_filter: string;
   spcc_plan_filter: string;
   show_sold_facilities: boolean;
+  show_shut_in_facilities: boolean;
   /** User-built rule list applied as AND on top of the dropdown's preset
    *  filters. Stored as JSON inside facilities_ui_preferences (no schema
    *  change needed). See src/utils/customFilters.ts for the rule shape. */
@@ -32,6 +33,7 @@ const DEFAULT_PREFS: FacilitiesPreferences = {
   status_filter: 'all',
   spcc_plan_filter: 'all',
   show_sold_facilities: false,
+  show_shut_in_facilities: false,
   custom_filter_rules: [],
   column_widths: {},
 };

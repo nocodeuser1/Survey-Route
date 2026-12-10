@@ -1,9 +1,50 @@
 import { useState, useEffect } from 'react';
-import { Users, Mail, Shield, Trash2, AlertCircle, Copy, RefreshCw, UserPlus, CheckCircle, Clock, XCircle, UserMinus, Layers, X } from 'lucide-react';
+import { Users, Mail, Shield, Trash2, AlertCircle, Copy, RefreshCw, UserPlus, CheckCircle, Clock, XCircle, UserMinus, Layers, X, SlidersHorizontal, MapPin, Plus } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { useAccount } from '../contexts/AccountContext';
+import { useAccount, APP_TAB_OPTIONS, ALL_APP_TAB_KEYS } from '../contexts/AccountContext';
 import { useAuth } from '../contexts/AuthContext';
 import { isInvitationExpired } from '../utils/invitationStatus';
+
+const MODE_OPTIONS = [
+  { key: 'ldar', label: 'LDAR', shortLabel: 'LDAR', description: 'Leak detection surveys, leaks & compliance' },
+  { key: 'spcc_plan', label: 'SPCC Plans', shortLabel: 'SPCC Plans', description: 'SPCC plan tracking, renewals & PE stamps' },
+  { key: 'spcc_inspection', label: 'SPCC Inspections', shortLabel: 'Inspections', description: 'Annual SPCC inspections & follow-ups' },
+] as const;
+
+type SystemModeKey = typeof MODE_OPTIONS[number]['key'];
+const ALL_SYSTEM_MODE_KEYS: SystemModeKey[] = MODE_OPTIONS.map((m) => m.key);
+const DEFAULT_STATE_CODES = ['CO', 'NM', 'OK', 'TX', 'WY'];
+
+function formatModeLabel(modeKey: string): string {
+  const found = MODE_OPTIONS.find((m) => m.key === modeKey);
+  return found ? found.shortLabel : modeKey;
+}
+
+function summarizeStates(role: 'account_admin' | 'user', isAgencyOwner: boolean, allowedStates: string[] | null | undefined): string {
+  if (isAgencyOwner || role === 'account_admin' || !allowedStates || allowedStates.length === 0) {
+    return 'All States';
+  }
+  return allowedStates.join(', ');
+}
+
+function summarizeModes(role: 'account_admin' | 'user', isAgencyOwner: boolean, allowedModes: string[] | null | undefined): string {
+  if (isAgencyOwner || role === 'account_admin' || !allowedModes || allowedModes.length === 0) {
+    return 'All Modes';
+  }
+  return allowedModes.map(formatModeLabel).join(', ');
+}
+
+function formatTabLabel(tabKey: string): string {
+  const found = APP_TAB_OPTIONS.find((t) => t.key === tabKey);
+  return found ? found.shortLabel : tabKey;
+}
+
+function summarizeTabs(role: 'account_admin' | 'user', isAgencyOwner: boolean, allowedTabs: string[] | null | undefined): string {
+  if (isAgencyOwner || role === 'account_admin' || !allowedTabs || allowedTabs.length === 0) {
+    return 'All Tabs';
+  }
+  return allowedTabs.map(formatTabLabel).join(', ');
+}
 
 interface TeamMember {
   id: string;
@@ -14,6 +55,9 @@ interface TeamMember {
   joined_at: string;
   last_sign_in_at: string | null;
   is_agency_owner: boolean;
+  allowed_states: string[] | null;
+  allowed_modes: string[] | null;
+  allowed_tabs: string[] | null;
 }
 
 interface AccountAccess {
@@ -30,6 +74,9 @@ interface Invitation {
   expires_at: string;
   created_at: string;
   token: string;
+  allowed_states?: string[] | null;
+  allowed_modes?: string[] | null;
+  allowed_tabs?: string[] | null;
 }
 
 export default function TeamManagement() {
@@ -50,7 +97,24 @@ export default function TeamManagement() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [newMemberEmail, setNewMemberEmail] = useState('');
   const [newMemberRole, setNewMemberRole] = useState<'account_admin' | 'user'>('user');
+  const [newMemberAllStates, setNewMemberAllStates] = useState(true);
+  const [newMemberStates, setNewMemberStates] = useState<string[]>([]);
+  const [newMemberModes, setNewMemberModes] = useState<string[]>([...ALL_SYSTEM_MODE_KEYS]);
+  const [newMemberTabs, setNewMemberTabs] = useState<string[]>([...ALL_APP_TAB_KEYS]);
+  const [newCustomStateInput, setNewCustomStateInput] = useState('');
+  const [availableStates, setAvailableStates] = useState<string[]>(DEFAULT_STATE_CODES);
   const [adding, setAdding] = useState(false);
+
+  // Edit Member State, Mode & Tab Access modal state
+  const [showEditAccessModal, setShowEditAccessModal] = useState(false);
+  const [editAccessMember, setEditAccessMember] = useState<TeamMember | null>(null);
+  const [editAllStates, setEditAllStates] = useState(true);
+  const [editStates, setEditStates] = useState<string[]>([]);
+  const [editModes, setEditModes] = useState<string[]>([...ALL_SYSTEM_MODE_KEYS]);
+  const [editTabs, setEditTabs] = useState<string[]>([...ALL_APP_TAB_KEYS]);
+  const [editCustomStateInput, setEditCustomStateInput] = useState('');
+  const [editAccessError, setEditAccessError] = useState('');
+  const [savingAccess, setSavingAccess] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [agencyOwnerEmail, setAgencyOwnerEmail] = useState<string | null>(null);
@@ -123,13 +187,16 @@ export default function TeamManagement() {
         joined_at: m.joined_at,
         last_sign_in_at: m.last_sign_in_at ?? null,
         is_agency_owner: !!m.is_agency_owner,
+        allowed_states: Array.isArray(m.allowed_states) && m.allowed_states.length > 0 ? m.allowed_states : null,
+        allowed_modes: Array.isArray(m.allowed_modes) && m.allowed_modes.length > 0 ? m.allowed_modes : null,
+        allowed_tabs: Array.isArray(m.allowed_tabs) && m.allowed_tabs.length > 0 ? m.allowed_tabs : null,
       }));
 
       setTeamMembers(formattedMembers);
 
       const { data: invites, error: invitesError } = await supabase
         .from('user_invitations')
-        .select('id, email, role, status, expires_at, created_at, token')
+        .select('id, email, role, status, expires_at, created_at, token, allowed_states, allowed_modes, allowed_tabs')
         .eq('account_id', currentAccount.id)
         .order('created_at', { ascending: false });
 
@@ -139,6 +206,25 @@ export default function TeamManagement() {
       }
 
       setInvitations(invites || []);
+
+      // Load distinct facility state codes for this account to populate state toggles
+      const { data: stateRows } = await supabase
+        .from('facilities')
+        .select('state_code')
+        .eq('account_id', currentAccount.id)
+        .not('state_code', 'is', null);
+
+      const stateSet = new Set<string>(DEFAULT_STATE_CODES);
+      for (const row of stateRows || []) {
+        const code = typeof (row as any).state_code === 'string' ? (row as any).state_code.trim().toUpperCase() : '';
+        if (code.length >= 2) stateSet.add(code);
+      }
+      for (const m of formattedMembers) {
+        for (const st of m.allowed_states || []) {
+          if (st) stateSet.add(st.trim().toUpperCase());
+        }
+      }
+      setAvailableStates(Array.from(stateSet).sort());
     } catch (err: any) {
       console.error('Error loading team data:', err);
       setError(err.message);
@@ -177,6 +263,38 @@ export default function TeamManagement() {
       setError('Please enter a valid email address');
       return;
     }
+
+    if (newMemberRole === 'user') {
+      if (!newMemberAllStates && newMemberStates.length === 0) {
+        setError('Please select at least one state or switch to All States');
+        return;
+      }
+      if (newMemberModes.length === 0) {
+        setError('Please enable at least one mode for this team member');
+        return;
+      }
+      if (newMemberTabs.length === 0) {
+        setError('Please enable at least one navigation tab for this team member');
+        return;
+      }
+    }
+
+    const inviteAllowedStates =
+      newMemberRole === 'account_admin' || newMemberAllStates
+        ? null
+        : Array.from(new Set(newMemberStates.map((s) => s.trim().toUpperCase()).filter(Boolean))).sort();
+
+    const allSystemModesSelected = ALL_SYSTEM_MODE_KEYS.every((k) => newMemberModes.includes(k));
+    const inviteAllowedModes =
+      newMemberRole === 'account_admin' || allSystemModesSelected
+        ? null
+        : Array.from(new Set(newMemberModes));
+
+    const allSystemTabsSelected = ALL_APP_TAB_KEYS.every((k) => newMemberTabs.includes(k));
+    const inviteAllowedTabs =
+      newMemberRole === 'account_admin' || allSystemTabsSelected
+        ? null
+        : Array.from(new Set(newMemberTabs));
 
     setAdding(true);
 
@@ -245,6 +363,9 @@ export default function TeamManagement() {
           invited_by: currentUserData.id,
           status: 'pending',
           expires_at: expiresAt.toISOString(),
+          allowed_states: inviteAllowedStates,
+          allowed_modes: inviteAllowedModes,
+          allowed_tabs: inviteAllowedTabs,
         });
 
       if (inviteError) {
@@ -287,6 +408,11 @@ export default function TeamManagement() {
       await loadTeamData();
       setNewMemberEmail('');
       setNewMemberRole('user');
+      setNewMemberAllStates(true);
+      setNewMemberStates([]);
+      setNewMemberModes([...ALL_SYSTEM_MODE_KEYS]);
+      setNewMemberTabs([...ALL_APP_TAB_KEYS]);
+      setNewCustomStateInput('');
       setShowAddModal(false);
     } catch (err: any) {
       console.error('Error adding member:', err);
@@ -525,6 +651,115 @@ export default function TeamManagement() {
       setMemberToRemove(null);
     } catch (err: any) {
       setError(err.message || 'Failed to remove team member');
+    }
+  }
+
+  function toggleStateSelection(code: string, list: string[], setter: (next: string[]) => void) {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) return;
+    if (list.includes(normalized)) {
+      setter(list.filter((s) => s !== normalized));
+    } else {
+      setter([...list, normalized].sort());
+    }
+  }
+
+  function addCustomState(raw: string, list: string[], setter: (next: string[]) => void, clearInput: () => void) {
+    const code = raw.trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
+    if (code.length !== 2) return;
+    setAvailableStates((prev) => (prev.includes(code) ? prev : [...prev, code].sort()));
+    if (!list.includes(code)) {
+      setter([...list, code].sort());
+    }
+    clearInput();
+  }
+
+  function toggleModeSelection(modeKey: string, list: string[], setter: (next: string[]) => void) {
+    if (list.includes(modeKey)) {
+      if (list.length <= 1) return; // Keep at least 1 mode enabled
+      setter(list.filter((m) => m !== modeKey));
+    } else {
+      setter([...list, modeKey]);
+    }
+  }
+
+  function toggleTabSelection(tabKey: string, list: string[], setter: (next: string[]) => void) {
+    if (list.includes(tabKey)) {
+      if (list.length <= 1) return; // Keep at least 1 tab enabled
+      setter(list.filter((t) => t !== tabKey));
+    } else {
+      setter([...list, tabKey]);
+    }
+  }
+
+  function openEditAccessModal(member: TeamMember) {
+    setEditAccessMember(member);
+    setEditAllStates(!member.allowed_states || member.allowed_states.length === 0);
+    setEditStates(member.allowed_states ? [...member.allowed_states] : []);
+    setEditModes(
+      member.allowed_modes && member.allowed_modes.length > 0
+        ? [...member.allowed_modes]
+        : [...ALL_SYSTEM_MODE_KEYS],
+    );
+    setEditTabs(
+      member.allowed_tabs && member.allowed_tabs.length > 0
+        ? [...member.allowed_tabs]
+        : [...ALL_APP_TAB_KEYS],
+    );
+    setEditCustomStateInput('');
+    setEditAccessError('');
+    setShowEditAccessModal(true);
+  }
+
+  async function handleSaveMemberAccess() {
+    if (!currentAccount || !editAccessMember) return;
+    setEditAccessError('');
+
+    if (!editAllStates && editStates.length === 0) {
+      setEditAccessError('Select at least one state, or switch to All States.');
+      return;
+    }
+    if (editModes.length === 0) {
+      setEditAccessError('Enable at least one mode for this user.');
+      return;
+    }
+    if (editTabs.length === 0) {
+      setEditAccessError('Enable at least one navigation tab for this user.');
+      return;
+    }
+
+    const payloadStates = editAllStates
+      ? null
+      : Array.from(new Set(editStates.map((s) => s.trim().toUpperCase()).filter(Boolean))).sort();
+
+    const allSystemModesSelected = ALL_SYSTEM_MODE_KEYS.every((k) => editModes.includes(k));
+    const payloadModes = allSystemModesSelected ? null : Array.from(new Set(editModes));
+
+    const allSystemTabsSelected = ALL_APP_TAB_KEYS.every((k) => editTabs.includes(k));
+    const payloadTabs = allSystemTabsSelected ? null : Array.from(new Set(editTabs));
+
+    setSavingAccess(true);
+    try {
+      const { data, error: rpcError } = await supabase.rpc('update_account_member_access', {
+        target_account_id: currentAccount.id,
+        target_user_id: editAccessMember.id,
+        new_allowed_states: payloadStates,
+        new_allowed_modes: payloadModes,
+        new_allowed_tabs: payloadTabs,
+      });
+
+      if (rpcError) throw rpcError;
+      if (!data?.success) throw new Error('Failed to update member access');
+
+      setSuccess(`Updated access permissions for ${editAccessMember.full_name || editAccessMember.email}`);
+      setTimeout(() => setSuccess(''), 3000);
+      setShowEditAccessModal(false);
+      setEditAccessMember(null);
+      await loadTeamData();
+    } catch (err: any) {
+      setEditAccessError(err.message || 'Failed to update member access');
+    } finally {
+      setSavingAccess(false);
     }
   }
 
@@ -775,6 +1010,17 @@ export default function TeamManagement() {
                           {isExpired && ` Expired ${new Date(invite.expires_at).toLocaleDateString('en-US', { timeZone: 'America/Chicago' })}`}
                           {isRevoked && ` Revoked ${new Date(invite.created_at).toLocaleDateString('en-US', { timeZone: 'America/Chicago' })}`}
                         </p>
+                        {invite.role === 'user' && (invite.allowed_states?.length || invite.allowed_modes?.length) ? (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2 py-0.5 text-[11px] font-medium text-teal-800 dark:bg-teal-900/40 dark:text-teal-200">
+                              {summarizeModes(invite.role, false, invite.allowed_modes)}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-medium text-blue-800 dark:bg-blue-900/40 dark:text-blue-200">
+                              <MapPin className="w-2.5 h-2.5" />
+                              {summarizeStates(invite.role, false, invite.allowed_states)}
+                            </span>
+                          </div>
+                        ) : null}
                       </div>
                       <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
                         {isOpenInvitation && (
@@ -877,7 +1123,45 @@ export default function TeamManagement() {
                   <option value="account_admin">Account administrator</option>
                 </select>
               </label>
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1.5">
+                  States &amp; Modes
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                    member.role === 'user' && !member.is_agency_owner && member.allowed_tabs?.length
+                      ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-200'
+                      : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'
+                  }`}>
+                    {summarizeTabs(member.role, member.is_agency_owner, member.allowed_tabs)}
+                  </span>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                    member.role === 'user' && !member.is_agency_owner && member.allowed_modes?.length
+                      ? 'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200'
+                      : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'
+                  }`}>
+                    {summarizeModes(member.role, member.is_agency_owner, member.allowed_modes)}
+                  </span>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                    member.role === 'user' && !member.is_agency_owner && member.allowed_states?.length
+                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200'
+                      : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'
+                  }`}>
+                    <MapPin className="h-3 w-3" />
+                    {summarizeStates(member.role, member.is_agency_owner, member.allowed_states)}
+                  </span>
+                </div>
+              </div>
               <div className="flex flex-wrap gap-2">
+                {member.role === 'user' && !member.is_agency_owner && (
+                  <button
+                    type="button"
+                    onClick={() => openEditAccessModal(member)}
+                    className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-blue-200 px-3 text-sm font-medium text-blue-700 dark:border-blue-800 dark:text-blue-300"
+                  >
+                    <SlidersHorizontal className="h-4 w-4" /> Access
+                  </button>
+                )}
                 {isAgencyAdmin && (
                   <button type="button" onClick={() => openManageAccounts(member)} className="flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-purple-200 px-3 text-sm font-medium text-purple-700 dark:border-purple-800 dark:text-purple-300">
                     <Layers className="h-4 w-4" /> Accounts
@@ -907,6 +1191,9 @@ export default function TeamManagement() {
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
                   Role
+                </th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
+                  Access
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-300 uppercase tracking-wider">
                   Signature
@@ -944,6 +1231,38 @@ export default function TeamManagement() {
                       </select>
                     </td>
                     <td className="px-6 py-4">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                            member.role === 'user' && !member.is_agency_owner && member.allowed_tabs?.length
+                              ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-200'
+                              : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {summarizeTabs(member.role, member.is_agency_owner, member.allowed_tabs)}
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                            member.role === 'user' && !member.is_agency_owner && member.allowed_modes?.length
+                              ? 'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200'
+                              : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          {summarizeModes(member.role, member.is_agency_owner, member.allowed_modes)}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
+                            member.role === 'user' && !member.is_agency_owner && member.allowed_states?.length
+                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200'
+                              : 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
+                          }`}
+                        >
+                          <MapPin className="w-3 h-3" />
+                          {summarizeStates(member.role, member.is_agency_owner, member.allowed_states)}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="px-6 py-4">
                       {member.signature_completed ? (
                         <span className="inline-flex items-center gap-1 px-2 py-1 bg-green-100 dark:bg-green-900 text-green-800 dark:text-green-200 text-xs font-medium rounded transition-colors duration-200">
                           <CheckCircle className="w-3 h-3" />
@@ -966,6 +1285,16 @@ export default function TeamManagement() {
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end gap-2">
+                        {member.role === 'user' && !member.is_agency_owner && (
+                          <button
+                            onClick={() => openEditAccessModal(member)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                            title="Configure allowed states and modes for this user"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                            Access
+                          </button>
+                        )}
                         {isAgencyAdmin && (
                           <button
                             onClick={() => openManageAccounts(member)}
@@ -997,7 +1326,7 @@ export default function TeamManagement() {
                 ))}
               {visibleTeamMembers.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
+                  <td colSpan={7} className="px-6 py-12 text-center text-gray-500 dark:text-gray-400">
                     No team members yet. Invite your first member to get started.
                   </td>
                 </tr>
@@ -1049,6 +1378,206 @@ export default function TeamManagement() {
                   Team members handle assigned field work. Account administrators can also manage this account's team, settings, branding, and backups. Neither role grants access to another account.
                 </p>
               </div>
+
+              {newMemberRole === 'account_admin' ? (
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-200">
+                  Account administrators automatically have access to <strong>all tabs</strong>, <strong>all states</strong>, and <strong>all modes</strong>.
+                </div>
+              ) : (
+                <div className="space-y-4 rounded-xl border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-gray-900/40">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        Visible App Tabs
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setNewMemberTabs([...ALL_APP_TAB_KEYS])}
+                        className={`rounded-md px-2 py-0.5 text-xs font-medium transition-colors ${
+                          ALL_APP_TAB_KEYS.every((k) => newMemberTabs.includes(k))
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-white text-gray-600 border border-gray-300 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600'
+                        }`}
+                      >
+                        All Tabs
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {APP_TAB_OPTIONS.map((tab) => {
+                        const checked = newMemberTabs.includes(tab.key);
+                        const isLastEnabled = checked && newMemberTabs.length === 1;
+                        return (
+                          <label
+                            key={tab.key}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 cursor-pointer transition-colors ${
+                              checked
+                                ? 'border-purple-300 bg-white dark:border-purple-700 dark:bg-gray-800'
+                                : 'border-gray-200 bg-gray-50/60 opacity-75 dark:border-gray-700 dark:bg-gray-800/40'
+                            }`}
+                          >
+                            <span className="text-xs font-medium text-gray-900 dark:text-white">{tab.label}</span>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isLastEnabled}
+                              onChange={() => toggleTabSelection(tab.key, newMemberTabs, setNewMemberTabs)}
+                              className="h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-500 disabled:opacity-50"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-gray-200 dark:border-gray-700 pt-3">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <label className="text-sm font-medium text-gray-800 dark:text-gray-200">
+                        Allowed Modes
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setNewMemberModes(['ldar'])}
+                          className={`rounded-md px-2 py-0.5 text-xs font-medium transition-colors ${
+                            newMemberModes.length === 1 && newMemberModes[0] === 'ldar'
+                              ? 'bg-teal-600 text-white'
+                              : 'bg-white text-gray-600 border border-gray-300 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600'
+                          }`}
+                        >
+                          LDAR Only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewMemberModes([...ALL_SYSTEM_MODE_KEYS])}
+                          className={`rounded-md px-2 py-0.5 text-xs font-medium transition-colors ${
+                            ALL_SYSTEM_MODE_KEYS.every((k) => newMemberModes.includes(k))
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white text-gray-600 border border-gray-300 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600'
+                          }`}
+                        >
+                          All Modes
+                        </button>
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      {MODE_OPTIONS.map((mode) => {
+                        const checked = newMemberModes.includes(mode.key);
+                        const isLastEnabled = checked && newMemberModes.length === 1;
+                        return (
+                          <label
+                            key={mode.key}
+                            className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
+                              checked
+                                ? 'border-teal-300 bg-white dark:border-teal-700 dark:bg-gray-800'
+                                : 'border-gray-200 bg-gray-50/60 opacity-75 dark:border-gray-700 dark:bg-gray-800/40'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-gray-900 dark:text-white">{mode.label}</p>
+                              <p className="text-xs text-gray-500 dark:text-gray-400">{mode.description}</p>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isLastEnabled}
+                              onChange={() => toggleModeSelection(mode.key, newMemberModes, setNewMemberModes)}
+                              className="h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500 disabled:opacity-50"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="border-t border-gray-200 dark:border-gray-700 pt-3">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <label className="text-sm font-medium text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                        <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                        Allowed States
+                      </label>
+                      <div className="flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setNewMemberAllStates(true)}
+                          className={`px-2.5 py-1 font-medium transition-colors ${
+                            newMemberAllStates
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white text-gray-600 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300'
+                          }`}
+                        >
+                          All States
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewMemberAllStates(false)}
+                          className={`px-2.5 py-1 font-medium transition-colors ${
+                            !newMemberAllStates
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white text-gray-600 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300'
+                          }`}
+                        >
+                          Specific States
+                        </button>
+                      </div>
+                    </div>
+
+                    {newMemberAllStates ? (
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        User can view facilities and compliance records across every state in this account.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {availableStates.map((code) => {
+                            const selected = newMemberStates.includes(code);
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                onClick={() => toggleStateSelection(code, newMemberStates, setNewMemberStates)}
+                                className={`rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                                  selected
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300'
+                                }`}
+                              >
+                                {code}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            maxLength={2}
+                            value={newCustomStateInput}
+                            onChange={(e) => setNewCustomStateInput(e.target.value.toUpperCase().replace(/[^A-Z]/g, ''))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                addCustomState(newCustomStateInput, newMemberStates, setNewMemberStates, () => setNewCustomStateInput(''));
+                              }
+                            }}
+                            placeholder="Add state (e.g. ND)"
+                            className="form-input text-xs py-1.5 flex-1 uppercase"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => addCustomState(newCustomStateInput, newMemberStates, setNewMemberStates, () => setNewCustomStateInput(''))}
+                            disabled={newCustomStateInput.length !== 2}
+                            className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                          >
+                            <Plus className="w-3.5 h-3.5" /> Add
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                          Database-enforced: user will only see facilities, surveys, leaks, maps, and reports in the selected state(s).
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="flex justify-end gap-3 mt-6">
                 <button
@@ -1273,6 +1802,268 @@ export default function TeamManagement() {
           </div>
         )
       }
+
+      {showEditAccessModal && editAccessMember && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full max-h-[calc(100vh-2rem)] overflow-y-auto">
+            <div className="p-6 border-b border-gray-200 dark:border-gray-700 flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
+                  <SlidersHorizontal className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                  Tab, Mode &amp; State Access
+                </h3>
+                <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
+                  {editAccessMember.full_name || editAccessMember.email}
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">{editAccessMember.email}</p>
+              </div>
+              <button
+                onClick={() => {
+                  setShowEditAccessModal(false);
+                  setEditAccessMember(null);
+                  setEditAccessError('');
+                }}
+                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {editAccessError && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-200">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <span>{editAccessError}</span>
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                    Visible App Tabs
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setEditTabs([...ALL_APP_TAB_KEYS])}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      ALL_APP_TAB_KEYS.every((k) => editTabs.includes(k))
+                        ? 'bg-purple-600 text-white'
+                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200'
+                    }`}
+                  >
+                    All Tabs
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {APP_TAB_OPTIONS.map((tab) => {
+                    const checked = editTabs.includes(tab.key);
+                    const isLastEnabled = checked && editTabs.length === 1;
+                    return (
+                      <label
+                        key={tab.key}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-purple-300 bg-purple-50/40 dark:border-purple-700 dark:bg-purple-900/20'
+                            : 'border-gray-200 bg-gray-50/60 opacity-75 dark:border-gray-700 dark:bg-gray-900/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-gray-900 dark:text-white">{tab.label}</p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isLastEnabled}
+                          onChange={() => toggleTabSelection(tab.key, editTabs, setEditTabs)}
+                          className="h-4 w-4 rounded border-gray-300 text-purple-600 focus:ring-purple-500 disabled:opacity-50"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label className="text-sm font-semibold text-gray-800 dark:text-gray-200">
+                    Allowed Modes
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditModes(['ldar'])}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        editModes.length === 1 && editModes[0] === 'ldar'
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200'
+                      }`}
+                    >
+                      LDAR Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditModes([...ALL_SYSTEM_MODE_KEYS])}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        ALL_SYSTEM_MODE_KEYS.every((k) => editModes.includes(k))
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-200'
+                      }`}
+                    >
+                      All Modes
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {MODE_OPTIONS.map((mode) => {
+                    const checked = editModes.includes(mode.key);
+                    const isLastEnabled = checked && editModes.length === 1;
+                    return (
+                      <label
+                        key={mode.key}
+                        className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-teal-300 bg-teal-50/40 dark:border-teal-700 dark:bg-teal-900/20'
+                            : 'border-gray-200 bg-gray-50/60 opacity-75 dark:border-gray-700 dark:bg-gray-900/30'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-gray-900 dark:text-white">{mode.label}</p>
+                          <p className="text-xs text-gray-500 dark:text-gray-400">{mode.description}</p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isLastEnabled}
+                          onChange={() => toggleModeSelection(mode.key, editModes, setEditModes)}
+                          className="h-4 w-4 rounded border-gray-300 text-teal-600 focus:ring-teal-500 disabled:opacity-50"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <label className="text-sm font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    Allowed States
+                  </label>
+                  <div className="flex rounded-lg border border-gray-300 dark:border-gray-600 overflow-hidden text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setEditAllStates(true)}
+                      className={`px-2.5 py-1 font-medium transition-colors ${
+                        editAllStates
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-white text-gray-600 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300'
+                      }`}
+                    >
+                      All States
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditAllStates(false)}
+                      className={`px-2.5 py-1 font-medium transition-colors ${
+                        !editAllStates
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-white text-gray-600 hover:bg-gray-100 dark:bg-gray-800 dark:text-gray-300'
+                      }`}
+                    >
+                      Specific States
+                    </button>
+                  </div>
+                </div>
+
+                {editAllStates ? (
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    This user can see facilities and compliance records across every state in this account.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {availableStates.map((code) => {
+                        const selected = editStates.includes(code);
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            onClick={() => toggleStateSelection(code, editStates, setEditStates)}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                              selected
+                                ? 'border-blue-600 bg-blue-600 text-white'
+                                : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300'
+                            }`}
+                          >
+                            {code}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        maxLength={2}
+                        value={editCustomStateInput}
+                        onChange={(e) => setEditCustomStateInput(e.target.value.toUpperCase().replace(/[^A-Z]/g, ''))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addCustomState(editCustomStateInput, editStates, setEditStates, () => setEditCustomStateInput(''));
+                          }
+                        }}
+                        placeholder="Add state (e.g. ND)"
+                        className="form-input text-xs py-1.5 flex-1 uppercase"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => addCustomState(editCustomStateInput, editStates, setEditStates, () => setEditCustomStateInput(''))}
+                        disabled={editCustomStateInput.length !== 2}
+                        className="inline-flex items-center gap-1 rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-40 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Add
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                      Enforced at the database layer — changes take effect immediately on the user&apos;s next refresh.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-6 border-t border-gray-200 dark:border-gray-700 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEditAccessModal(false);
+                  setEditAccessMember(null);
+                  setEditAccessError('');
+                }}
+                disabled={savingAccess}
+                className="px-4 py-2 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveMemberAccess}
+                disabled={savingAccess}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center gap-2"
+              >
+                {savingAccess ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  'Save Access'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showManageAccountsModal && manageAccountsMember && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">

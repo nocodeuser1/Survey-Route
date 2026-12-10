@@ -24,7 +24,8 @@ import { getCoords } from '../utils/coordinates';
 import ResetRouteStatusModal from './ResetRouteStatusModal';
 import { getRouteStatusRenderModel } from '../utils/routeStatus';
 import { useAuth } from '../contexts/AuthContext';
-import { canUserAccessLdarMode, facilityNeedsLdarAttention, getFacilityLdarCompliance } from '../utils/ldar';
+import { useAccount } from '../contexts/AccountContext';
+import { facilityNeedsLdarAttention, getFacilityLdarCompliance } from '../utils/ldar';
 
 // Last overrun-refit signature per saved plan, kept outside the component so
 // a remount of the route list doesn't refit the same plan again.
@@ -139,8 +140,9 @@ const formatHoursMinutes = (minutes: number): string => {
 };
 
 export default function RouteResults({ result, settings, facilities, userId, teamNumber, onRefresh, accountId, onFacilitiesUpdated, isRefreshing, showOnlySettings = false, showOnlyRouteList = false, homeBase, onSaveCurrentRoute, onLoadRoute, currentRouteId, onRouteRenamed, currentRouteName, nextRouteDayNumber, routeStopCount, routeScopeIsSubset = false, onUseAllEligible, onRegenerateAllEligible, onConfigureHomeBase, showRefreshOptions: externalShowRefreshOptions, onShowRefreshOptions, onUpdateResult, onPersistRouteResult, onMoveFacility, onMoveFacilities, onAddFacilitiesToRoute, isRouteEditing = false, runRouteEdit, visitDurationFor, completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideExternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false }, onShowOnMap, onApplyWithTimeRefresh, surveyType: externalSurveyType, onSurveyTypeChange, surveyTypeKind: externalSurveyTypeKind, planRouteProgress }: RouteResultsProps) {
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const { supabaseUser } = useAuth();
+  const { canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
   const [inspections, setInspections] = useState<Map<string, Inspection>>(new Map());
   const [routeVisitEvents, setRouteVisitEvents] = useState<RouteVisitEvent[]>([]);
   const [selectedFacility, setSelectedFacility] = useState<Facility | null>(null);

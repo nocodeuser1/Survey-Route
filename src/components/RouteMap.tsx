@@ -14,6 +14,7 @@ import { getRouteStatusRenderModel } from '../utils/routeStatus';
 import { getSPCCPlanStatus } from '../utils/spccStatus';
 import NavigationPopup from './NavigationPopup';
 import FacilityDetailModal from './FacilityDetailModal';
+import { GateCodeBadge } from './GateCodeField';
 import SPCCPlanDetailModal from './SPCCPlanDetailModal';
 import LDARFacilityDetailModal from './LDARFacilityDetailModal';
 import LDARSurveyModal from './LDARSurveyModal';
@@ -25,7 +26,7 @@ import MapFilterPanel, { type RegionOptionCount } from './MapFilterPanel';
 import MapInvalidCoordsBanner, { type InvalidCoordFacilityItem } from './MapInvalidCoordsBanner';
 import MapLocationDrawer from './MapLocationDrawer';
 import { diagnoseCoordinates, getCoords, hasCoords } from '../utils/coordinates';
-import { canUserAccessLdarMode, facilityNeedsLdarAttention } from '../utils/ldar';
+import { facilityNeedsLdarAttention } from '../utils/ldar';
 import {
   MAP_BUCKET_META,
   createDefaultMapFilterState,
@@ -43,7 +44,7 @@ import {
   summarizeGroupRouteStops,
   type MapLocationGroup,
 } from '../utils/mapFacilityGrouping';
-import { useAuth } from '../contexts/AuthContext';
+import { useAccount } from '../contexts/AccountContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { requestMapLocation } from '../utils/mapLocation';
 import { newestCompletedAt } from '../utils/inspectionDeviceBackup';
@@ -274,8 +275,8 @@ function placeAnchoredPopover(
 }
 
 export default function RouteMap({ result, homeBase, nextRouteDayNumber, selectedDay = null, onReassignFacility, onBulkReassignFacilities, onRemoveFacilityFromRoute, isRouteEditing = false, domainRefreshToken, isFullScreen = false, onUpdateRoute, accountId, settings, inspections = [], completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false, hideExternallyCompleted: false, hideCurrentLdar: false }, facilities = [], userId, teamNumber = 1, onFacilitiesChange, onFacilityPatch, onAddFacilityToRoute, onAddFacilitiesToRoute, onShowOnMap, targetCoords, onNavigateToView, onToggleHideCompleted, onToggleMarkerScope, onEnterFullscreen, onExitFullscreen, onClearTargetCoords, navigationMode: externalNavigationMode, onNavigationModeChange, onInspectionFormActiveChange, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, onManualInspectionCompletion, triggerFitBounds, onEditFacility, locationTracking: externalLocationTracking, onLocationTrackingChange, surveyType = 'all', surveyTypeKind, showOnlyRouteFacilities = false, planRouteStopsByFacilityId, routeStatusStopsByScope, routeStatusRunInitialized }: RouteMapProps) {
-  const { user, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
+  const { canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
   const [localLdarRefreshSeq, setLocalLdarRefreshSeq] = useState(0);
   const { isOnline } = useOnlineStatus();
   const rawEffectiveKind: MapEffectiveSurveyKind =
@@ -5541,6 +5542,14 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
                   return c ? `${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}` : 'No Coordinates';
                 })()}
               </p>
+              {contextMenu.facility.has_gate_lock && (
+                <div className="mt-1.5">
+                  <GateCodeBadge
+                    hasGateLock={contextMenu.facility.has_gate_lock}
+                    gateCode={contextMenu.facility.gate_code}
+                  />
+                </div>
+              )}
             </div>
 
             {/* Actions */}

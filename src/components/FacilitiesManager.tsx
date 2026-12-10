@@ -2,7 +2,7 @@ import ModalPortal from './ModalPortal';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useFacilityIdLabel } from '../hooks/useFacilityIdLabel';
-import { MapPin, Trash2, FileText, CheckCircle, AlertCircle, Plus, Edit2, X, Upload, Save, Filter, FileDown, Undo2, Columns, GripVertical, ChevronDown, ChevronUp, Database, DollarSign, ClipboardList, ShieldCheck, ArrowUp, ArrowDown, Loader2, Calendar, Eye, EyeOff, Clock, Route, Download, Link as LinkIcon, Copy, Check, MessageCircle, MoveHorizontal, MoreHorizontal, Tag as TagIcon, Wind, Flame } from 'lucide-react';
+import { MapPin, Trash2, FileText, CheckCircle, AlertCircle, Plus, Edit2, X, Upload, Save, Filter, FileDown, Undo2, Columns, GripVertical, ChevronDown, ChevronUp, Database, DollarSign, ClipboardList, ShieldCheck, ArrowUp, ArrowDown, Loader2, Calendar, Eye, EyeOff, Clock, Route, Download, Link as LinkIcon, Copy, Check, MessageCircle, MoveHorizontal, MoreHorizontal, Tag as TagIcon, Wind, Flame, PauseCircle, Info } from 'lucide-react';
 import JSZip from 'jszip';
 import { Facility, FacilityComment, FacilityStatus, Inspection, SurveyType, SurveyField, FacilitySurveyData, type PhotoVisitEvent, type PhotoVisitEventRevision, supabase } from '../lib/supabase';
 import {
@@ -27,6 +27,7 @@ import SearchInput from './SearchInput';
 import InspectionReportExport from './InspectionReportExport';
 import SPCCStatusBadge from './SPCCStatusBadge';
 import PhotosTakenStatusBadge from './PhotosTakenStatusBadge';
+import { GateCodeField, type GateCodeValue } from './GateCodeField';
 import CustomFilterBuilder from './CustomFilterBuilder';
 import {
   evaluateAllRules,
@@ -55,7 +56,7 @@ import { hapticTick } from '../utils/haptics';
 import { getFacilityInspectionExpiry, isExternalCompletionCurrent, INSPECTION_COUNTDOWN_DAYS } from '../utils/inspectionUtils';
 import { getSPCCPlanStatus, getSPCCPlanStatusText, formatDayCount, isRecertificationActive } from '../utils/spccStatus';
 import { buildPlanFilename, pickFacilityFilenameName } from '../utils/spccPlans';
-import { getLdarSitePlanState, isLdarSitePlanRequired, buildLdarSitePlanFilename, LDAR_PROXY_NOTE, LDAR_CUTOFF_LABEL, getFacilityLdarCompliance, LDAR_FREQUENCY_LABELS, canUserAccessLdarMode } from '../utils/ldar';
+import { getLdarSitePlanState, isLdarSitePlanRequired, buildLdarSitePlanFilename, LDAR_PROXY_NOTE, LDAR_CUTOFF_LABEL, getFacilityLdarCompliance, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
 import { formatDate, nowInAccountTimeZone, parseLocalDate, parseDateInput } from '../utils/dateUtils';
 import { ParseResult, ParsedFacility } from '../utils/csvParser';
 import { getCoords } from '../utils/coordinates';
@@ -149,7 +150,7 @@ function TouchTooltipButton({
 }
 
 type BaseColumnId = 'name' | 'state_code' | 'address' | 'latitude' | 'longitude' | 'visit_duration' | 'county' | 'camino_facility_id' | 'facility_group' | 'tags' | 'historical_name' |
-  'spcc_status' | 'spcc_plan_uploaded' | 'inspection_status' | 'inspection_findings' | 'recertification_status' | 'notes' |
+  'spcc_status' | 'spcc_plan_uploaded' | 'inspection_status' | 'inspection_findings' | 'recertification_status' | 'notes' | 'gate_code' |
   'first_prod_date' | 'spcc_due_date' | 'spcc_inspection_date' | 'spcc_pe_stamp_date' | 'spcc_completion_type' |
   'photos_taken' | 'latest_photo_date' | 'field_visit_date' | 'estimated_oil_per_day' |
   'berm_depth_inches' | 'berm_length' | 'berm_width' |
@@ -192,7 +193,7 @@ const BASE_COLUMNS_ORDER: BaseColumnId[] = [
   'name', 'state_code', 'spcc_status', 'ldar_schedule_status', 'ldar_open_leaks', 'ldar_frequency_method', 'ldar_last_survey_date', 'ldar_next_survey_due', 'ldar_regulations',
   'historical_name', 'address', 'latitude', 'longitude', 'visit_duration', 'county', 'camino_facility_id', 'facility_group', 'tags',
   'status', 'day_assignment', 'team_assignment',
-  'spcc_plan_uploaded', 'inspection_status', 'inspection_findings', 'recertification_status', 'notes',
+  'spcc_plan_uploaded', 'inspection_status', 'inspection_findings', 'recertification_status', 'notes', 'gate_code',
   'first_prod_date', 'spcc_due_date', 'spcc_pe_stamp_date', 'spcc_inspection_date', 'spcc_completion_type',
   'photos_taken', 'latest_photo_date', 'field_visit_date', 'estimated_oil_per_day',
   'berm_depth_inches', 'berm_length', 'berm_width',
@@ -231,6 +232,7 @@ const COLUMN_LABELS: Record<BaseColumnId, string> = {
   inspection_findings: 'Last Inspection Findings',
   recertification_status: 'Recertification Status',
   notes: 'Notes',
+  gate_code: 'Gate Code',
   first_prod_date: 'Initial Production',
   spcc_due_date: 'SPCC Due',
   spcc_pe_stamp_date: 'PE Stamp Date',
@@ -291,9 +293,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   // users still get a responsive local-only UI for their session, but the
   // team-wide default they see on a fresh load is whatever the owner
   // curated. See the docstring on useFacilitiesPreferences for details.
-  const { isAgencyAdmin } = useAccount();
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const { isAgencyAdmin, canAccessMode } = useAccount();
+  const { user: authUser } = useAuth();
+  const canAccessLdarMode = canAccessMode('ldar');
   // Stamped onto resolved_by_name when a comment is checked off from the
   // quick-peek popover — same expression the full editor uses, so the two
   // paths attribute completions identically.
@@ -1268,7 +1270,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const filtersTriggerRef = useRef<HTMLDivElement | null>(null);
   const [filtersDropdownStyle, setFiltersDropdownStyle] = useState<{
     top: number;
-    right: number;
+    left: number;
     maxHeight: number;
   } | null>(null);
 
@@ -1278,8 +1280,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       return;
     }
     const SM_BREAKPOINT = 640; // matches Tailwind's `sm:`
+    const PANEL_WIDTH = 448; // matches `sm:w-[448px]`
     const computeCoords = () => {
-      // On true mobile, fall back to the centred-modal layout (no inline
+      // On true mobile, fall back to the bottom-sheet layout (no inline
       // style) — that's already friendly on phones. Only override on
       // sm+ where the dropdown anchors to the toolbar button and we
       // need to bound it to the visible viewport.
@@ -1294,11 +1297,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
       const gap = 8;
       const top = Math.min(
         rect.bottom + gap,
-        Math.max(margin, window.innerHeight - 200),
+        Math.max(margin, window.innerHeight - 240),
       );
-      const right = Math.max(margin, window.innerWidth - rect.right);
-      const maxHeight = Math.max(160, window.innerHeight - top - margin);
-      setFiltersDropdownStyle({ top, right, maxHeight });
+      const left = Math.max(
+        margin,
+        Math.min(rect.left, window.innerWidth - PANEL_WIDTH - margin),
+      );
+      const maxHeight = Math.max(200, window.innerHeight - top - margin);
+      setFiltersDropdownStyle({ top, left, maxHeight });
     };
     computeCoords();
     window.addEventListener('resize', computeCoords);
@@ -1329,6 +1335,21 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const [mobileContextMenu, setMobileContextMenu] = useState<{ facilityId: string, x: number, y: number } | null>(null);
   const [pressTimer, setPressTimer] = useState<NodeJS.Timeout | null>(null);
   const [showSoldFacilities, setShowSoldFacilities] = useState(facPrefs.show_sold_facilities);
+  const [showShutInFacilities, setShowShutInFacilities] = useState(Boolean(facPrefs.show_shut_in_facilities));
+  const toggleShowSoldFacilities = () => {
+    setShowSoldFacilities(prev => {
+      const next = !prev;
+      if (next) setShowShutInFacilities(false);
+      return next;
+    });
+  };
+  const toggleShowShutInFacilities = () => {
+    setShowShutInFacilities(prev => {
+      const next = !prev;
+      if (next) setShowSoldFacilities(false);
+      return next;
+    });
+  };
   // "In Route" filter — when active, only show facilities currently in the
   // loaded route. Not persisted: it only makes sense while a route is loaded.
   const [inRouteFilter, setInRouteFilter] = useState(false);
@@ -1432,6 +1453,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const stateMenuRef = useRef<HTMLDivElement | null>(null);
   const stateMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [notesOverrides, setNotesOverrides] = useState<Record<string, string | null>>({});
+  const [gateCodeOverrides, setGateCodeOverrides] = useState<Record<string, GateCodeValue>>({});
   const [showNotesSymbols, setShowNotesSymbols] = useState(false);
   const notesTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [deletingFacilityIds, setDeletingFacilityIds] = useState<Set<string>>(new Set());
@@ -1514,9 +1536,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
   const headerSentinelRef = useRef<HTMLDivElement>(null);
 
 
-  // Clear optimistic notes overrides when facilities prop refreshes
+  // Clear optimistic notes & gate code overrides when facilities prop refreshes
   useEffect(() => {
     setNotesOverrides({});
+    setGateCodeOverrides({});
   }, [facilities]);
 
   // Listen for AI Teammate table filter / selection / invoice view commands
@@ -1799,6 +1822,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     stateFilter !== '' ||
     selectedReportType !== defaultReportTypeForMode ||
     showSoldFacilities ||
+    showShutInFacilities ||
     spccPlanFilter !== 'all' ||
     ldarQuickFilter !== 'all' ||
     ldarFilter !== 'all' ||
@@ -1807,6 +1831,25 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     (spccMode === 'plan' && planInvoiceFilter !== 'all') ||
     (spccMode === 'inspection' && inspectionInvoiceFilter !== 'all') ||
     (spccMode === 'ldar' && ldarInvoiceFilter !== 'all');
+
+  const clearAllFilters = () => {
+    setStatusFilters([]);
+    setStateFilter('');
+    // Reset to the current mode's default report type, not hard-coded 'all' —
+    // otherwise clearing in plan or inspection mode would flip report type away
+    // from the mode's natural value.
+    setSelectedReportType(defaultReportTypeForMode);
+    setShowSoldFacilities(false);
+    setShowShutInFacilities(false);
+    setSpccPlanFilter('all');
+    setLdarQuickFilter('all');
+    setLdarFilter('all');
+    setInRouteFilter(false);
+    setCustomFilterRules([]);
+    setPlanInvoiceFilter('all');
+    setInspectionInvoiceFilter('all');
+    setLdarInvoiceFilter('all');
+  };
 
   const toggleStatusFilter = (value: string) => {
     setStatusFilters(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value]);
@@ -1895,9 +1938,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     updateFacPrefs({
       search_query: searchQuery,
       show_sold_facilities: showSoldFacilities,
+      show_shut_in_facilities: showShutInFacilities,
       custom_filter_rules: customFilterRules,
     });
-  }, [searchQuery, showSoldFacilities, customFilterRules]);
+  }, [searchQuery, showSoldFacilities, showShutInFacilities, customFilterRules]);
 
   // Close edit modal on Escape key
   useEffect(() => {
@@ -2198,12 +2242,15 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
 
       const matchesReportType = matchesReportTypeFilter(facility);
 
-      // Status filter (Active vs Sold)
+      // Operational status scope (Active by default, or Shut-in / Sold when toggled)
       const isSold = facility.status === 'sold';
+      const isShutIn = facility.status === 'shut_in';
       if (showSoldFacilities) {
         if (!isSold) return false;
+      } else if (showShutInFacilities) {
+        if (!isShutIn) return false;
       } else {
-        if (isSold) return false;
+        if (isSold || isShutIn) return false;
       }
 
       if (stateFilter && getEffectiveStateCode(facility) !== (stateFilter === NO_STATE ? '' : stateFilter)) {
@@ -2591,6 +2638,9 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
             return facility.status || 'active';
           case 'notes':
             return facility.notes || '';
+          case 'gate_code':
+            if (!facility.has_gate_lock) return '';
+            return facility.gate_code || 'Locked';
           default:
             return '';
         }
@@ -2632,19 +2682,24 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
 
 
 
-  // States present on the pads currently in scope (sold or not, per the sold
-  // toggle), for the toolbar and Filters state dropdowns.
+  // States present on the pads currently in scope (active, shut-in, or sold),
+  // for the toolbar and Filters state controls.
   const stateOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const f of facilities) {
-      if ((f.status === 'sold') !== showSoldFacilities) continue;
+      const inScope = showSoldFacilities
+        ? f.status === 'sold'
+        : showShutInFacilities
+          ? f.status === 'shut_in'
+          : f.status !== 'sold' && f.status !== 'shut_in';
+      if (!inScope) continue;
       const code = getEffectiveStateCode(f);
       counts.set(code, (counts.get(code) || 0) + 1);
     }
     return [...counts.entries()]
       .map(([code, count]) => ({ code, count, label: code ? getUSStateName(code) || code : 'No state set' }))
       .sort((a, b) => (a.code ? a.label : '~').localeCompare(b.code ? b.label : '~'));
-  }, [facilities, showSoldFacilities, getEffectiveStateCode]);
+  }, [facilities, showSoldFacilities, showShutInFacilities, getEffectiveStateCode]);
   // A chosen state that is no longer in the data falls back to all states.
   useEffect(() => {
     if (!stateFilter) return;
@@ -2652,11 +2707,22 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     if (!stateOptions.some(o => o.code === wanted)) setStateFilter('');
   }, [stateFilter, stateOptions]);
 
+  const shutInFacilityCount = useMemo(
+    () => facilities.filter(f => f.status === 'shut_in').length,
+    [facilities],
+  );
+  const soldFacilityCount = useMemo(
+    () => facilities.filter(f => f.status === 'sold').length,
+    [facilities],
+  );
+
   const filteredFacilities = getFilteredAndSortedFacilities();
-  // Only sold visibility changes the total; other filters affect the visible count.
+  // Scope toggles (Active / Shut-in / Sold) set the denominator; other filters narrow the numerator.
   const totalFacilityCount = showSoldFacilities
-    ? facilities.length
-    : facilities.filter(facility => facility.status !== 'sold').length;
+    ? soldFacilityCount
+    : showShutInFacilities
+      ? shutInFacilityCount
+      : facilities.filter(facility => facility.status !== 'sold' && facility.status !== 'shut_in').length;
 
   const handleEdit = (facility: Facility) => {
     // Always open modal/fullscreen edit view for all devices
@@ -4402,6 +4468,39 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
     return facility.notes || null;
   };
 
+  const getEffectiveGateCode = (facility: Facility): GateCodeValue => {
+    if (facility.id in gateCodeOverrides) return gateCodeOverrides[facility.id];
+    return {
+      has_gate_lock: Boolean(facility.has_gate_lock),
+      gate_code: facility.gate_code ?? null,
+    };
+  };
+
+  const handleGateCodeChange = async (facilityId: string, next: GateCodeValue) => {
+    setGateCodeOverrides(prev => ({ ...prev, [facilityId]: next }));
+    try {
+      const { error: updateError } = await supabase
+        .from('facilities')
+        .update({
+          has_gate_lock: next.has_gate_lock,
+          gate_code: next.gate_code,
+        })
+        .eq('id', facilityId);
+
+      if (updateError) throw updateError;
+
+      onFacilitiesChange();
+    } catch (err: any) {
+      console.error('Error saving gate code:', err);
+      setError(err.message || 'Failed to save gate code');
+      setGateCodeOverrides(prev => {
+        const copy = { ...prev };
+        delete copy[facilityId];
+        return copy;
+      });
+    }
+  };
+
   const handleNotesCancel = () => {
     setEditingNotesId(null);
     setShowNotesSymbols(false);
@@ -5019,8 +5118,22 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
           </div>
         );
       }
+      case 'gate_code': {
+        const effectiveGate = getEffectiveGateCode(facility);
+        return (
+          <div className="py-0.5">
+            <GateCodeField
+              hasGateLock={effectiveGate.has_gate_lock}
+              gateCode={effectiveGate.gate_code}
+              onChange={(next) => handleGateCodeChange(facility.id, next)}
+              size="compact"
+            />
+          </div>
+        );
+      }
       case 'notes': {
         const effectiveNotes = getEffectiveNotes(facility);
+        const effectiveGate = getEffectiveGateCode(facility);
         if (editingNotesId === facility.id) {
           return (
             <div className="flex flex-col gap-1 min-w-[200px] relative">
@@ -5058,32 +5171,53 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                   </div>
                 )}
               </div>
-              <div className="flex gap-1">
-                <button
-                  onClick={() => handleNotesSave(facility.id)}
-                  style={{ minHeight: 0, minWidth: 0 }}
-                  className="px-2.5 py-0.5 text-xs text-blue-600 dark:text-blue-400 bg-blue-500/10 dark:bg-blue-400/10 rounded-md hover:bg-blue-500/20 dark:hover:bg-blue-400/20 backdrop-blur-sm transition-colors leading-tight"
-                >
-                  Save
-                </button>
-                <button
-                  onClick={handleNotesCancel}
-                  style={{ minHeight: 0, minWidth: 0 }}
-                  className="px-2.5 py-0.5 text-xs text-gray-500 dark:text-gray-400 bg-white/10 dark:bg-white/5 rounded-md hover:bg-white/20 dark:hover:bg-white/10 backdrop-blur-sm transition-colors leading-tight"
-                >
-                  Cancel
-                </button>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex gap-1">
+                  <button
+                    onClick={() => handleNotesSave(facility.id)}
+                    style={{ minHeight: 0, minWidth: 0 }}
+                    className="px-2.5 py-0.5 text-xs text-blue-600 dark:text-blue-400 bg-blue-500/10 dark:bg-blue-400/10 rounded-md hover:bg-blue-500/20 dark:hover:bg-blue-400/20 backdrop-blur-sm transition-colors leading-tight"
+                  >
+                    Save
+                  </button>
+                  <button
+                    onClick={handleNotesCancel}
+                    style={{ minHeight: 0, minWidth: 0 }}
+                    className="px-2.5 py-0.5 text-xs text-gray-500 dark:text-gray-400 bg-white/10 dark:bg-white/5 rounded-md hover:bg-white/20 dark:hover:bg-white/10 backdrop-blur-sm transition-colors leading-tight"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <GateCodeField
+                  hasGateLock={effectiveGate.has_gate_lock}
+                  gateCode={effectiveGate.gate_code}
+                  onChange={(next) => handleGateCodeChange(facility.id, next)}
+                  size="compact"
+                />
               </div>
             </div>
           );
         }
         return (
-          <div
-            className="cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 p-1 rounded min-h-[2rem] whitespace-pre-wrap break-words"
-            onClick={() => handleNotesEdit(facility.id, effectiveNotes || '')}
-            title="Click to edit notes"
-          >
-            {effectiveNotes || <span className="text-gray-400 italic text-sm">Click to add notes...</span>}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div
+              className={`flex-1 min-w-0 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 px-1 py-0.5 rounded ${
+                effectiveNotes ? 'whitespace-pre-wrap break-words' : 'truncate'
+              }`}
+              onClick={() => handleNotesEdit(facility.id, effectiveNotes || '')}
+              title={effectiveNotes ? `${effectiveNotes} (click to edit)` : 'Click to edit notes'}
+            >
+              {effectiveNotes || <span className="text-gray-400 italic text-xs">Click to add notes...</span>}
+            </div>
+            {effectiveGate.has_gate_lock && (
+              <GateCodeField
+                hasGateLock={effectiveGate.has_gate_lock}
+                gateCode={effectiveGate.gate_code}
+                onChange={(next) => handleGateCodeChange(facility.id, next)}
+                size="compact"
+                className="shrink-0"
+              />
+            )}
           </div>
         );
       }
@@ -5754,12 +5888,46 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                   <span className="text-xs sm:text-sm text-gray-400 dark:text-gray-500 font-normal">{filteredFacilities.length}/{totalFacilityCount}</span>
                 )}
               </div>
-              {/* Active custom-filter chips — visible even when the Filters
-                  dropdown is closed so the user can see what's active and
-                  remove rules one-click. Each chip is the rule's
-                  human-readable summary; the X removes that rule. */}
-              {customFilterRules.length > 0 && (
+              {/* Active filter chips — visible even when the Filters dropdown is
+                  closed so the user can see what's active and clear in one click. */}
+              {(showShutInFacilities || showSoldFacilities || inRouteFilter || customFilterRules.length > 0) && (
                 <div className="hidden sm:flex items-center gap-1.5 flex-wrap ml-1">
+                  {showShutInFacilities && (
+                    <button
+                      type="button"
+                      onClick={() => setShowShutInFacilities(false)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-full bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 ring-1 ring-amber-200 dark:ring-amber-700/60 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors whitespace-nowrap"
+                      title="Back to active facilities"
+                    >
+                      <PauseCircle className="w-3 h-3" />
+                      Shut-in
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                  {showSoldFacilities && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSoldFacilities(false)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-full bg-orange-50 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300 ring-1 ring-orange-200 dark:ring-orange-700/60 hover:bg-orange-100 dark:hover:bg-orange-900/50 transition-colors whitespace-nowrap"
+                      title="Back to active facilities"
+                    >
+                      <DollarSign className="w-3 h-3" />
+                      Sold
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                  {inRouteFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setInRouteFilter(false)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 ring-1 ring-blue-200 dark:ring-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors whitespace-nowrap"
+                      title="Clear In Route filter"
+                    >
+                      <Route className="w-3 h-3" />
+                      In Route
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                   {customFilterRules.map((r) => {
                     const desc = describeRule(r, facilityIdLabel.long, filterFields);
                     return (
@@ -6066,22 +6234,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                       onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        setStatusFilters([]);
-                        setStateFilter('');
-                        // Reset to the current mode's default report type, not
-                        // hard-coded 'all' — otherwise clicking the X in plan
-                        // or inspection mode would flip the report type away
-                        // from the mode's natural value.
-                        setSelectedReportType(defaultReportTypeForMode);
-                        setShowSoldFacilities(false);
-                        setSpccPlanFilter('all');
-                        setLdarQuickFilter('all');
-                        setLdarFilter('all');
-                        setInRouteFilter(false);
-                        setCustomFilterRules([]);
-                        setPlanInvoiceFilter('all');
-                        setInspectionInvoiceFilter('all');
-                        setLdarInvoiceFilter('all');
+                        clearAllFilters();
                       }}
                       title="Clear all filters"
                       aria-label="Clear all filters"
@@ -6122,223 +6275,383 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                         role="dialog"
                         aria-modal="true"
                         aria-labelledby="facilities-filters-title"
-                        className="fixed inset-x-2 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-[1000001] flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-1rem)] w-auto flex-col gap-3 overflow-y-auto rounded-2xl border border-gray-200 bg-white p-3 pt-0 shadow-2xl dark:border-gray-600 dark:bg-gray-800 sm:inset-x-auto sm:bottom-auto sm:left-auto sm:right-auto sm:w-80 sm:max-h-none sm:rounded-lg sm:shadow-xl"
+                        className="fixed inset-x-2 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-[1000001] flex max-h-[calc(100dvh-env(safe-area-inset-top)-env(safe-area-inset-bottom)-1rem)] w-auto flex-col gap-3 overflow-y-auto rounded-2xl border border-gray-200 bg-white p-3.5 pt-0 shadow-2xl dark:border-gray-600/80 dark:bg-gray-800 sm:inset-x-auto sm:bottom-auto sm:left-auto sm:right-auto sm:w-[448px] sm:max-h-none sm:rounded-xl sm:shadow-2xl"
                         style={filtersDropdownStyle ? {
                           top: filtersDropdownStyle.top,
-                          right: filtersDropdownStyle.right,
+                          left: filtersDropdownStyle.left,
                           maxHeight: filtersDropdownStyle.maxHeight,
                         } : undefined}
                       >
-                        <div className="sticky top-0 z-10 -mx-3 flex items-center justify-between border-b border-gray-200 bg-white px-3 pb-2 pt-3 dark:border-gray-700 dark:bg-gray-800">
-                          <h3 id="facilities-filters-title" className="text-base font-semibold text-gray-900 dark:text-white">
-                            Filters
-                          </h3>
-                          <button
-                            type="button"
-                            autoFocus
-                            onClick={() => setShowFilters(false)}
-                            aria-label="Close filters"
-                            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700"
-                          >
-                            <X className="h-5 w-5" />
-                          </button>
+                        {/* Sticky header with live match counter & Clear All */}
+                        <div className="sticky top-0 z-10 -mx-3.5 flex items-center justify-between border-b border-gray-200 bg-white/95 backdrop-blur px-3.5 py-2.5 dark:border-gray-700 dark:bg-gray-800/95">
+                          <div className="flex items-center gap-2">
+                            <h3 id="facilities-filters-title" className="text-sm font-semibold text-gray-900 dark:text-white">
+                              Filters
+                            </h3>
+                            <span className="inline-flex items-center rounded-full bg-gray-100 dark:bg-gray-700/80 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:text-gray-300 tabular-nums">
+                              {filteredFacilities.length} / {totalFacilityCount}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {hasActiveFilter && (
+                              <button
+                                type="button"
+                                onClick={clearAllFilters}
+                                className="rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/30 transition-colors"
+                              >
+                                Clear all
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              autoFocus
+                              onClick={() => setShowFilters(false)}
+                              aria-label="Close filters"
+                              className="inline-flex min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 sm:h-7 sm:w-7 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          </div>
                         </div>
-                        {/* Custom-rule builder. Stays at the top of the
-                            dropdown — it's the most expressive control and
-                            the one the user will reach for when the canned
-                            options below don't combine. */}
+
+                        {/* Custom-rule builder (compact single-row with hover tooltip) */}
                         <CustomFilterBuilder
                           fields={filterFields}
                           rules={customFilterRules}
                           onChange={setCustomFilterRules}
                         />
-                        <div className="h-px bg-gray-200 dark:bg-gray-600" />
-                        {/* Status — multi-select checkboxes */}
-                        <div className="flex flex-col gap-1.5">
-                          <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Status</p>
-                          <div className="flex flex-col gap-1">
-                            {(spccMode === 'plan' ? [
-                              { value: 'plan_overdue', label: 'Overdue' },
-                              { value: 'plan_awaiting_pe_stamp', label: 'Awaiting PE Stamp' },
-                              { value: 'plan_expired', label: 'Expired' },
-                              { value: 'plan_expiring', label: 'Expiring' },
-                              { value: 'plan_upcoming', label: 'Upcoming / Due Soon' },
-                              { value: 'plan_valid', label: 'SPCC Valid' },
-                              { value: 'plan_recertified', label: 'SPCC Recertified' },
-                              { value: 'plan_no_ip', label: 'No IP Date' },
-                            ] : spccMode === 'ldar' ? [
-                              { value: 'ldar_overdue', label: 'Survey Overdue' },
-                              { value: 'ldar_leaks', label: 'Has Open Leaks' },
-                              { value: 'ldar_due_soon', label: 'Due Within 30 Days' },
-                              { value: 'ldar_due_60', label: 'Due Within 60 Days' },
-                              { value: 'ldar_pending_initial', label: 'Initial Survey Pending' },
-                              { value: 'ldar_current', label: 'Current' },
-                              { value: 'ldar_exempt', label: 'Exempt' },
-                            ] : [
-                              { value: 'overdue', label: 'Overdue' },
-                              { value: 'expired', label: 'Expired' },
-                              { value: 'due_soon', label: 'Due Soon' },
-                              { value: 'expiring', label: 'Expiring' },
-                              { value: 'upcoming', label: 'Upcoming' },
-                              { value: 'inspected', label: 'Inspected' },
-                              { value: 'no_ip', label: 'No IP Date' },
-                            ]).map(opt => (
-                              <label key={opt.value} className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200 cursor-pointer select-none rounded px-1 py-0.5 hover:bg-gray-50 dark:hover:bg-gray-700">
-                                <input
-                                  type="checkbox"
-                                  checked={statusFilters.includes(opt.value)}
-                                  onChange={() => toggleStatusFilter(opt.value)}
-                                  className="rounded accent-blue-600 focus:ring-blue-500"
-                                />
-                                {opt.label}
-                              </label>
-                            ))}
-                          </div>
-                        </div>
-                        {/* Report Type */}
-                        {spccMode !== 'ldar' && (
-                          <div className="flex flex-col gap-1.5">
-                            <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Report Type</p>
-                            <select
-                              value={effectiveReportType}
-                              onChange={(e) => handleReportTypeChange(e.target.value as any)}
-                              className="form-select w-full text-sm"
-                              title="Filter by report type"
-                            >
-                              <option value="all">All</option>
-                              {spccMode !== 'inspection' && (
-                                <option value="spcc_plan">SPCC Plan</option>
-                              )}
-                              {spccMode !== 'plan' && (
-                                <>
-                                  <option value="spcc_inspection">SPCC Inspection</option>
-                                  <option value="spcc_inspection_internal">SPCC Inspection Internal</option>
-                                  <option value="spcc_inspection_external">SPCC Inspection External</option>
-                                </>
-                              )}
-                            </select>
-                          </div>
-                        )}
-                        {/* LDAR Site Plan filter — Quad Ob (40 CFR 60 OOOOb)
-                            applicability is keyed off the IP date as a proxy
-                            for "commenced construction" (see utils/ldar.ts). */}
-                        {canAccessLdarMode && (
-                          <div className="flex flex-col gap-1.5">
-                            <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">LDAR Site Plan</p>
-                            <select
-                              value={ldarFilter}
-                              onChange={(e) => setLdarFilter(e.target.value as 'all' | 'required' | 'needed')}
-                              className="form-select w-full text-sm"
-                              title={LDAR_PROXY_NOTE}
-                            >
-                              <option value="all">All facilities</option>
-                              <option value="required">Quad Ob sites (requires LDAR — current + needed)</option>
-                              <option value="needed">Needs LDAR plan (no plan yet)</option>
-                            </select>
-                            <p className="text-[11px] leading-snug text-gray-400 dark:text-gray-500">
-                              Quad Ob = IP date after {LDAR_CUTOFF_LABEL} (a proxy for commenced-construction date).
-                            </p>
-                          </div>
-                        )}
-                        {/* State filter */}
+
+                        <div className="h-px bg-gray-200/80 dark:bg-gray-700" />
+
+                        {/* State — positioned above Status for quick geographic scoping */}
                         {stateOptions.length > 0 && (
                           <div className="flex flex-col gap-1.5">
-                            <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">State</p>
-                            <select
-                              value={stateFilter}
-                              onChange={(e) => setStateFilter(e.target.value)}
-                              className="form-select w-full text-sm"
-                            >
-                              <option value="">All states</option>
-                              {stateOptions.map(o => (
-                                <option key={o.code || NO_STATE} value={o.code || NO_STATE}>
-                                  {o.code ? `${o.code} — ${o.label}` : o.label} ({o.count})
-                                </option>
-                              ))}
-                            </select>
+                            <div className="flex items-center justify-between">
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                                State
+                              </p>
+                              {stateFilter && (
+                                <button
+                                  type="button"
+                                  onClick={() => setStateFilter('')}
+                                  className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
+                                >
+                                  All states
+                                </button>
+                              )}
+                            </div>
+                            {stateOptions.length <= 6 ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setStateFilter('')}
+                                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-all ${
+                                    stateFilter === ''
+                                      ? 'bg-blue-600 text-white shadow-sm'
+                                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700/70 dark:text-gray-200 dark:hover:bg-gray-700'
+                                  }`}
+                                >
+                                  All
+                                </button>
+                                {stateOptions.map(o => {
+                                  const val = o.code || NO_STATE;
+                                  const active = stateFilter === val;
+                                  return (
+                                    <button
+                                      key={val}
+                                      type="button"
+                                      onClick={() => setStateFilter(active ? '' : val)}
+                                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-all ${
+                                        active
+                                          ? 'bg-blue-600 text-white shadow-sm'
+                                          : 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-700/70 dark:text-gray-200 dark:hover:bg-gray-700'
+                                      }`}
+                                      title={o.code ? `${o.code} — ${o.label}` : o.label}
+                                    >
+                                      <span>{o.code || 'Unset'}</span>
+                                      <span className={`text-[10px] tabular-nums ${active ? 'text-blue-100' : 'text-gray-400 dark:text-gray-400'}`}>
+                                        {o.count}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <select
+                                value={stateFilter}
+                                onChange={(e) => setStateFilter(e.target.value)}
+                                className="form-select w-full text-xs py-1.5"
+                              >
+                                <option value="">All states</option>
+                                {stateOptions.map(o => (
+                                  <option key={o.code || NO_STATE} value={o.code || NO_STATE}>
+                                    {o.code ? `${o.code} — ${o.label}` : o.label} ({o.count})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                         )}
-                        {/* Sort By */}
+
+                        {/* Status — interactive multi-select toggle chips */}
                         <div className="flex flex-col gap-1.5">
-                          <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">Sort By</p>
-                          <select
-                            value={sortColumn || 'name'}
-                            onChange={(e) => setSortColumn(e.target.value as ColumnId)}
-                            className="form-select w-full text-sm"
-                          >
-                            <option value="name">Name</option>
-                            <option value="state_code">State</option>
-                            <option value="county">County</option>
-                            <option value="latitude">Latitude</option>
-                            <option value="longitude">Longitude</option>
-                            {spccMode === 'ldar' ? (
-                              <>
-                                <option value="ldar_schedule_status">LDAR Schedule Status</option>
-                                <option value="ldar_open_leaks">Open Leaks</option>
-                                <option value="ldar_next_survey_due">Next LDAR Due Date</option>
-                                <option value="ldar_last_survey_date">Last LDAR Survey Date</option>
-                                <option value="ldar_site_plan_status">LDAR Site Plan</option>
-                              </>
-                            ) : (
-                              <>
-                                {spccMode !== 'inspection' && <option value="spcc_due_date">SPCC Due Date</option>}
-                                {spccMode !== 'inspection' && <option value="spcc_status">SPCC Status</option>}
-                                {spccMode !== 'plan' && <option value="spcc_inspection_date">SPCC Inspection Date</option>}
-                                {spccMode !== 'plan' && <option value="inspection_status">Inspection Status</option>}
-                              </>
+                          <div className="flex items-center justify-between">
+                            <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                              Status
+                            </p>
+                            {statusFilters.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setStatusFilters([])}
+                                className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
+                              >
+                                Clear ({statusFilters.length})
+                              </button>
                             )}
-                            {invoiceView && <option value="invoiced_date">Invoice Date</option>}
-                            <optgroup label="Site Visit Checklist">
-                              {checklistColumns.map(column => <option key={column.id} value={column.id}>{column.label}</option>)}
-                            </optgroup>
-                          </select>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {(spccMode === 'plan' ? [
+                              { value: 'plan_overdue', label: 'Overdue', dot: 'bg-red-500' },
+                              { value: 'plan_awaiting_pe_stamp', label: 'Awaiting PE Stamp', dot: 'bg-purple-500' },
+                              { value: 'plan_expired', label: 'Expired', dot: 'bg-red-400' },
+                              { value: 'plan_expiring', label: 'Expiring', dot: 'bg-amber-500' },
+                              { value: 'plan_upcoming', label: 'Upcoming / Due Soon', dot: 'bg-yellow-500' },
+                              { value: 'plan_valid', label: 'SPCC Valid', dot: 'bg-emerald-500' },
+                              { value: 'plan_recertified', label: 'SPCC Recertified', dot: 'bg-teal-500' },
+                              { value: 'plan_no_ip', label: 'No IP Date', dot: 'bg-gray-400' },
+                            ] : spccMode === 'ldar' ? [
+                              { value: 'ldar_overdue', label: 'Survey Overdue', dot: 'bg-red-500' },
+                              { value: 'ldar_leaks', label: 'Has Open Leaks', dot: 'bg-rose-500' },
+                              { value: 'ldar_due_soon', label: 'Due ≤ 30d', dot: 'bg-amber-500' },
+                              { value: 'ldar_due_60', label: 'Due ≤ 60d', dot: 'bg-blue-400' },
+                              { value: 'ldar_pending_initial', label: 'Initial Pending', dot: 'bg-orange-400' },
+                              { value: 'ldar_current', label: 'Current', dot: 'bg-emerald-500' },
+                              { value: 'ldar_exempt', label: 'Exempt', dot: 'bg-gray-400' },
+                            ] : [
+                              { value: 'overdue', label: 'Overdue', dot: 'bg-red-500' },
+                              { value: 'expired', label: 'Expired', dot: 'bg-red-400' },
+                              { value: 'due_soon', label: 'Due Soon', dot: 'bg-amber-500' },
+                              { value: 'expiring', label: 'Expiring', dot: 'bg-yellow-500' },
+                              { value: 'upcoming', label: 'Upcoming', dot: 'bg-blue-400' },
+                              { value: 'inspected', label: 'Inspected', dot: 'bg-emerald-500' },
+                              { value: 'no_ip', label: 'No IP Date', dot: 'bg-gray-400' },
+                            ]).map(opt => {
+                              const active = statusFilters.includes(opt.value);
+                              return (
+                                <button
+                                  key={opt.value}
+                                  type="button"
+                                  onClick={() => toggleStatusFilter(opt.value)}
+                                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-all ${
+                                    active
+                                      ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-400 dark:bg-blue-900/40 dark:text-blue-200 shadow-sm'
+                                      : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-700/50 dark:text-gray-200 dark:hover:bg-gray-700'
+                                  }`}
+                                >
+                                  <span className={`h-1.5 w-1.5 rounded-full ${opt.dot}`} aria-hidden="true" />
+                                  <span>{opt.label}</span>
+                                  {active && <Check className="w-3 h-3 text-blue-600 dark:text-blue-300" />}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                        {/* Sold toggle */}
-                        <button
-                          onClick={() => setShowSoldFacilities(!showSoldFacilities)}
-                          className={`flex min-h-[56px] w-full items-center justify-between rounded-xl px-4 py-3 text-sm font-medium transition-colors ${showSoldFacilities
-                            ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
-                            : 'bg-gray-50 text-gray-600 dark:bg-gray-800/60 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
+
+                        {/* Secondary dropdowns in a compact 2-column grid */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {/* Report Type */}
+                          {spccMode !== 'ldar' && (
+                            <div className="flex flex-col gap-1">
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                                Report Type
+                              </p>
+                              <select
+                                value={effectiveReportType}
+                                onChange={(e) => handleReportTypeChange(e.target.value as any)}
+                                className="form-select w-full text-xs py-1.5"
+                                title="Filter by report type"
+                              >
+                                <option value="all">All</option>
+                                {spccMode !== 'inspection' && (
+                                  <option value="spcc_plan">SPCC Plan</option>
+                                )}
+                                {spccMode !== 'plan' && (
+                                  <>
+                                    <option value="spcc_inspection">SPCC Inspection</option>
+                                    <option value="spcc_inspection_internal">SPCC Inspection Internal</option>
+                                    <option value="spcc_inspection_external">SPCC Inspection External</option>
+                                  </>
+                                )}
+                              </select>
+                            </div>
+                          )}
+
+                          {/* LDAR Site Plan filter */}
+                          {canAccessLdarMode && (
+                            <div className="flex flex-col gap-1">
+                              <div className="flex items-center gap-1">
+                                <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                                  LDAR Site Plan
+                                </p>
+                                <span
+                                  className="relative group inline-flex items-center text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300 cursor-help"
+                                  title={`Quad Ob = IP date after ${LDAR_CUTOFF_LABEL} (a proxy for commenced-construction date).`}
+                                >
+                                  <Info className="w-3 h-3" />
+                                  <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-30 w-52 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-900 dark:bg-gray-950 px-2.5 py-1.5 text-[11px] font-normal normal-case tracking-normal leading-snug text-gray-100 shadow-lg">
+                                    Quad Ob = IP date after {LDAR_CUTOFF_LABEL} (proxy for commenced-construction date).
+                                  </span>
+                                </span>
+                              </div>
+                              <select
+                                value={ldarFilter}
+                                onChange={(e) => setLdarFilter(e.target.value as 'all' | 'required' | 'needed')}
+                                className="form-select w-full text-xs py-1.5"
+                                title={LDAR_PROXY_NOTE}
+                              >
+                                <option value="all">All facilities</option>
+                                <option value="required">Quad Ob sites (requires LDAR)</option>
+                                <option value="needed">Needs LDAR plan</option>
+                              </select>
+                            </div>
+                          )}
+
+                          {/* Sort By + Asc/Desc button */}
+                          <div className="flex flex-col gap-1">
+                            <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                              Sort By
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={sortColumn || 'name'}
+                                onChange={(e) => setSortColumn(e.target.value as ColumnId)}
+                                className="form-select flex-1 min-w-0 text-xs py-1.5"
+                              >
+                                <option value="name">Name</option>
+                                <option value="state_code">State</option>
+                                <option value="county">County</option>
+                                <option value="latitude">Latitude</option>
+                                <option value="longitude">Longitude</option>
+                                {spccMode === 'ldar' ? (
+                                  <>
+                                    <option value="ldar_schedule_status">LDAR Schedule Status</option>
+                                    <option value="ldar_open_leaks">Open Leaks</option>
+                                    <option value="ldar_next_survey_due">Next LDAR Due Date</option>
+                                    <option value="ldar_last_survey_date">Last LDAR Survey Date</option>
+                                    <option value="ldar_site_plan_status">LDAR Site Plan</option>
+                                  </>
+                                ) : (
+                                  <>
+                                    {spccMode !== 'inspection' && <option value="spcc_due_date">SPCC Due Date</option>}
+                                    {spccMode !== 'inspection' && <option value="spcc_status">SPCC Status</option>}
+                                    {spccMode !== 'plan' && <option value="spcc_inspection_date">SPCC Inspection Date</option>}
+                                    {spccMode !== 'plan' && <option value="inspection_status">Inspection Status</option>}
+                                  </>
+                                )}
+                                {invoiceView && <option value="invoiced_date">Invoice Date</option>}
+                                <optgroup label="Site Visit Checklist">
+                                  {checklistColumns.map(column => <option key={column.id} value={column.id}>{column.label}</option>)}
+                                </optgroup>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => setSortDirection(d => (d === 'asc' ? 'desc' : 'asc'))}
+                                title={sortDirection === 'asc' ? 'Ascending (click to reverse)' : 'Descending (click to reverse)'}
+                                aria-label={sortDirection === 'asc' ? 'Sort ascending' : 'Sort descending'}
+                                className="inline-flex h-8 w-8 sm:min-h-0 sm:min-w-0 flex-shrink-0 items-center justify-center rounded-md border border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600 transition-colors"
+                              >
+                                {sortDirection === 'asc' ? <ArrowUp className="w-3.5 h-3.5" /> : <ArrowDown className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="h-px bg-gray-200/80 dark:bg-gray-700" />
+
+                        {/* Compact scope & route toggles */}
+                        <div className="flex flex-col gap-1.5">
+                          {/* Show Shut-in Facilities */}
+                          <button
+                            type="button"
+                            onClick={toggleShowShutInFacilities}
+                            className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition-colors ${showShutInFacilities
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/35 dark:text-amber-300'
+                              : 'bg-gray-50 text-gray-700 dark:bg-gray-700/40 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/80'
+                              }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2 text-left">
+                              <PauseCircle className="h-3.5 w-3.5 flex-shrink-0" />
+                              <span>Show Shut-in Facilities</span>
+                              <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${showShutInFacilities ? 'bg-amber-200/80 text-amber-900 dark:bg-amber-800/60 dark:text-amber-200' : 'bg-gray-200/80 text-gray-600 dark:bg-gray-600/70 dark:text-gray-300'}`}>
+                                {shutInFacilityCount}
+                              </span>
+                            </span>
+                            <div
+                              className={`relative h-4 w-8 flex-shrink-0 rounded-full transition-colors ${showShutInFacilities ? 'bg-amber-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+                            >
+                              <div
+                                className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${showShutInFacilities ? 'translate-x-4' : 'translate-x-0'}`}
+                              />
+                            </div>
+                          </button>
+
+                          {/* Show Sold Facilities */}
+                          <button
+                            type="button"
+                            onClick={toggleShowSoldFacilities}
+                            className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition-colors ${showSoldFacilities
+                              ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/35 dark:text-orange-300'
+                              : 'bg-gray-50 text-gray-700 dark:bg-gray-700/40 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/80'
+                              }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2 text-left">
+                              <DollarSign className="h-3.5 w-3.5 flex-shrink-0" />
+                              <span>Show Sold Facilities</span>
+                              <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${showSoldFacilities ? 'bg-orange-200/80 text-orange-900 dark:bg-orange-800/60 dark:text-orange-200' : 'bg-gray-200/80 text-gray-600 dark:bg-gray-600/70 dark:text-gray-300'}`}>
+                                {soldFacilityCount}
+                              </span>
+                            </span>
+                            <div
+                              className={`relative h-4 w-8 flex-shrink-0 rounded-full transition-colors ${showSoldFacilities ? 'bg-orange-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+                            >
+                              <div
+                                className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${showSoldFacilities ? 'translate-x-4' : 'translate-x-0'}`}
+                              />
+                            </div>
+                          </button>
+
+                          {/* In Route toggle */}
+                          <button
+                            type="button"
+                            onClick={() => hasLoadedRoute && setInRouteFilter(!inRouteFilter)}
+                            disabled={!hasLoadedRoute}
+                            title={hasLoadedRoute ? 'Show only facilities currently in the loaded route' : 'Load a route on the Route Planning tab to use this filter'}
+                            className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                              !hasLoadedRoute
+                                ? 'bg-gray-50 dark:bg-gray-800/60 text-gray-400 dark:text-gray-600 cursor-not-allowed opacity-60'
+                                : inRouteFilter
+                                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/35 dark:text-blue-300'
+                                  : 'bg-gray-50 text-gray-700 dark:bg-gray-700/40 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/80'
                             }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2.5 text-left">
-                            <DollarSign className="h-4 w-4 flex-shrink-0" />
-                            <span className="leading-none">Show Sold Facilities</span>
-                          </span>
-                          <div
-                            className={`relative h-5 w-9 flex-shrink-0 rounded-full transition-colors ${showSoldFacilities ? 'bg-orange-500' : 'bg-gray-300 dark:bg-gray-600'}`}
                           >
+                            <span className="flex min-w-0 items-center gap-2 text-left">
+                              <Route className="h-3.5 w-3.5 flex-shrink-0" />
+                              <span>In Route</span>
+                              {hasLoadedRoute && currentRouteFacilityIds && (
+                                <span className={`rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${inRouteFilter ? 'bg-blue-200/80 text-blue-900 dark:bg-blue-800/60 dark:text-blue-200' : 'bg-gray-200/80 text-gray-600 dark:bg-gray-600/70 dark:text-gray-300'}`}>
+                                  {currentRouteFacilityIds.size}
+                                </span>
+                              )}
+                            </span>
                             <div
-                              className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${showSoldFacilities ? 'translate-x-4' : 'translate-x-0'}`}
-                            />
-                          </div>
-                        </button>
-                        {/* In Route toggle — only enabled when a route is
-                            currently loaded on the Route Planning tab. */}
-                        <button
-                          onClick={() => hasLoadedRoute && setInRouteFilter(!inRouteFilter)}
-                          disabled={!hasLoadedRoute}
-                          title={hasLoadedRoute ? 'Show only facilities currently in the loaded route' : 'Load a route on the Route Planning tab to use this filter'}
-                          className={`flex min-h-[56px] w-full items-center justify-between rounded-xl px-4 py-3 text-sm font-medium transition-colors ${
-                            !hasLoadedRoute
-                              ? 'bg-gray-50 dark:bg-gray-800/60 text-gray-400 dark:text-gray-600 cursor-not-allowed opacity-60'
-                              : inRouteFilter
-                                ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
-                                : 'bg-gray-50 text-gray-600 dark:bg-gray-800/60 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700'
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2.5 text-left">
-                            <Route className="h-4 w-4 flex-shrink-0" />
-                            <span className="leading-none">In Route{hasLoadedRoute && currentRouteFacilityIds ? ` (${currentRouteFacilityIds.size})` : ''}</span>
-                          </span>
-                          <div
-                            className={`relative h-5 w-9 flex-shrink-0 rounded-full transition-colors ${inRouteFilter && hasLoadedRoute ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
-                          >
-                            <div
-                              className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${inRouteFilter && hasLoadedRoute ? 'translate-x-4' : 'translate-x-0'}`}
-                            />
-                          </div>
-                        </button>
+                              className={`relative h-4 w-8 flex-shrink-0 rounded-full transition-colors ${inRouteFilter && hasLoadedRoute ? 'bg-blue-500' : 'bg-gray-300 dark:bg-gray-600'}`}
+                            >
+                              <div
+                                className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white shadow-sm transition-transform ${inRouteFilter && hasLoadedRoute ? 'translate-x-4' : 'translate-x-0'}`}
+                              />
+                            </div>
+                          </button>
+                        </div>
                       </div>
                     </>,
                     document.body,
@@ -7351,10 +7664,10 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                             key={columnId}
                             data-col={columnId}
                             style={columnWidths[columnId] ? { width: columnWidths[columnId], minWidth: columnWidths[columnId], maxWidth: columnWidths[columnId] } : undefined}
-                            className={`px-2 py-1 text-xs text-gray-600 dark:text-gray-300 ${columnId === 'notes' || columnId === 'state_code' ? '' : 'cursor-pointer'} border-r border-gray-200 dark:border-gray-600 ${columnWidths[columnId] ? 'overflow-hidden whitespace-nowrap text-ellipsis' : (columnId === 'name' ? 'max-w-xs' : 'whitespace-nowrap')
+                            className={`px-2 py-1 text-xs text-gray-600 dark:text-gray-300 ${columnId === 'notes' || columnId === 'gate_code' || columnId === 'state_code' ? '' : 'cursor-pointer'} border-r border-gray-200 dark:border-gray-600 ${columnWidths[columnId] ? 'overflow-hidden whitespace-nowrap text-ellipsis' : (columnId === 'name' ? 'max-w-xs' : 'whitespace-nowrap')
                               } ${columnId === 'spcc_status' || columnId === 'inspection_status' || columnId === 'inspection_findings' || columnId === 'ldar_site_plan_status' ? 'cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-900/20' : ''}`}
                             onClick={(e) => {
-                              if (columnId === 'notes' || columnId === 'state_code') return;
+                              if (columnId === 'notes' || columnId === 'gate_code' || columnId === 'state_code') return;
                               // Invoice columns own their own buttons +
                               // stopPropagation. Don't open any modal when
                               // the cell area itself is clicked.

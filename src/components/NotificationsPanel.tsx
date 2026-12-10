@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Bell, X, Check, ExternalLink, Clock, AlertTriangle, Flame, Wind, ShieldAlert } from 'lucide-react';
+import { Bell, X, Check, ExternalLink, Clock, AlertTriangle, Flame, Wind, ShieldAlert, FileSpreadsheet, MapPin, Camera } from 'lucide-react';
 import { supabase, NotificationHistory } from '../lib/supabase';
 
 interface NotificationsPanelProps {
@@ -146,10 +146,15 @@ export default function NotificationsPanel({
     }
   };
 
+  const isActionableLdarGlobal = (notification: NotificationHistory) => {
+    const t = notification.metadata?.ldar_alert_type as string | undefined;
+    return t === 'ldar_cert_expiring' || t === 'ldar_annual_report_due';
+  };
+
   const handleNotificationClick = (notification: NotificationHistory) => {
     markAsRead(notification.id);
 
-    if (onNotificationClick && (notification.facility_id || notification.metadata?.ldar_alert_type === 'ldar_cert_expiring')) {
+    if (onNotificationClick && (notification.facility_id || isActionableLdarGlobal(notification))) {
       onNotificationClick(notification.facility_id || '', notification);
       setIsOpen(false);
     }
@@ -157,14 +162,27 @@ export default function NotificationsPanel({
 
   const getNotificationIcon = (notification: NotificationHistory) => {
     const ldarType = notification.metadata?.ldar_alert_type as string | undefined;
-    if (ldarType === 'ldar_leak_overdue') {
+    if (ldarType === 'ldar_leak_overdue' || ldarType === 'ldar_dor_pending') {
       return <Flame className="w-5 h-5 text-red-500" />;
     }
     if (ldarType === 'ldar_leak_due') {
       return <Flame className="w-5 h-5 text-amber-500" />;
     }
-    if (ldarType === 'ldar_survey_due') {
-      return <Wind className="w-5 h-5 text-teal-500" />;
+    if (
+      ldarType === 'ldar_survey_due' ||
+      ldarType === 'ldar_initial_survey_due' ||
+      ldarType === 'ldar_avo_due'
+    ) {
+      return <Wind className={`w-5 h-5 ${notification.notification_type === 'inspection_overdue' ? 'text-red-500' : 'text-teal-500'}`} />;
+    }
+    if (ldarType === 'ldar_site_plan_needed') {
+      return <MapPin className="w-5 h-5 text-amber-500" />;
+    }
+    if (ldarType === 'ldar_daily_qa_missing') {
+      return <Camera className="w-5 h-5 text-red-500" />;
+    }
+    if (ldarType === 'ldar_annual_report_due') {
+      return <FileSpreadsheet className="w-5 h-5 text-blue-500" />;
     }
     if (ldarType === 'ldar_cert_expiring') {
       return <ShieldAlert className="w-5 h-5 text-amber-500" />;
@@ -305,7 +323,7 @@ export default function NotificationsPanel({
                               </button>
                             )}
 
-                            {(notification.facility_id || notification.metadata?.ldar_alert_type === 'ldar_cert_expiring') && (
+                            {(notification.facility_id || isActionableLdarGlobal(notification)) && (
                               <button
                                 onClick={() => handleNotificationClick(notification)}
                                 className="text-xs text-blue-500 hover:text-blue-600 flex items-center gap-1"

@@ -239,6 +239,8 @@ export interface DeadlineItem {
   facilityId: string | null;
   facilityName: string;
   teamAssignment: string | null;
+  /** Upper-case 2-letter state of the facility, when known. */
+  stateCode?: string | null;
   title: string;
   detail: string;
   dueDate: string;
@@ -250,6 +252,7 @@ export interface DigestFacility {
   name: string | null;
   status?: string | null;
   team_assignment?: string | number | null;
+  state_code?: string | null;
   first_prod_date?: string | null;
   ldar_survey_frequency?: string | null;
   ldar_primary_method?: string | null;
@@ -367,6 +370,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
     if (f.status === "sold" || f.status === "shut_in") continue;
     const name = f.name || "Facility";
     const team = f.team_assignment == null ? null : String(f.team_assignment);
+    const state = f.state_code ? String(f.state_code).trim().toUpperCase() : null;
 
     if (input.ldarEnabled) {
       const s = ldarSurveyDeadline(f);
@@ -378,6 +382,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
           facilityId: f.id,
           facilityName: name,
           teamAssignment: team,
+          stateCode: state,
           title: s.initial ? `Initial LDAR survey (${method})` : `LDAR survey (${method})`,
           detail: s.initial
             ? `No survey logged yet; due 90 days after IP date ${usDate(toIsoDate(f.first_prod_date)!)}`
@@ -396,6 +401,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
         facilityId: f.id,
         facilityName: name,
         teamAssignment: team,
+        stateCode: state,
         title: plan.label,
         detail: "",
         dueDate: plan.due,
@@ -411,6 +417,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
         facilityId: f.id,
         facilityName: name,
         teamAssignment: team,
+        stateCode: state,
         title: insp.label,
         detail: "",
         dueDate: insp.due,
@@ -431,6 +438,7 @@ export function collectDeadlines(input: CollectInput): DeadlineItem[] {
       facilityId: f.id,
       facilityName: f.name || "Facility",
       teamAssignment: f.team_assignment == null ? null : String(f.team_assignment),
+      stateCode: f.state_code ? String(f.state_code).trim().toUpperCase() : null,
       title: `Leak ${leak.leak_tag_id ?? ""}: ${d.stage}`.replace("Leak : ", "Leak: "),
       detail: leak.component_type ? String(leak.component_type) : "",
       dueDate: due,
@@ -474,11 +482,32 @@ export interface RecipientPrefs {
   notify_for_team_only?: boolean | null;
 }
 
+/**
+ * Per-user access limits set by admins (account_users.allowed_states /
+ * allowed_modes). null = no limit. Admins and owners are never limited.
+ */
+export interface RecipientScope {
+  isAdmin: boolean;
+  allowedStates: string[] | null;
+  allowedModes: string[] | null;
+}
+
+const CATEGORY_MODE: Record<DeadlineCategory, string> = {
+  ldar: "ldar",
+  equipment: "ldar",
+  spcc_plan: "spcc_plan",
+  spcc_inspection: "spcc_inspection",
+};
+
 export function filterForRecipient(
   items: DeadlineItem[],
   prefs: RecipientPrefs,
   userTeam: string | null,
+  scope?: RecipientScope | null,
 ): DeadlineItem[] {
+  const limited = scope && !scope.isAdmin ? scope : null;
+  const states = limited?.allowedStates ? new Set(limited.allowedStates.map((v) => v.trim().toUpperCase())) : null;
+  const modes = limited?.allowedModes ? new Set(limited.allowedModes) : null;
   const spcc = prefs.receive_spcc_reminders !== false;
   const inspections = prefs.receive_inspection_reminders !== false;
   return items.filter((item) => {
@@ -486,6 +515,8 @@ export function filterForRecipient(
     if (item.category === "spcc_inspection" && !inspections) return false;
     if ((item.category === "ldar" || item.category === "equipment") && prefs.receive_ldar_reminders !== true) return false;
     if (prefs.notify_for_team_only && item.facilityId && item.teamAssignment !== userTeam) return false;
+    if (modes && !modes.has(CATEGORY_MODE[item.category])) return false;
+    if (states && item.stateCode && !states.has(item.stateCode)) return false;
     return true;
   });
 }

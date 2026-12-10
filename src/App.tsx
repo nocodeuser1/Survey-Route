@@ -45,7 +45,7 @@ import LoadingScreen from './components/LoadingScreen';
 import { calculateDistanceMatrix } from './services/osrm';
 import { optimizeRoutes, OptimizationResult, OptimizationConstraints, FacilityWithIndex, rebuildDayRoute, calculateDayRoute, recalculateRouteTimes, DailyRoute } from './services/routeOptimizer';
 import { useAuth } from './contexts/AuthContext';
-import { useAccount, getAccountDisplayName } from './contexts/AccountContext';
+import { useAccount, getAccountDisplayName, ALL_APP_TAB_KEYS } from './contexts/AccountContext';
 import { useDarkMode } from './contexts/DarkModeContext';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getFacilityInspectionExpiry } from './utils/inspectionUtils';
@@ -580,7 +580,7 @@ const hydrateSavedRoutePlan = (
 
 function App() {
   const { user, supabaseUser, loading: authLoading, signOut } = useAuth();
-  const { currentAccount, accounts, accountRole, isAgencyAdmin, loading: accountLoading, selectAccount } = useAccount();
+  const { currentAccount, accounts, accountRole, isAgencyAdmin, allowedModes, canAccessMode, canAccessTab, loading: accountLoading, selectAccount } = useAccount();
   const { isOnline } = useOnlineStatus();
 
   // Facility & Hub modals opened from the AI Teammate bubble.
@@ -919,7 +919,11 @@ function App() {
     [surveyType, dbSurveyTypes]
   );
 
-  const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
+  const canAccessLdarMode = canUserAccessLdarMode(allowedModes, isAgencyAdmin || accountRole === 'account_admin');
+  const globalModeOptions = useMemo(
+    () => buildGlobalModeOptions(dbSurveyTypes, canAccessLdarMode, allowedModes),
+    [dbSurveyTypes, canAccessLdarMode, allowedModes],
+  );
 
   // Per-account AI Account Manager access gate:
   // - Agency owners & agency admins: always enabled
@@ -1069,9 +1073,9 @@ function App() {
         facility: fac,
         tab: (link.tab as any) || 'schedule',
       });
-    } else if (link.modal === 'spcc_plan') {
+    } else if (link.modal === 'spcc_plan' && canAccessMode('spcc_plan')) {
       setAiOpenedSpccPlanFacility(fac);
-    } else if (link.modal === 'inspection_findings') {
+    } else if (link.modal === 'inspection_findings' && canAccessMode('spcc_inspection')) {
       void (async () => {
         const latest = inspections
           .filter((ins) => ins.facility_id === fac.id && ins.status === 'completed')
@@ -1095,13 +1099,31 @@ function App() {
     }
   }, [accountLoading, accounts, canAccessLdarMode, currentAccount?.id, facilities, inspections, selectAccount]);
 
-  // Guard: if a user without LDAR preview access somehow holds 'ldar' in
-  // localStorage, reset to 'all' immediately.
+  // Guard: keep surveyType inside the user's allowed modes.
+  // Restricted users (e.g. LDAR-only) auto-switch to their first allowed mode
+  // whenever localStorage or defaults point at 'all' or a disallowed mode.
   useEffect(() => {
-    if (!authLoading && !canAccessLdarMode && (surveyType === 'ldar' || surveyTypeKind === 'ldar')) {
+    if (authLoading || accountLoading) return;
+    if (allowedModes !== null) {
+      if (globalModeOptions.length === 0) return;
+      const isAllowedDirect = globalModeOptions.some((o) => o.id === surveyType);
+      const isAllowedByKind = dbSurveyTypes.some(
+        (t) =>
+          t.system_kind != null &&
+          t.system_kind === surveyType &&
+          globalModeOptions.some((o) => o.id === t.id),
+      );
+      if (!isAllowedDirect && !isAllowedByKind) {
+        const fallback = globalModeOptions[0];
+        setSurveyType(fallback.id);
+        setActiveSurveyTypeId(fallback.isSystem ? null : fallback.id);
+      }
+      return;
+    }
+    if (!canAccessLdarMode && (surveyType === 'ldar' || surveyTypeKind === 'ldar')) {
       setSurveyType('all');
     }
-  }, [authLoading, canAccessLdarMode, surveyType, surveyTypeKind]);
+  }, [accountLoading, allowedModes, authLoading, canAccessLdarMode, dbSurveyTypes, globalModeOptions, surveyType, surveyTypeKind]);
 
   // One-shot migration: if localStorage still holds the legacy 'spcc_inspection' /
   // 'spcc_plan' string, swap it for the corresponding system_kind row's UUID so
@@ -1251,6 +1273,18 @@ function App() {
       setShowHomeBaseModal(true);
     }
   }, [currentView]);
+
+  // Enforce per-user navigation tab restrictions on the active account
+  useEffect(() => {
+    if (accountLoading) return;
+    if (!canAccessTab(currentView)) {
+      const fallbackTab = ALL_APP_TAB_KEYS.find((tab) => canAccessTab(tab)) || 'facilities';
+      if (fallbackTab !== currentView) {
+        localStorage.setItem('currentView', fallbackTab);
+        setCurrentView(fallbackTab);
+      }
+    }
+  }, [accountLoading, canAccessTab, currentView]);
 
   useEffect(() => {
     const handleNavigateToSettings = () => {
@@ -5409,12 +5443,24 @@ function App() {
                         setAiOpenedHub({ hub: 'ldar_overview', tab: 'certifications' });
                         return;
                       }
+                      if (ldarAlertType === 'ldar_annual_report_due' && canAccessLdarMode) {
+                        setAiOpenedHub({ hub: 'ldar_reports' });
+                        return;
+                      }
                       const fac = facilities.find(f => f.id === facilityId);
                       if (!fac) return;
                       if (notification?.metadata?.category === 'ldar' && canAccessLdarMode) {
+                        const targetTab =
+                          ldarAlertType?.includes('leak') || ldarAlertType === 'ldar_dor_pending'
+                            ? 'leaks'
+                            : ldarAlertType === 'ldar_site_plan_needed'
+                              ? 'site_plan'
+                              : ldarAlertType === 'ldar_daily_qa_missing'
+                                ? 'surveys'
+                                : 'schedule';
                         setAiOpenedLdarFacility({
                           facility: fac,
-                          tab: ldarAlertType?.includes('leak') ? 'leaks' : 'schedule',
+                          tab: targetTab,
                         });
                       } else if (notification?.notification_type?.startsWith('spcc_')) {
                         setAiOpenedSpccPlanFacility(fac);
@@ -5549,7 +5595,7 @@ function App() {
       )}
 
       {(!isFullScreenMap || (currentView !== 'route-planning' && currentView !== 'survey')) && (() => {
-        const modeOptions = buildGlobalModeOptions(dbSurveyTypes, canAccessLdarMode);
+        const modeOptions = globalModeOptions;
         const resolvedActiveModeId = (() => {
           if (activeSurveyTypeId && modeOptions.some((o) => o.id === activeSurveyTypeId)) {
             return activeSurveyTypeId;
@@ -5557,7 +5603,7 @@ function App() {
           if (modeOptions.some((o) => o.id === surveyType)) return surveyType;
           const byKind = dbSurveyTypes.find((t) => t.system_kind != null && t.system_kind === surveyType);
           if (byKind && modeOptions.some((o) => o.id === byKind.id)) return byKind.id;
-          return 'all';
+          return modeOptions[0]?.id ?? 'all';
         })();
 
         const handleSelectGlobalMode = (nextId: string) => {
@@ -5576,61 +5622,69 @@ function App() {
             <div className="flex justify-between items-center gap-3 py-1.5 sm:py-2">
               {/* Desktop navigation - hidden on mobile */}
               <div className="hidden md:flex gap-1 overflow-x-auto scrollbar-hide shrink-0">
-                <button
-                  onClick={() => {
-                    setIsFullScreenMap(false);
-                    setCurrentView('facilities');
-                  }}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'facilities'
-                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  <Building2 className="w-4 h-4" />
-                  <span>Facilities</span>
-                </button>
-                <button
-                  onClick={() => {
-                    const isMobile = window.innerWidth < 768;
-                    if (isMobile && currentView !== 'route-planning' && optimizationResult) {
-                      setIsFullScreenMap(true);
-                    }
-                    setCurrentView('route-planning');
-                  }}
-                  disabled={facilities.length === 0}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'route-planning'
-                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                    } disabled:opacity-50 disabled:cursor-not-allowed`}
-                >
-                  <MapPin className="w-4 h-4" />
-                  <span>Route Planning</span>
-                </button>
-                <button
-                  onClick={() => setCurrentView('survey')}
-                  disabled={!optimizationResult}
-                  title={optimizationResult ? undefined : 'Generate a route first — Survey Mode follows your planned route'}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'survey'
-                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                    } disabled:opacity-50 disabled:cursor-not-allowed`}
-                >
-                  <Navigation2 className="w-4 h-4" />
-                  <span>Survey Mode</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setIsFullScreenMap(false);
-                    setCurrentView('settings');
-                  }}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'settings'
-                    ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                    : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                    }`}
-                >
-                  <UserCog className="w-4 h-4" />
-                  <span>Settings</span>
-                </button>
+                {canAccessTab('facilities') && (
+                  <button
+                    onClick={() => {
+                      setIsFullScreenMap(false);
+                      setCurrentView('facilities');
+                    }}
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'facilities'
+                      ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      }`}
+                  >
+                    <Building2 className="w-4 h-4" />
+                    <span>Facilities</span>
+                  </button>
+                )}
+                {canAccessTab('route-planning') && (
+                  <button
+                    onClick={() => {
+                      const isMobile = window.innerWidth < 768;
+                      if (isMobile && currentView !== 'route-planning' && optimizationResult) {
+                        setIsFullScreenMap(true);
+                      }
+                      setCurrentView('route-planning');
+                    }}
+                    disabled={facilities.length === 0}
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'route-planning'
+                      ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
+                  >
+                    <MapPin className="w-4 h-4" />
+                    <span>Route Planning</span>
+                  </button>
+                )}
+                {canAccessTab('survey') && (
+                  <button
+                    onClick={() => setCurrentView('survey')}
+                    disabled={!optimizationResult}
+                    title={optimizationResult ? undefined : 'Generate a route first — Survey Mode follows your planned route'}
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'survey'
+                      ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
+                  >
+                    <Navigation2 className="w-4 h-4" />
+                    <span>Survey Mode</span>
+                  </button>
+                )}
+                {canAccessTab('settings') && (
+                  <button
+                    onClick={() => {
+                      setIsFullScreenMap(false);
+                      setCurrentView('settings');
+                    }}
+                    className={`flex items-center gap-2 px-3.5 py-2 rounded-md transition-colors whitespace-nowrap text-sm ${currentView === 'settings'
+                      ? 'bg-blue-100 dark:bg-gray-900/80 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                      }`}
+                  >
+                    <UserCog className="w-4 h-4" />
+                    <span>Settings</span>
+                  </button>
+                )}
               </div>
 
               {/* Wide desktop (lg+): smooth inline Liquid Glass mode switcher on right of nav bar */}
@@ -5702,76 +5756,84 @@ function App() {
             {showMobileMenu && (
               <div className="md:hidden py-2 border-t border-gray-200 dark:border-gray-700">
                 <div className="flex flex-col gap-1">
-                  <button
-                    onClick={() => {
-                      setIsFullScreenMap(false);
-                      setCurrentView('facilities');
-                      setShowMobileMenu(false);
-                    }}
-                    className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'facilities'
-                      ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                      }`}
-                  >
-                    <Building2 className="w-5 h-5" />
-                    <span>Facilities</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      const isMobile = window.innerWidth < 768;
-                      if (isMobile && currentView !== 'route-planning' && optimizationResult) {
-                        setIsFullScreenMap(true);
-                      }
-                      setCurrentView('route-planning');
-                      setShowMobileMenu(false);
-                    }}
-                    disabled={facilities.length === 0}
-                    className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'route-planning'
-                      ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                      } disabled:opacity-50 disabled:cursor-not-allowed`}
-                  >
-                    <MapPin className="w-5 h-5" />
-                    <span>Route Planning</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setCurrentView('survey');
-                      setShowMobileMenu(false);
-                    }}
-                    disabled={!optimizationResult}
-                    className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'survey'
-                      ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                      } disabled:opacity-50 disabled:cursor-not-allowed`}
-                  >
-                    <Navigation2 className="w-5 h-5" />
-                    <span className="flex flex-col items-start leading-tight">
-                      <span>Survey Mode</span>
-                      {/* A greyed-out item with no reason reads as broken.
-                          Survey Mode follows a planned route, so it only
-                          unlocks once one exists. */}
-                      {!optimizationResult && (
-                        <span className="text-[11px] font-normal text-gray-400 dark:text-gray-500">
-                          Generate a route first
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setIsFullScreenMap(false);
-                      setCurrentView('settings');
-                      setShowMobileMenu(false);
-                    }}
-                    className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'settings'
-                      ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
-                      : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                      }`}
-                  >
-                    <UserCog className="w-5 h-5" />
-                    <span>Settings</span>
-                  </button>
+                  {canAccessTab('facilities') && (
+                    <button
+                      onClick={() => {
+                        setIsFullScreenMap(false);
+                        setCurrentView('facilities');
+                        setShowMobileMenu(false);
+                      }}
+                      className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'facilities'
+                        ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                        : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                        }`}
+                    >
+                      <Building2 className="w-5 h-5" />
+                      <span>Facilities</span>
+                    </button>
+                  )}
+                  {canAccessTab('route-planning') && (
+                    <button
+                      onClick={() => {
+                        const isMobile = window.innerWidth < 768;
+                        if (isMobile && currentView !== 'route-planning' && optimizationResult) {
+                          setIsFullScreenMap(true);
+                        }
+                        setCurrentView('route-planning');
+                        setShowMobileMenu(false);
+                      }}
+                      disabled={facilities.length === 0}
+                      className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'route-planning'
+                        ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                        : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                        } disabled:opacity-50 disabled:cursor-not-allowed`}
+                    >
+                      <MapPin className="w-5 h-5" />
+                      <span>Route Planning</span>
+                    </button>
+                  )}
+                  {canAccessTab('survey') && (
+                    <button
+                      onClick={() => {
+                        setCurrentView('survey');
+                        setShowMobileMenu(false);
+                      }}
+                      disabled={!optimizationResult}
+                      className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'survey'
+                        ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                        : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                        } disabled:opacity-50 disabled:cursor-not-allowed`}
+                    >
+                      <Navigation2 className="w-5 h-5" />
+                      <span className="flex flex-col items-start leading-tight">
+                        <span>Survey Mode</span>
+                        {/* A greyed-out item with no reason reads as broken.
+                            Survey Mode follows a planned route, so it only
+                            unlocks once one exists. */}
+                        {!optimizationResult && (
+                          <span className="text-[11px] font-normal text-gray-400 dark:text-gray-500">
+                            Generate a route first
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  )}
+                  {canAccessTab('settings') && (
+                    <button
+                      onClick={() => {
+                        setIsFullScreenMap(false);
+                        setCurrentView('settings');
+                        setShowMobileMenu(false);
+                      }}
+                      className={`flex items-center gap-2 px-4 py-3 rounded-md transition-colors ${currentView === 'settings'
+                        ? 'bg-blue-100 dark:bg-gray-800 dark:shadow-[inset_0_2px_4px_0_rgba(0,0,0,0.3)] text-blue-700 dark:text-blue-200 font-medium'
+                        : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
+                        }`}
+                    >
+                      <UserCog className="w-5 h-5" />
+                      <span>Settings</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -5801,7 +5863,7 @@ function App() {
           </div>
         )}
 
-        <div className={currentView === 'facilities' ? '' : 'hidden'}>
+        <div className={currentView === 'facilities' && canAccessTab('facilities') ? '' : 'hidden'}>
           <FacilitiesManager
             // Remount on account switch so every per-account state
             // initializer (filters, columns, sort, search) re-hydrates
@@ -5865,7 +5927,7 @@ function App() {
 
         {/* Legacy configure view handled by useEffect redirect */}
 
-        {currentView === 'route-planning' && (
+        {currentView === 'route-planning' && canAccessTab('route-planning') && (
           <div className="mx-auto max-w-screen-2xl px-3 py-3 sm:px-6 md:py-5 lg:px-8">
             <div className="space-y-3 md:space-y-5">
               {!optimizationResult && !isLoadingRoutes && homeBase && (
@@ -6429,7 +6491,7 @@ function App() {
           </div>
         )}
 
-        {currentView === 'survey' && filteredOptimizationResult && (
+        {currentView === 'survey' && canAccessTab('survey') && filteredOptimizationResult && (
           <div className="min-h-screen w-full">
             <SurveyMode
               key={`survey-${currentAccount.id}`}
@@ -6485,7 +6547,7 @@ function App() {
           </div>
         )}
 
-        {currentView === 'survey' && !filteredOptimizationResult && !isGenerating && (
+        {currentView === 'survey' && canAccessTab('survey') && !filteredOptimizationResult && !isGenerating && (
           <div className="flex min-h-[60vh] w-full items-center justify-center px-6 py-12">
             <div className="max-w-sm text-center">
               <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">No route loaded</h2>
@@ -6506,7 +6568,7 @@ function App() {
           </div>
         )}
 
-        {currentView === 'settings' && (
+        {currentView === 'settings' && canAccessTab('settings') && (
           <div className="mx-auto max-w-7xl px-0 py-0 sm:px-6 sm:py-8 lg:px-8">
             <div className="max-w-5xl mx-auto">
               <div className="mb-2 px-4 py-4 sm:mb-6 sm:px-0 sm:py-0">
@@ -6618,6 +6680,9 @@ function App() {
                         <NotificationSettings
                           userId={user?.authUserId || user?.id || ''}
                           accountId={currentAccount.id}
+                          facilities={facilities}
+                          onOpenLdarFacility={(fac, tab) => setAiOpenedLdarFacility({ facility: fac, tab })}
+                          onOpenLdarHub={(hub, tab) => setAiOpenedHub({ hub, tab })}
                         />
                       ),
                     },

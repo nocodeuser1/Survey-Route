@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useReducer, useCallback } from 'react';
 import ScrollableTabStrip from './ScrollableTabStrip';
 import LDARFacilityDetailModal from './LDARFacilityDetailModal';
+import { GateCodeField, type GateCodeValue } from './GateCodeField';
 import { useFacilityIdLabel } from '../hooks/useFacilityIdLabel';
 import { createPortal } from 'react-dom';
 import {
@@ -77,7 +78,6 @@ import SPCCInspectionBadge from './SPCCInspectionBadge';
 import SPCCExternalCompletionBadge from './SPCCExternalCompletionBadge';
 import InlineEditField from './InlineEditField';
 import { useAuth } from '../contexts/AuthContext';
-import { canUserAccessLdarMode } from '../utils/ldar';
 import SiteVisitChecklist from './SiteVisitChecklist';
 import { useAccount } from '../contexts/AccountContext';
 import { prefetchInspectionTemplate } from '../utils/inspectionTemplateCache';
@@ -176,9 +176,11 @@ export default function FacilityDetailModal({
   initialTab = 'general',
   scrollToComments = false,
 }: FacilityDetailModalProps) {
-  const { user, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
-  const { isAgencyAdmin } = useAccount();
+  const { user } = useAuth();
+  const { isAgencyAdmin, canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
+  const canAccessSpccPlan = canAccessMode('spcc_plan');
+  const canAccessSpccInspection = canAccessMode('spcc_inspection');
   // Brand-aware facility-id label (e.g. "Camino Facility ID" /
   // "Validus Facility ID" / generic "Facility ID"). See hook src.
   const facilityIdLabel = useFacilityIdLabel();
@@ -226,7 +228,13 @@ export default function FacilityDetailModal({
   const [nearbyFacilitiesData, setNearbyFacilitiesData] = useState<NearbyFacilityWithDistance[]>([]);
   const [viewingInspection, setViewingInspection] = useState<Inspection | null>(null);
   const [showCompletionMenu, setShowCompletionMenu] = useState(false);
-  const [activeTab, setActiveTab] = useState<FacilityTab>(initialTab);
+  const resolveAllowedTab = (tab: FacilityTab): FacilityTab => {
+    if (tab === 'spcc' && !canAccessSpccPlan) return 'general';
+    if (tab === 'ldar' && !canAccessLdarMode) return 'general';
+    if (tab === 'inspections' && !canAccessSpccInspection) return 'general';
+    return tab;
+  };
+  const [activeTab, setActiveTab] = useState<FacilityTab>(() => resolveAllowedTab(initialTab));
 
   const [editingIpDate, setEditingIpDate] = useState(false);
   const [ipDateValue, setIpDateValue] = useState(facility.first_prod_date ? formatDate(facility.first_prod_date) : '');
@@ -933,6 +941,55 @@ export default function FacilityDetailModal({
       }
       throw err;
     }
+  };
+
+  /**
+   * Persist multiple facility columns in a single update (offline-safe),
+   * mutate `facility` in place, and re-render.
+   */
+  const updateFacilityFields = async (patch: Partial<Facility>, label: string) => {
+    if (isOfflineNow()) {
+      await enqueueFacilityPatch({
+        accountId: facility.account_id || '',
+        facilityId: facility.id,
+        facilityName: facility.name,
+        patch,
+        label: `${label} · ${facility.name}`,
+      });
+      Object.assign(facility, patch);
+      bumpFacilityRender();
+      return;
+    }
+    try {
+      const { error } = await supabase
+        .from('facilities')
+        .update(patch)
+        .eq('id', facility.id);
+      if (error) throw error;
+      Object.assign(facility, patch);
+      bumpFacilityRender();
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `${label} · ${facility.name}`,
+        });
+        Object.assign(facility, patch);
+        bumpFacilityRender();
+        return;
+      }
+      throw err;
+    }
+  };
+
+  const handleGateCodeChange = async (next: GateCodeValue) => {
+    await updateFacilityFields(
+      { has_gate_lock: next.has_gate_lock, gate_code: next.gate_code },
+      'Update gate code'
+    );
   };
 
   /**
@@ -1668,9 +1725,9 @@ export default function FacilityDetailModal({
 
   const tabItems: Array<{ id: FacilityTab; label: string; icon: typeof Building2 }> = [
     { id: 'general', label: 'General', icon: Building2 },
-    { id: 'spcc', label: 'SPCC Plan', icon: ShieldCheck },
-    { id: 'ldar', label: 'LDAR', icon: Gauge },
-    { id: 'inspections', label: 'Inspections', icon: Shield },
+    ...(canAccessSpccPlan ? [{ id: 'spcc' as const, label: 'SPCC Plan', icon: ShieldCheck }] : []),
+    ...(canAccessLdarMode ? [{ id: 'ldar' as const, label: 'LDAR', icon: Gauge }] : []),
+    ...(canAccessSpccInspection ? [{ id: 'inspections' as const, label: 'Inspections', icon: Shield }] : []),
     { id: 'documents', label: 'Documents', icon: Files },
   ];
 
@@ -2433,7 +2490,15 @@ export default function FacilityDetailModal({
                   </div>
                 )}
                 <div className="rounded-lg bg-gray-50 dark:bg-gray-700/60 p-4 md:col-span-2">
-                  <p className="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Notes</p>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <p className="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">Notes</p>
+                    <GateCodeField
+                      hasGateLock={Boolean(facility.has_gate_lock)}
+                      gateCode={facility.gate_code}
+                      onChange={handleGateCodeChange}
+                      size="compact"
+                    />
+                  </div>
                   <InlineEditField
                     value={facility.notes ?? null}
                     type="textarea"
@@ -2498,14 +2563,22 @@ export default function FacilityDetailModal({
               chronological list (newest first). No preview, no toggle,
               no duplicate "latest" card. */}
           <div ref={commentsSectionRef} className="rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-5 shadow-sm scroll-mt-4">
-            <div className="flex items-center gap-2 mb-3">
-              <MessageSquare className="w-4 h-4 text-gray-500 dark:text-gray-400 flex-shrink-0" />
-              <h3 className="text-base font-semibold text-gray-900 dark:text-white">Comments</h3>
-              {commentCount > 0 && (
-                <span className="text-xs text-gray-500 dark:text-gray-400">
-                  · {commentCount}
-                </span>
-              )}
+            <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-gray-500 dark:text-gray-400 flex-shrink-0" />
+                <h3 className="text-base font-semibold text-gray-900 dark:text-white">Comments</h3>
+                {commentCount > 0 && (
+                  <span className="text-xs text-gray-500 dark:text-gray-400">
+                    · {commentCount}
+                  </span>
+                )}
+              </div>
+              <GateCodeField
+                hasGateLock={Boolean(facility.has_gate_lock)}
+                gateCode={facility.gate_code}
+                onChange={handleGateCodeChange}
+                size="compact"
+              />
             </div>
 
             {/* Compose box — tight, no helper-text fluff. The Add button is

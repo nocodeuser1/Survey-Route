@@ -208,3 +208,19 @@ test('LDAR items need the LDAR reminders opt-in; shut-in pads are skipped', () =
   assert.ok(filterForRecipient(items, { receive_ldar_reminders: true }, null).some((i) => i.category === 'ldar'));
   assert.ok(filterForRecipient(items, {}, null).some((i) => i.category === 'spcc_plan'));
 });
+
+test('non-admins only see the states and modes they were given', () => {
+  const items = collectDeadlines({
+    facilities: [
+      { id: 'ok', name: 'OK Pad', state_code: 'ok', first_prod_date: '2026-10-03' },
+      { id: 'tx', name: 'TX Pad', state_code: 'TX', first_prod_date: '2026-10-03' },
+    ],
+    ldarEnabled: true,
+  });
+  const prefs = { receive_ldar_reminders: true };
+  const user = filterForRecipient(items, prefs, null, { isAdmin: false, allowedStates: ['OK'], allowedModes: ['ldar'] });
+  assert.deepEqual([...new Set(user.map((i) => i.facilityId))], ['ok']);
+  assert.deepEqual([...new Set(user.map((i) => i.category))], ['ldar']);
+  const admin = filterForRecipient(items, prefs, null, { isAdmin: true, allowedStates: ['OK'], allowedModes: ['ldar'] });
+  assert.equal(admin.length, items.length);
+});

@@ -11,8 +11,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import type { SurveyType, SurveyField } from '../lib/supabase';
-import { useAuth } from '../contexts/AuthContext';
-import { canUserAccessLdarMode } from '../utils/ldar';
+import { useAccount } from '../contexts/AccountContext';
 
 interface SurveyTypeWithCount extends SurveyType {
   field_count?: number;
@@ -57,8 +56,8 @@ function getFieldTypeIcon(fieldType: string) {
 }
 
 export default function SurveyTypesSettings({ accountId }: SurveyTypesSettingsProps) {
-  const { user: authUser, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(authUser?.email || supabaseUser?.email);
+  const { canAccessMode } = useAccount();
+  const canAccessLdarMode = canAccessMode('ldar');
   const [surveyTypes, setSurveyTypes] = useState<SurveyTypeWithCount[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);

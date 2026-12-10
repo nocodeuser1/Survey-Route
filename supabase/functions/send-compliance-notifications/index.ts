@@ -154,9 +154,13 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    const isLdarNotification =
+      notificationType.startsWith("ldar") || metadata?.category === "ldar";
     const shouldNotify =
-      (notificationType.startsWith("spcc") && preferences.receive_spcc_reminders) ||
-      (notificationType.startsWith("inspection") && preferences.receive_inspection_reminders);
+      (isLdarNotification && Boolean(preferences.receive_ldar_reminders)) ||
+      (!isLdarNotification &&
+        ((notificationType.startsWith("spcc") && preferences.receive_spcc_reminders) ||
+          (notificationType.startsWith("inspection") && preferences.receive_inspection_reminders)));
 
     if (!shouldNotify) {
       return new Response(

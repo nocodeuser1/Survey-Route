@@ -84,9 +84,17 @@ const FACILITY_COLUMNS = [
 ].join(", ");
 
 async function loadAccountDeadlineInputs(supabase: Supa, accountId: string) {
-  const facilities = await selectAll<DigestFacility>((a, b) =>
-    supabase.from("facilities").select(FACILITY_COLUMNS).eq("account_id", accountId).order("id").range(a, b)
-  );
+  const loadFacilities = (columns: string) =>
+    selectAll<DigestFacility>((a, b) =>
+      supabase.from("facilities").select(columns).eq("account_id", accountId).order("id").range(a, b)
+    );
+  let facilities: DigestFacility[];
+  try {
+    facilities = await loadFacilities(`${FACILITY_COLUMNS}, state_code`);
+  } catch {
+    // state_code is a newer column; carry on without it if its migration has not run.
+    facilities = await loadFacilities(FACILITY_COLUMNS);
+  }
 
   const inspections = await selectAll<{ facility_id: string; conducted_at: string }>((a, b) =>
     supabase
@@ -144,6 +152,8 @@ interface Recipient {
   email: string | null;
   role: string | null;
   team: string | null;
+  allowedStates: string[] | null;
+  allowedModes: string[] | null;
   // deno-lint-ignore no-explicit-any
   pref: Record<string, any> | null;
 }
@@ -156,7 +166,8 @@ interface Recipient {
 async function loadRecipients(supabase: Supa, accountId: string, agencyId: string | null): Promise<Recipient[]> {
   const { data: members, error: memErr } = await supabase
     .from("account_users")
-    .select("user_id, role, team_assignment")
+    // "*" so this keeps working whether or not the allowed_states / allowed_modes migration has run.
+    .select("*")
     .eq("account_id", accountId);
   if (memErr) throw new Error(memErr.message);
   const { data: prefs, error: prefErr } = await supabase
@@ -206,6 +217,8 @@ async function loadRecipients(supabase: Supa, accountId: string, agencyId: strin
         email: prof?.email ?? null,
         role: null,
         team: null,
+        allowedStates: null,
+        allowedModes: null,
         pref: null,
       };
       out.set(key, r);
@@ -216,6 +229,8 @@ async function loadRecipients(supabase: Supa, accountId: string, agencyId: strin
     const r = ensure(m.user_id);
     r.role = m.role ?? null;
     r.team = m.team_assignment == null ? null : String(m.team_assignment);
+    r.allowedStates = Array.isArray(m.allowed_states) ? m.allowed_states.map(String) : null;
+    r.allowedModes = Array.isArray(m.allowed_modes) ? m.allowed_modes.map(String) : null;
   }
   for (const p of prefs ?? []) ensure(p.user_id).pref = p;
   if (ownerProfileId) ensure(ownerProfileId).role = "account_admin";
@@ -325,7 +340,11 @@ Deno.serve(async (req: Request) => {
 
         for (const r of recipients) {
           const ids = recipientIds(r);
-          const items = filterForRecipient(allItems, r.pref ?? {}, r.team);
+          const items = filterForRecipient(allItems, r.pref ?? {}, r.team, {
+            isAdmin: r.role === "account_admin",
+            allowedStates: r.allowedStates,
+            allowedModes: r.allowedModes,
+          });
           const sections = buildSections(plan, items);
           const itemCount = sections.reduce((n, s) => n + s.items.length, 0);
           const summary: Record<string, unknown> = {

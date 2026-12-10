@@ -364,6 +364,9 @@ export interface Facility {
   ldar_last_survey_date?: string | null;
   ldar_next_survey_due?: string | null;
   ldar_earliest_window_date?: string | null;
+  ldar_avo_frequency?: LDARAvoFrequency | null;
+  ldar_last_avo_date?: string | null;
+  ldar_next_avo_due?: string | null;
   ldar_facility_type?: string | null;
   ldar_region_basin?: string | null;
   ldar_planned_shutdown_date?: string | null;
@@ -432,6 +435,8 @@ export interface Facility {
   status?: FacilityStatus;
   sold_at?: string | null;
   notes?: string | null;
+  has_gate_lock?: boolean;
+  gate_code?: string | null;
 }
 
 export type FacilityStatus = 'active' | 'shut_in' | 'sold';
@@ -936,6 +941,15 @@ export type LDARLeakStatus =
   | 'repaired'
   | 'dor_pending'
   | 'dor_approved';
+
+export type LDARAvoFrequency =
+  | 'none'
+  | 'weekly'
+  | 'monthly'
+  | 'bi_monthly'
+  | 'quarterly'
+  | 'semi_annual'
+  | 'annual';
 
 export interface LDARSubFacility {
   id: string;

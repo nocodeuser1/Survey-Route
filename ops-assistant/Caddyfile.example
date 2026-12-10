@@ -1,0 +1,6 @@
+# Replace ops.survey-route.com with your actual subdomain.
+# Caddy automatically provisions and renews Let's Encrypt HTTPS certificates.
+
+ops.survey-route.com {
+    reverse_proxy 127.0.0.1:8080
+}

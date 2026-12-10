@@ -45,6 +45,7 @@ import {
   loadLdarShiftPrefs,
   saveLdarShiftPrefs,
   normalizeLdarInventory,
+  resolveEffectiveAvoFrequency,
 } from '../utils/ldar';
 import { formatDate, instantToZonedParts, zonedPartsToInstant } from '../utils/dateUtils';
 import {
@@ -204,20 +205,32 @@ export default function LDARSurveyModal({
     } else {
       const freq = activeFacility.ldar_survey_frequency || 'quarterly';
       if (freq === 'exempt') return null;
-      lastSurveyDate = activeFacility.ldar_last_survey_date || null;
-      earliestWindow =
-        activeFacility.ldar_earliest_window_date ||
-        (lastSurveyDate
-          ? addDaysToIso(
-              lastSurveyDate,
-              (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).windowOpenDays,
-            )
-          : null);
+      const isSecondaryAvo =
+        surveyMethod === 'AVO' && (activeFacility.ldar_primary_method || 'OGI') !== 'AVO';
+      if (isSecondaryAvo) {
+        const avoFreq = resolveEffectiveAvoFrequency(activeFacility);
+        if (!avoFreq) return null;
+        lastSurveyDate = activeFacility.ldar_last_avo_date || activeFacility.ldar_last_survey_date || null;
+        if (lastSurveyDate) {
+          const avoCfg = LDAR_FREQUENCY_DAYS[avoFreq] || LDAR_FREQUENCY_DAYS.bi_monthly;
+          earliestWindow = addDaysToIso(lastSurveyDate, avoCfg.windowOpenDays);
+        }
+      } else {
+        lastSurveyDate = activeFacility.ldar_last_survey_date || null;
+        earliestWindow =
+          activeFacility.ldar_earliest_window_date ||
+          (lastSurveyDate
+            ? addDaysToIso(
+                lastSurveyDate,
+                (LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly).windowOpenDays,
+              )
+            : null);
+      }
     }
 
     if (!earliestWindow || surveyDate >= earliestWindow) return null;
     return { earliestWindow, lastSurveyDate };
-  }, [activeFacility, existingSurvey, subFacilityName, surveyDate, surveyReason]);
+  }, [activeFacility, existingSurvey, subFacilityName, surveyDate, surveyMethod, surveyReason]);
   const [startTime, setStartTime] = useState(() => {
     if (existingSurvey?.started_at) {
       const zonedTime = instantToZonedParts(existingSurvey.started_at).time;
@@ -711,22 +724,50 @@ export default function LDARSurveyModal({
               },
             };
           }
-        } else if (
-          !trimmedSub &&
-          (!activeFacility.ldar_last_survey_date || surveyDate >= activeFacility.ldar_last_survey_date)
-        ) {
+        } else if (!trimmedSub) {
           const freq = activeFacility.ldar_survey_frequency || 'quarterly';
-          if (freq !== 'exempt') {
-            const cfg = LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly;
-            facilityPatch = {
-              ldar_last_survey_date: surveyDate,
-              ldar_next_survey_due: addDaysToIso(surveyDate, cfg.dueDays),
-              ldar_earliest_window_date: addDaysToIso(surveyDate, cfg.windowOpenDays),
-            };
-          } else {
-            facilityPatch = {
-              ldar_last_survey_date: surveyDate,
-            };
+          const primaryMethod = activeFacility.ldar_primary_method || 'OGI';
+          const isSecondaryAvo = surveyMethod === 'AVO' && primaryMethod !== 'AVO';
+          const effAvoFreq = resolveEffectiveAvoFrequency(activeFacility);
+
+          if (isSecondaryAvo) {
+            // 60-day / 30-day AVO walk-around: roll forward ONLY the secondary AVO clock
+            // without overwriting the primary 90-day / 180-day OGI camera deadline.
+            const prevAvo = activeFacility.ldar_last_avo_date || activeFacility.ldar_last_survey_date || null;
+            if (!prevAvo || surveyDate >= prevAvo) {
+              const avoFreq = effAvoFreq || 'bi_monthly';
+              const avoCfg = LDAR_FREQUENCY_DAYS[avoFreq] || LDAR_FREQUENCY_DAYS.bi_monthly;
+              facilityPatch = {
+                ldar_last_avo_date: surveyDate,
+                ldar_next_avo_due: freq === 'exempt' ? null : addDaysToIso(surveyDate, avoCfg.dueDays),
+              };
+            }
+          } else if (
+            !activeFacility.ldar_last_survey_date ||
+            surveyDate >= activeFacility.ldar_last_survey_date
+          ) {
+            if (freq !== 'exempt') {
+              const cfg = LDAR_FREQUENCY_DAYS[freq] || LDAR_FREQUENCY_DAYS.quarterly;
+              const patch: Partial<Facility> = {
+                ldar_last_survey_date: surveyDate,
+                ldar_next_survey_due: addDaysToIso(surveyDate, cfg.dueDays),
+                ldar_earliest_window_date: addDaysToIso(surveyDate, cfg.windowOpenDays),
+              };
+              // Full-pad OGI visit also satisfies & anchors the secondary bi-monthly AVO clock if newer
+              if (
+                effAvoFreq &&
+                (!activeFacility.ldar_last_avo_date || surveyDate >= activeFacility.ldar_last_avo_date)
+              ) {
+                const avoCfg = LDAR_FREQUENCY_DAYS[effAvoFreq] || LDAR_FREQUENCY_DAYS.bi_monthly;
+                patch.ldar_last_avo_date = surveyDate;
+                patch.ldar_next_avo_due = addDaysToIso(surveyDate, avoCfg.dueDays);
+              }
+              facilityPatch = patch;
+            } else {
+              facilityPatch = {
+                ldar_last_survey_date: surveyDate,
+              };
+            }
           }
         }
       }
@@ -1331,6 +1372,22 @@ export default function LDARSurveyModal({
                       </div>
                     </div>
 
+                    {(surveyMethod === 'OGI' || surveyMethod === 'Appendix K OGI') && !dailyQaCompleted && (
+                      <div className="mb-4 flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
+                        <span className="flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          40 CFR 60.5397b / Appendix K requires a Daily OGI Camera QA verification check on each survey day. Saving unchecked will trigger a compliance QA alert.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDailyQaCompleted(true)}
+                          className="shrink-0 px-2.5 py-1 rounded bg-amber-600 text-white font-semibold hover:bg-amber-500"
+                        >
+                          Mark QA Verified
+                        </button>
+                      </div>
+                    )}
+
                     {highWindWarning && (
                       <div className="mb-4 flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
                         <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -1378,7 +1435,23 @@ export default function LDARSurveyModal({
                         </button>
                       </div>
 
-                      {highWindWarning && (
+                      {(surveyMethod === 'OGI' || surveyMethod === 'Appendix K OGI') && !dailyQaCompleted && (
+                      <div className="mb-4 flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
+                        <span className="flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          40 CFR 60.5397b / Appendix K requires a Daily OGI Camera QA verification check on each survey day. Saving unchecked will trigger a compliance QA alert.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setDailyQaCompleted(true)}
+                          className="shrink-0 px-2.5 py-1 rounded bg-amber-600 text-white font-semibold hover:bg-amber-500"
+                        >
+                          Mark QA Verified
+                        </button>
+                      </div>
+                    )}
+
+                    {highWindWarning && (
                         <div className="mb-4 flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-300">
                           <AlertTriangle className="w-4 h-4 shrink-0" />
                           Max wind speed ({windMaxMph} mph) exceeds 15 mph — verify OGI camera operating envelope distance reduction per Appendix K.

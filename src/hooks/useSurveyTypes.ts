@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase, SurveyType, SurveyField, FacilitySurveyData } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { useOnlineStatus } from './useOnlineStatus';
-import { useAuth } from '../contexts/AuthContext';
+import { useAccount } from '../contexts/AccountContext';
 import { canUserAccessLdarMode } from '../utils/ldar';
 import {
   cacheAccountSurveyTypes,
@@ -27,12 +27,19 @@ interface UseSurveyTypesResult {
 
 export function useSurveyTypes(accountId: string): UseSurveyTypesResult {
   const { isOnline } = useOnlineStatus();
-  const { user, supabaseUser } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
+  const { allowedModes, isAgencyAdmin, accountRole } = useAccount();
+  const isAdminOrOwner = isAgencyAdmin || accountRole === 'account_admin';
+  const canAccessLdarMode = canUserAccessLdarMode(allowedModes, isAdminOrOwner);
   const [rawSurveyTypes, setSurveyTypes] = useState<SurveyType[]>([]);
   const surveyTypes = useMemo(
-    () => rawSurveyTypes.filter(t => t.system_kind !== 'ldar' || canAccessLdarMode),
-    [rawSurveyTypes, canAccessLdarMode],
+    () =>
+      rawSurveyTypes.filter((t) => {
+        if (t.system_kind === 'ldar' && !canAccessLdarMode) return false;
+        if (isAdminOrOwner || allowedModes == null) return true;
+        const key = t.system_kind || t.id;
+        return allowedModes.includes(key) || allowedModes.includes(t.id);
+      }),
+    [rawSurveyTypes, canAccessLdarMode, isAdminOrOwner, allowedModes],
   );
   const [allFields, setAllFields] = useState<Map<string, SurveyField[]>>(new Map());
   const [allSurveyData, setAllSurveyData] = useState<FacilitySurveyData[]>([]);

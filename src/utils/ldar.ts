@@ -13,6 +13,7 @@
 
 import type {
   Facility,
+  LDARAvoFrequency,
   LDARFacilityInventory,
   LDARLeak,
   LDARLeakStatus,
@@ -197,13 +198,32 @@ export function getLdarPlanFileHref(
 // ============================================================================
 
 /**
- * Preview access gate: until Israel approves LDAR Mode for remaining accounts,
- * only `contact@myaileads.co` sees the LDAR mode switcher, hub, surveys & leaks UI.
+ * Per-user mode access check for LDAR Mode.
+ *   - Agency admins & account admins (`isAdminOrOwner = true`) always have access.
+ *   - Unrestricted members (`allowedModes === null || allowedModes === undefined`) have access.
+ *   - Restricted members have access only when `'ldar'` is included in `allowedModes`.
  */
-export const LDAR_MODE_PREVIEW_EMAIL = 'contact@myaileads.co';
+export function canUserAccessLdarMode(
+  allowedModes?: string[] | null,
+  isAdminOrOwner?: boolean,
+): boolean {
+  if (isAdminOrOwner) return true;
+  if (allowedModes == null) return true;
+  return allowedModes.includes('ldar');
+}
 
-export function canUserAccessLdarMode(email?: string | null): boolean {
-  return typeof email === 'string' && email.trim().toLowerCase() === LDAR_MODE_PREVIEW_EMAIL;
+/**
+ * Generic per-user mode access check for any system mode (`'ldar'`, `'spcc_plan'`,
+ * `'spcc_inspection'`) or custom survey type ID.
+ */
+export function canUserAccessSurveyMode(
+  modeKey: string,
+  allowedModes?: string[] | null,
+  isAdminOrOwner?: boolean,
+): boolean {
+  if (isAdminOrOwner) return true;
+  if (allowedModes == null) return true;
+  return allowedModes.includes(modeKey);
 }
 
 export interface LDARRegulationSpec {
@@ -385,6 +405,184 @@ export const LDAR_FREQUENCY_DAYS: Record<Exclude<LDARSurveyFrequency, 'exempt'>,
   semi_annual: { dueDays: 180, windowOpenDays: 120 },
   annual: { dueDays: 365, windowOpenDays: 300 },
 };
+
+export const LDAR_AVO_FREQUENCY_OPTIONS: Array<{
+  value: '' | LDARAvoFrequency;
+  label: string;
+}> = [
+  { value: '', label: 'Auto from Rules (60d Quad O-b / 30d NM OCD)' },
+  { value: 'none', label: 'None (No Separate AVO Walk-Around)' },
+  { value: 'bi_monthly', label: 'Bi-Monthly AVO (60d — EPA Quad O-b)' },
+  { value: 'monthly', label: 'Monthly AVO (30d — NM OCD)' },
+  { value: 'quarterly', label: 'Quarterly AVO (90d)' },
+  { value: 'weekly', label: 'Weekly AVO (7d)' },
+];
+
+/**
+ * Resolves a facility's effective secondary AVO walk-around schedule frequency
+ * (mirrors `public._resolve_effective_ldar_avo_frequency` in Postgres).
+ * Returns `null` when the facility is exempt, when `AVO` is already the primary
+ * survey method, or when secondary AVO is disabled (`'none'`) or not required.
+ */
+export function resolveEffectiveAvoFrequency(
+  facility: Pick<
+    Facility,
+    | 'ldar_survey_frequency'
+    | 'ldar_primary_method'
+    | 'ldar_avo_frequency'
+    | 'ldar_applicable_regulations'
+    | 'ldar_regulation_schedule'
+    | 'first_prod_date'
+  >,
+): Exclude<LDARSurveyFrequency, 'exempt'> | null {
+  const surveyFreq = facility.ldar_survey_frequency || 'quarterly';
+  const primaryMethod = facility.ldar_primary_method || 'OGI';
+  if (surveyFreq === 'exempt' || primaryMethod === 'AVO') return null;
+
+  const explicit = facility.ldar_avo_frequency;
+  if (explicit === 'none') return null;
+  if (
+    explicit === 'weekly' ||
+    explicit === 'monthly' ||
+    explicit === 'bi_monthly' ||
+    explicit === 'quarterly' ||
+    explicit === 'semi_annual' ||
+    explicit === 'annual'
+  ) {
+    return explicit;
+  }
+
+  const regs = facility.ldar_applicable_regulations || [];
+  if (regs.includes('NM OCD Rule 27')) return 'monthly';
+
+  const hasAvoInRegSchedule =
+    Array.isArray(facility.ldar_regulation_schedule) &&
+    facility.ldar_regulation_schedule.some(
+      item => String(item?.survey_method || '').toUpperCase() === 'AVO',
+    );
+
+  if (
+    regs.includes('EPA NSPS OOOOb') ||
+    regs.includes('EPA EG OOOOc') ||
+    (regs.length === 0 && isLdarSitePlanRequired(facility)) ||
+    hasAvoInRegSchedule
+  ) {
+    return 'bi_monthly';
+  }
+
+  return null;
+}
+
+export interface AnnualLdarReportDeadline {
+  id: 'subpart_w' | 'cedri_oooob' | 'cedri_ooooa';
+  title: string;
+  citation: string;
+  portal: string;
+  reportingPeriodLabel: string;
+  dueDateIso: string;
+  daysUntilDue: number;
+  appliesToAccount: boolean;
+  matchingFacilityCount: number;
+}
+
+/**
+ * Computes the next upcoming annual EPA LDAR regulatory filing deadlines for an
+ * account (40 CFR 98 Subpart W due Mar 31, NSPS OOOOb CEDRI due Aug 4, and
+ * NSPS OOOOa CEDRI due Oct 30) and checks which ones apply to the account's portfolio.
+ */
+export function getAccountAnnualLdarReportDeadlines(
+  facilities: Array<
+    Pick<
+      Facility,
+      | 'status'
+      | 'first_prod_date'
+      | 'ldar_applicable_regulations'
+      | 'ldar_last_survey_date'
+    >
+  >,
+  referenceIso?: string,
+): AnnualLdarReportDeadline[] {
+  const todayIso = referenceIso || getTodayInAccountTimeZone();
+  const yearNum = Number(todayIso.slice(0, 4)) || new Date().getFullYear();
+
+  const nextAnnualDate = (mmdd: string): { dueIso: string; days: number; dueYear: number } => {
+    let candidate = `${yearNum}-${mmdd}`;
+    const targetDate = parseLocalDate(candidate);
+    const refDate = parseLocalDate(todayIso);
+    targetDate.setHours(0, 0, 0, 0);
+    refDate.setHours(0, 0, 0, 0);
+    let diff = Math.round((targetDate.getTime() - refDate.getTime()) / 86_400_000);
+    let dueYear = yearNum;
+    // Roll over to next year once more than 14 days past the annual filing date
+    if (diff < -14) {
+      dueYear = yearNum + 1;
+      candidate = `${dueYear}-${mmdd}`;
+      const nextTarget = parseLocalDate(candidate);
+      nextTarget.setHours(0, 0, 0, 0);
+      diff = Math.round((nextTarget.getTime() - refDate.getTime()) / 86_400_000);
+    }
+    return { dueIso: candidate, days: diff, dueYear };
+  };
+
+  let oooobCount = 0;
+  let ooooaCount = 0;
+  let subpartWCount = 0;
+
+  for (const fac of facilities) {
+    const regs = fac.ldar_applicable_regulations || [];
+    const hasHistoryOrActive = fac.status !== 'sold' || Boolean(fac.ldar_last_survey_date);
+    if (!hasHistoryOrActive) continue;
+
+    const isOooob =
+      regs.includes('EPA NSPS OOOOb') || (regs.length === 0 && isLdarSitePlanRequired(fac));
+    const isOoooa = regs.includes('EPA NSPS OOOOa');
+    if (isOooob) oooobCount++;
+    if (isOoooa) ooooaCount++;
+    if (regs.includes('EPA Subpart W') || isOooob || isOoooa || Boolean(fac.ldar_last_survey_date)) {
+      subpartWCount++;
+    }
+  }
+
+  const subW = nextAnnualDate('03-31');
+  const oooob = nextAnnualDate('08-04');
+  const ooooa = nextAnnualDate('10-30');
+
+  return [
+    {
+      id: 'subpart_w',
+      title: 'EPA Subpart W Annual GHG Fugitive Report',
+      citation: '40 CFR 98.236(q) / § 98.3(b)',
+      portal: 'EPA e-GGRT',
+      reportingPeriodLabel: `Jan 1 – Dec 31, ${subW.dueYear - 1}`,
+      dueDateIso: subW.dueIso,
+      daysUntilDue: subW.days,
+      appliesToAccount: subpartWCount > 0,
+      matchingFacilityCount: subpartWCount,
+    },
+    {
+      id: 'cedri_oooob',
+      title: 'EPA NSPS Quad O-b Annual CEDRI Report',
+      citation: '40 CFR 60.5420b(b) (90d post-period)',
+      portal: 'EPA CDX / CEDRI',
+      reportingPeriodLabel: `May 7, ${oooob.dueYear - 1} – May 6, ${oooob.dueYear}`,
+      dueDateIso: oooob.dueIso,
+      daysUntilDue: oooob.days,
+      appliesToAccount: oooobCount > 0,
+      matchingFacilityCount: oooobCount,
+    },
+    {
+      id: 'cedri_ooooa',
+      title: 'EPA NSPS Quad O-a Annual CEDRI Report',
+      citation: '40 CFR 60.5420a(b) (90d post-period)',
+      portal: 'EPA CDX / CEDRI',
+      reportingPeriodLabel: `Aug 2, ${ooooa.dueYear - 1} – Aug 1, ${ooooa.dueYear}`,
+      dueDateIso: ooooa.dueIso,
+      daysUntilDue: ooooa.days,
+      appliesToAccount: ooooaCount > 0,
+      matchingFacilityCount: ooooaCount,
+    },
+  ].sort((a, b) => a.daysUntilDue - b.daysUntilDue);
+}
 
 export const LDAR_SURVEY_METHODS: LDARSurveyMethod[] = [
   'OGI',
@@ -818,6 +1016,11 @@ export interface FacilityLdarComplianceResult {
   nextDueDate: string | null;
   windowStartDate: string | null;
   daysUntilDue: number | null;
+  avoFrequency: Exclude<LDARSurveyFrequency, 'exempt'> | null;
+  lastAvoDate: string | null;
+  nextAvoDueDate: string | null;
+  avoDaysUntilDue: number | null;
+  isInitialStartupWindow: boolean;
   openLeaksCount: number;
   dorLeaksCount: number;
   sitePlanState: LdarSitePlanState;
@@ -829,7 +1032,8 @@ export interface FacilityLdarComplianceResult {
 
 /**
  * Computes a facility's real-time LDAR schedule & leak compliance summary
- * (Overdue / <30d / 30-60d / >60d / Exempt compliance windows).
+ * across BOTH primary instrument surveys (e.g. 90d OGI / 180d OGI) and
+ * secondary walk-around inspections (e.g. 60d Bi-Monthly AVO under Quad O-b).
  */
 export function getFacilityLdarCompliance(facility: Facility): FacilityLdarComplianceResult {
   const frequency: LDARSurveyFrequency = facility.ldar_survey_frequency || 'quarterly';
@@ -837,6 +1041,7 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
   const openLeaksCount = facility.ldar_open_leaks_count ?? 0;
   const dorLeaksCount = facility.ldar_dor_leaks_count ?? 0;
   const sitePlanState = getLdarSitePlanState(facility);
+  const avoFrequency = resolveEffectiveAvoFrequency(facility);
 
   const defaultRegs = isLdarSitePlanRequired(facility) ? ['EPA NSPS OOOOb'] : [];
   const applicableRegulations =
@@ -859,6 +1064,11 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
       nextDueDate: null,
       windowStartDate: null,
       daysUntilDue: null,
+      avoFrequency: null,
+      lastAvoDate: facility.ldar_last_avo_date ?? null,
+      nextAvoDueDate: null,
+      avoDaysUntilDue: null,
+      isInitialStartupWindow: false,
       openLeaksCount,
       dorLeaksCount,
       sitePlanState,
@@ -881,6 +1091,11 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
       nextDueDate: null,
       windowStartDate: null,
       daysUntilDue: null,
+      avoFrequency: null,
+      lastAvoDate: facility.ldar_last_avo_date ?? null,
+      nextAvoDueDate: null,
+      avoDaysUntilDue: null,
+      isInitialStartupWindow: false,
       openLeaksCount,
       dorLeaksCount,
       sitePlanState,
@@ -906,19 +1121,37 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
 
   // If no survey has ever been recorded, check initial OOOOb 90-day startup deadline from startup or IP date
   const startupAnchor = facility.ldar_startup_date || facility.first_prod_date || null;
-  if (
-    !nextDueDate &&
+  const isInitialStartupWindow =
     !lastSurveyDate &&
-    startupAnchor &&
-    (Boolean(facility.ldar_startup_date) || isLdarSitePlanRequired(facility))
-  ) {
+    Boolean(startupAnchor) &&
+    (Boolean(facility.ldar_startup_date) || isLdarSitePlanRequired(facility));
+
+  if (!nextDueDate && isInitialStartupWindow && startupAnchor) {
     nextDueDate = addDaysToIso(startupAnchor, 90);
     windowStartDate = addDaysToIso(startupAnchor, 30);
   }
 
-  const daysUntilDue = diffDaysFromToday(nextDueDate);
+  // Secondary AVO walk-around clock (e.g. 60d Bi-Monthly AVO under Quad O-b)
+  let lastAvoDate: string | null = facility.ldar_last_avo_date ?? null;
+  if (avoFrequency && lastSurveyDate && (!lastAvoDate || lastSurveyDate > lastAvoDate)) {
+    lastAvoDate = lastSurveyDate;
+  }
+  let nextAvoDueDate: string | null = avoFrequency ? (facility.ldar_next_avo_due ?? null) : null;
+  if (avoFrequency && !nextAvoDueDate && lastAvoDate) {
+    const avoCfg = LDAR_FREQUENCY_DAYS[avoFrequency] || LDAR_FREQUENCY_DAYS.bi_monthly;
+    nextAvoDueDate = addDaysToIso(lastAvoDate, avoCfg.dueDays);
+  }
+  const avoDaysUntilDue = avoFrequency ? diffDaysFromToday(nextAvoDueDate) : null;
 
-  if (!lastSurveyDate && daysUntilDue === null) {
+  const primaryDaysUntilDue = diffDaysFromToday(nextDueDate);
+  const avoIsMoreUrgent =
+    avoDaysUntilDue !== null &&
+    (primaryDaysUntilDue === null || avoDaysUntilDue < primaryDaysUntilDue);
+  const effectiveDays = avoIsMoreUrgent ? avoDaysUntilDue : primaryDaysUntilDue;
+  const effectiveMethodLabel = avoIsMoreUrgent ? 'AVO' : method;
+  const effectiveDueIso = avoIsMoreUrgent ? nextAvoDueDate : nextDueDate;
+
+  if (!lastSurveyDate && effectiveDays === null) {
     return {
       status: 'pending_initial',
       label: 'Initial Survey Needed',
@@ -930,6 +1163,11 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
       nextDueDate: null,
       windowStartDate: null,
       daysUntilDue: null,
+      avoFrequency,
+      lastAvoDate,
+      nextAvoDueDate,
+      avoDaysUntilDue,
+      isInitialStartupWindow,
       openLeaksCount,
       dorLeaksCount,
       sitePlanState,
@@ -940,19 +1178,24 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
     };
   }
 
-  if (daysUntilDue !== null && daysUntilDue < 0) {
-    const daysLate = Math.abs(daysUntilDue);
+  if (effectiveDays !== null && effectiveDays < 0) {
+    const daysLate = Math.abs(effectiveDays);
     return {
       status: 'overdue',
-      label: `Overdue (${daysLate}d)`,
+      label: avoIsMoreUrgent ? `AVO Overdue (${daysLate}d)` : `Overdue (${daysLate}d)`,
       shortLabel: 'Overdue',
-      detail: `${method} survey ${daysLate} day${daysLate === 1 ? '' : 's'} past due`,
+      detail: `${effectiveMethodLabel} survey ${daysLate} day${daysLate === 1 ? '' : 's'} past due`,
       frequency,
       method,
       lastSurveyDate,
       nextDueDate,
       windowStartDate,
-      daysUntilDue,
+      daysUntilDue: primaryDaysUntilDue,
+      avoFrequency,
+      lastAvoDate,
+      nextAvoDueDate,
+      avoDaysUntilDue,
+      isInitialStartupWindow,
       openLeaksCount,
       dorLeaksCount,
       sitePlanState,
@@ -963,18 +1206,30 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
     };
   }
 
-  if (daysUntilDue !== null && daysUntilDue <= 30) {
+  if (effectiveDays !== null && effectiveDays <= 30) {
     return {
       status: 'due_soon_30',
-      label: daysUntilDue === 0 ? 'Due Today' : `Due in ${daysUntilDue}d`,
+      label:
+        effectiveDays === 0
+          ? avoIsMoreUrgent
+            ? 'AVO Due Today'
+            : 'Due Today'
+          : avoIsMoreUrgent
+            ? `AVO Due in ${effectiveDays}d`
+            : `Due in ${effectiveDays}d`,
       shortLabel: '< 30 Days',
-      detail: `${method} survey due ${formatDate(nextDueDate!)}`,
+      detail: `${effectiveMethodLabel} survey due ${formatDate(effectiveDueIso!)}`,
       frequency,
       method,
       lastSurveyDate,
       nextDueDate,
       windowStartDate,
-      daysUntilDue,
+      daysUntilDue: primaryDaysUntilDue,
+      avoFrequency,
+      lastAvoDate,
+      nextAvoDueDate,
+      avoDaysUntilDue,
+      isInitialStartupWindow,
       openLeaksCount,
       dorLeaksCount,
       sitePlanState,
@@ -985,31 +1240,39 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
     };
   }
 
-  if (daysUntilDue !== null && daysUntilDue <= 60) {
+  if (effectiveDays !== null && effectiveDays <= 60) {
     return {
       status: 'due_60',
-      label: `Due in ${daysUntilDue}d`,
+      label: avoIsMoreUrgent ? `AVO Due in ${effectiveDays}d` : `Due in ${effectiveDays}d`,
       shortLabel: '30–60 Days',
-      detail: `${method} survey due ${formatDate(nextDueDate!)}`,
+      detail: `${effectiveMethodLabel} survey due ${formatDate(effectiveDueIso!)}`,
       frequency,
       method,
       lastSurveyDate,
       nextDueDate,
       windowStartDate,
-      daysUntilDue,
+      daysUntilDue: primaryDaysUntilDue,
+      avoFrequency,
+      lastAvoDate,
+      nextAvoDueDate,
+      avoDaysUntilDue,
+      isInitialStartupWindow,
       openLeaksCount,
       dorLeaksCount,
       sitePlanState,
       applicableRegulations,
       isUrgent: openLeaksCount > 0,
-      needsRouting: openLeaksCount > 0 || (windowStartDate != null && (diffDaysFromToday(windowStartDate) ?? 1) <= 0),
+      needsRouting:
+        openLeaksCount > 0 ||
+        (windowStartDate != null && (diffDaysFromToday(windowStartDate) ?? 1) <= 0) ||
+        (avoDaysUntilDue !== null && avoDaysUntilDue <= 20),
       severityRank: 2,
     };
   }
 
   return {
     status: 'current',
-    label: daysUntilDue != null ? `Current (${daysUntilDue}d)` : 'Current',
+    label: primaryDaysUntilDue != null ? `Current (${primaryDaysUntilDue}d)` : 'Current',
     shortLabel: '> 60 Days',
     detail: nextDueDate ? `Next ${method} due ${formatDate(nextDueDate)}` : 'Survey schedule current',
     frequency,
@@ -1017,7 +1280,12 @@ export function getFacilityLdarCompliance(facility: Facility): FacilityLdarCompl
     lastSurveyDate,
     nextDueDate,
     windowStartDate,
-    daysUntilDue,
+    daysUntilDue: primaryDaysUntilDue,
+    avoFrequency,
+    lastAvoDate,
+    nextAvoDueDate,
+    avoDaysUntilDue,
+    isInitialStartupWindow,
     openLeaksCount,
     dorLeaksCount,
     sitePlanState,
