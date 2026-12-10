@@ -226,14 +226,61 @@
       background: linear-gradient(270deg, rgba(79, 124, 255, 0.26), transparent);
     }
     .tap-flash.show { opacity: 1; }
-    .tap-hint {
-      text-align: center;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--muted);
-      opacity: 0.72;
-      letter-spacing: 0.01em;
+    .mic-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-2);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 9px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: all 150ms ease;
     }
+    .mic-btn:active { transform: scale(0.96); }
+    .mic-btn.active {
+      background: var(--emerald-soft);
+      border-color: var(--emerald);
+      color: var(--emerald-bright);
+    }
+    .mic-btn.paused {
+      background: var(--amber-soft);
+      border-color: var(--amber);
+      color: #fcd34d;
+    }
+    .mic-btn .mic-pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--muted);
+    }
+    .mic-btn.active .mic-pulse {
+      background: var(--emerald-bright);
+      animation: pulseMic 1.2s infinite;
+    }
+    .mic-btn.paused .mic-pulse {
+      background: var(--amber);
+    }
+    .mini-reset {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .mini-reset:active { background: var(--surface-2); color: var(--text); }
 
     .prev-preview {
       font-size: 13px;
@@ -841,7 +888,10 @@
       <div class="top-btns">
         <button type="button" class="icon-btn" onclick="adjustFont(-2)" title="Smaller text">A-</button>
         <button type="button" class="icon-btn" onclick="adjustFont(2)" title="Larger text">A+</button>
-        <button type="button" class="icon-btn" onclick="openSheet('jump')">Remote</button>
+        <button type="button" class="mic-btn" id="voice-btn" onclick="toggleVoice()" title="Start / pause voice auto-advance">
+          <span class="mic-pulse"></span>
+          <span id="voice-btn-label">Mic</span>
+        </button>
       </div>
     </header>
 
@@ -878,12 +928,15 @@
         </div>
 
         <div class="voice-strip">
-          <span class="heard-text" id="heard-text">Tap “Voice Auto” below to follow your voice hands-free.</span>
+          <span class="heard-text" id="heard-text">Tap right half for Next · left for Back · Mic for voice</span>
           <span class="match-pct" id="match-pct"></span>
         </div>
         <div class="ai-strip">
           <span class="ai-badge loading" id="ai-badge">🧠 Loading free local AI…</span>
-          <span id="ai-telemetry">Self-correction active</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span id="ai-telemetry">Checks off each idea</span>
+            <button type="button" class="mini-reset" onclick="resetCurrentLine()" title="Reset current line">↺</button>
+          </div>
         </div>
       </section>
 
@@ -909,39 +962,15 @@
         <div class="next-preview-text" id="next-preview-text"></div>
       </div>
     </main>
-
-    <!-- BOTTOM THUMB CONTROLS -->
-    <footer class="controls">
-      <div class="voice-row">
-        <button type="button" class="voice-btn" id="voice-btn" onclick="toggleVoice()">
-          <span class="mic-pulse"></span>
-          <span id="voice-btn-label">Start Voice Auto-Advance</span>
-        </button>
-        <button type="button" class="icon-btn" style="height:44px;padding:0 12px;" onclick="resetCurrentLine()" title="Re-read this line from the start">
-          Reset
-        </button>
-      </div>
-
-      <div class="nav-row">
-        <button type="button" class="nav-btn" id="btn-back" onclick="stepBeat(-1)">
-          <span>← Back</span>
-        </button>
-        <button type="button" class="nav-btn primary" id="btn-next" onclick="stepBeat(1)">
-          <span id="btn-next-main">Next Line →</span>
-          <span class="sub" id="btn-next-sub">Stays on same screen</span>
-        </button>
-      </div>
-      <div class="tap-hint">Tip: Tap anywhere on the left half for Back · right half for Next</div>
-    </footer>
   </div>
   <div class="tap-flash left" id="tap-flash-left"></div>
   <div class="tap-flash right" id="tap-flash-right"></div>
 
-  <!-- REMOTE JUMP & QUICK OVERRIDE SHEET -->
-  <div class="sheet-backdrop" id="sheet-jump" onclick="if(event.target===this) closeSheets()">
+  <!-- UNIFIED PC CONNECTION, REMOTE JUMP & PAIRING SHEET -->
+  <div class="sheet-backdrop" id="sheet-pair" onclick="if(event.target===this) closeSheets()">
     <div class="sheet">
       <div class="sheet-hdr">
-        <h3>Jump &amp; Live Computer Controls</h3>
+        <h3>PC Sync &amp; Remote Controls</h3>
         <button type="button" class="icon-btn" onclick="closeSheets()">Done</button>
       </div>
 
@@ -969,52 +998,29 @@
         </div>
       </div>
 
-      <div class="sheet-sec" style="margin-bottom:0;">
+      <div class="sheet-sec">
         <div class="sheet-sec-lbl">Timer &amp; Sync</div>
         <div class="pill-grid">
           <button type="button" class="chip-btn" onclick="resetTimer()">Reset 15:00 Timer</button>
           <button type="button" class="chip-btn" onclick="forceResync()">Re-Sync PC Now</button>
-          <button type="button" class="chip-btn" onclick="closeSheets(); openSheet('pair');">Pairing &amp; PC Link</button>
+          <button type="button" class="chip-btn" onclick="resetCurrentLine(); closeSheets();">Reset Line</button>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- PAIRING / SETUP SHEET -->
-  <div class="sheet-backdrop" id="sheet-pair" onclick="if(event.target===this) closeSheets()">
-    <div class="sheet">
-      <div class="sheet-hdr">
-        <h3>Pair Phone with Your Computer</h3>
-        <button type="button" class="icon-btn" onclick="closeSheets()">Done</button>
       </div>
 
       <div class="sheet-sec">
-        <div class="sheet-sec-lbl">1. Open This Link on Your Computer (Share This Tab with Ethan)</div>
+        <div class="sheet-sec-lbl">Computer Screen Link (Share With Ethan)</div>
         <div class="url-box">
           <input type="text" class="url-input" id="pc-url-input" readonly />
           <button type="button" class="chip-btn active" onclick="copyPcUrl()">Copy</button>
         </div>
-        <p style="font-size:12px;color:var(--muted);margin:8px 0 0;line-height:1.45;">
-          Ethan only sees the clean presentation — zero teleprompter text, zero remote controls. Once both pages are open, the pill at the top turns <strong style="color:var(--emerald-bright);">green (PC Connected)</strong>.
-        </p>
       </div>
 
-      <div class="sheet-sec">
-        <div class="sheet-sec-lbl">2. Private Room Code (Optional)</div>
+      <div class="sheet-sec" style="margin-bottom:0;">
+        <div class="sheet-sec-lbl">Private Room Code</div>
         <div class="url-box">
           <input type="text" class="url-input" id="room-code-input" />
           <button type="button" class="chip-btn" onclick="applyRoomCode()">Switch</button>
         </div>
-      </div>
-
-      <div class="sheet-sec" style="margin-bottom:0;">
-        <div class="sheet-sec-lbl">Voice Auto-Advance Tips (iPhone / Android)</div>
-        <ul style="margin:0;padding-left:18px;font-size:12.5px;color:var(--text-2);line-height:1.5;">
-          <li>Tap <strong>Start Voice Auto-Advance</strong> and allow Microphone access once.</li>
-          <li>Words turn <strong style="color:var(--emerald-bright);">green</strong> as you read. It waits until you finish the end of the line before smoothly advancing.</li>
-          <li>If Ethan jumps in with a question, just talk naturally — or tap the voice button to <strong>Pause</strong> and resume whenever you’re ready.</li>
-          <li><strong>Next / Back</strong> buttons always work instantly if you prefer manual taps.</li>
-        </ul>
       </div>
     </div>
   </div>
@@ -1884,24 +1890,6 @@
         nextBox.style.display = 'none';
       }
 
-      // Nav buttons
-      document.getElementById('btn-back').disabled = beatIdx === 0;
-      const nextBtn = document.getElementById('btn-next');
-      const nextMain = document.getElementById('btn-next-main');
-      const nextSub = document.getElementById('btn-next-sub');
-      nextBtn.disabled = !nextBeat;
-      nextBtn.classList.toggle('slide-flip', nextChangesScreen);
-      if (!nextBeat) {
-        nextMain.textContent = 'End of Script ✓';
-        nextSub.textContent = 'Open Q&A with Ethan';
-      } else if (nextChangesScreen) {
-        nextMain.textContent = 'Next Slide / View →';
-        nextSub.textContent = nextBeat.pcLabel;
-      } else {
-        nextMain.textContent = 'Next Line →';
-        nextSub.textContent = 'Keeps current screen open';
-      }
-
       document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? `Ideas 0/${phraseCount}` : 'Loading AI…') : '';
       document.querySelector('.stage').scrollTop = 0;
 
@@ -2020,14 +2008,14 @@
       card.classList.remove('listening');
 
       if (!voiceEnabled) {
-        lbl.textContent = 'Start Voice Auto-Advance';
+        lbl.textContent = 'Mic';
       } else if (voicePaused) {
         btn.classList.add('paused');
-        lbl.textContent = 'Voice Paused (Tap to Resume)';
+        lbl.textContent = 'Paused';
       } else {
         btn.classList.add('active');
         card.classList.add('listening');
-        lbl.textContent = 'Listening · Tap to Pause (Ethan Talking)';
+        lbl.textContent = 'Live';
       }
     }
 
