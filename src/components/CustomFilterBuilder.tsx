@@ -1,4 +1,4 @@
-import { Plus, X, Filter as FilterIcon } from 'lucide-react';
+import { Plus, X, Filter as FilterIcon, Info } from 'lucide-react';
 import {
   FILTER_FIELDS,
   FIELD_GROUP_LABELS,
@@ -95,29 +95,46 @@ export default function CustomFilterBuilder({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 inline-flex items-center gap-1.5">
-          <FilterIcon className="w-3 h-3" />
-          Custom Filters
-        </p>
-        {rules.length > 0 && (
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 inline-flex items-center gap-1.5">
+            <FilterIcon className="w-3 h-3" />
+            Custom Filters
+          </p>
+          <span
+            className="relative group inline-flex items-center text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300 cursor-help"
+            title='Combine conditions like "SPCC Overdue" + "Any berm missing photos".'
+            aria-label='Combine conditions like "SPCC Overdue" + "Any berm missing photos".'
+          >
+            <Info className="w-3.5 h-3.5" />
+            <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-0 top-full mt-1.5 z-30 w-56 rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-900 dark:bg-gray-950 px-2.5 py-1.5 text-[11px] font-normal normal-case tracking-normal leading-snug text-gray-100 shadow-lg">
+              Combine conditions like &ldquo;SPCC Overdue&rdquo; + &ldquo;Any berm missing photos&rdquo;. All rules must match.
+            </span>
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {rules.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="text-xs text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+              title="Remove all custom filters"
+            >
+              Clear
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => onChange([])}
-            className="text-xs text-gray-500 dark:text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-            title="Remove all custom filters"
+            onClick={addRule}
+            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 px-2 py-0.5 rounded-md transition-colors"
           >
-            Clear all
+            <Plus className="w-3.5 h-3.5" />
+            Add Filter
           </button>
-        )}
+        </div>
       </div>
 
-      {rules.length === 0 ? (
-        <p className="text-xs text-gray-400 dark:text-gray-500 italic">
-          No custom filters. Click "Add Filter" to combine conditions like
-          "SPCC Overdue" + "Any berm missing photos".
-        </p>
-      ) : (
+      {rules.length > 0 && (
         <div className="flex flex-col gap-2">
           {rules.map((rule) => (
             <CustomFilterRuleRow
@@ -133,15 +150,6 @@ export default function CustomFilterBuilder({
           ))}
         </div>
       )}
-
-      <button
-        type="button"
-        onClick={addRule}
-        className="self-start inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 px-2 py-1 rounded transition-colors"
-      >
-        <Plus className="w-3.5 h-3.5" />
-        Add Filter
-      </button>
     </div>
   );
 }
