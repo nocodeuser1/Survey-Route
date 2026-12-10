@@ -932,7 +932,7 @@
           <span class="match-pct" id="match-pct"></span>
         </div>
         <div class="ai-strip">
-          <span class="ai-badge loading" id="ai-badge">🧠 Loading free local AI…</span>
+          <button type="button" class="ai-badge loading" id="ai-badge" onclick="retryLocalAI()" style="cursor:pointer;">🧠 Loading AI…</button>
           <div style="display:flex;align-items:center;gap:6px;">
             <span id="ai-telemetry">Checks off each idea</span>
             <button type="button" class="mini-reset" onclick="resetCurrentLine()" title="Reset current line">↺</button>
@@ -1664,25 +1664,91 @@
       return out.data;
     }
 
+    let aiLastError = '';
+    let aiLoadTimerId = null;
+
+    function retryLocalAI() {
+      if (aiReady) {
+        showToast('Local AI is active & ready');
+        return;
+      }
+      if (aiLoadingStarted && !aiLastError) return;
+      aiLoadingStarted = false;
+      aiLastError = '';
+      void initLocalSemanticAI();
+    }
+
+    async function loadPipelineWithFallback(onProgress) {
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+      // On iPhone/iPad Safari, @xenova/transformers@2.17.2 (pure single-thread WASM, no JSEP)
+      // is far more reliable than v3's JSEP WebGPU/threaded WASM bundle.
+      const attempts = isIOS
+        ? [
+            { label: 'v2-cache', url: 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2', v3: false, cache: true },
+            { label: 'v2-nocache', url: 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2', v3: false, cache: false },
+            { label: 'v3-wasm', url: 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3', v3: true, cache: false },
+          ]
+        : [
+            { label: 'v3-wasm', url: 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3', v3: true, cache: true },
+            { label: 'v2-cache', url: 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2', v3: false, cache: true },
+            { label: 'v2-nocache', url: 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2', v3: false, cache: false },
+          ];
+
+      let lastErr = null;
+      for (const att of attempts) {
+        try {
+          const tf = await import(att.url);
+          if (tf.env) {
+            tf.env.allowLocalModels = false;
+            tf.env.useBrowserCache = att.cache;
+            if (tf.env.backends?.onnx?.wasm) {
+              tf.env.backends.onnx.wasm.numThreads = 1;
+              tf.env.backends.onnx.wasm.proxy = false;
+            }
+          }
+          const opts = att.v3
+            ? { device: 'wasm', dtype: 'q8', progress_callback: onProgress }
+            : { quantized: true, progress_callback: onProgress };
+          const extractor = await tf.pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', opts);
+          return extractor;
+        } catch (err) {
+          console.warn(`[LocalAI] Attempt ${att.label} failed:`, err);
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('Unable to initialize local AI runtime');
+    }
+
     async function initLocalSemanticAI() {
       if (aiLoadingStarted) return;
       aiLoadingStarted = true;
-      setAiBadge('loading', '🧠 Loading free AI (MiniLM)…');
+      aiLastError = '';
+      const startedAt = Date.now();
+      let latestPct = 0;
+      let phaseLabel = 'Loading AI';
+
+      const renderLoadStatus = () => {
+        const sec = ((Date.now() - startedAt) / 1000).toFixed(0);
+        const pctStr = latestPct > 0 ? ` ${latestPct}%` : '';
+        setAiBadge('loading', `🧠 ${phaseLabel}${pctStr} · ${sec}s`);
+      };
+      renderLoadStatus();
+      window.clearInterval(aiLoadTimerId);
+      aiLoadTimerId = window.setInterval(renderLoadStatus, 500);
+
       try {
-        const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
-        if (tf.env) {
-          tf.env.allowLocalModels = false;
-          tf.env.useBrowserCache = true;
-        }
-        aiExtractor = await tf.pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', {
-          dtype: 'q8',
-          progress_callback: (p) => {
-            if (p && typeof p.progress === 'number' && p.status === 'progress') {
-              setAiBadge('loading', `🧠 Loading free AI (${Math.round(p.progress)}%)…`);
-            }
-          },
+        aiExtractor = await loadPipelineWithFallback((p) => {
+          if (p && typeof p.progress === 'number' && p.status === 'progress') {
+            latestPct = Math.max(latestPct, Math.round(p.progress));
+            renderLoadStatus();
+          }
         });
-        setAiBadge('loading', '🧠 Indexing 23 script cards…');
+        phaseLabel = 'Indexing';
+        latestPct = 0;
+        renderLoadStatus();
+
         const nextEmbeds = [];
         for (let i = 0; i < BEATS.length; i++) {
           const full = await embedText(BEATS[i].text);
@@ -1695,13 +1761,17 @@
         }
         beatEmbeddings = nextEmbeds;
         aiReady = true;
-        setAiBadge('ready', '🧠 Local AI Ready (Per-Idea)');
-        document.getElementById('ai-telemetry').textContent = 'Checks off each idea before advancing';
+        window.clearInterval(aiLoadTimerId);
+        const totalSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+        setAiBadge('ready', `🧠 Local AI Ready (${totalSec}s)`);
+        document.getElementById('ai-telemetry').textContent = 'Checks off each idea';
       } catch (err) {
-        console.warn('[LocalAI] Could not load model:', err);
+        window.clearInterval(aiLoadTimerId);
+        console.warn('[LocalAI] All attempts failed:', err);
         aiReady = false;
-        setAiBadge('', 'Manual Mode (AI unavailable)');
-        document.getElementById('ai-telemetry').textContent = 'Use Next / Back buttons';
+        aiLastError = (err && err.message) ? String(err.message).slice(0, 48) : 'Load failed';
+        setAiBadge('', 'AI failed — Tap to Retry');
+        document.getElementById('ai-telemetry').textContent = aiLastError;
       }
     }
 
