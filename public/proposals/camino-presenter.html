@@ -273,11 +273,44 @@
 
     .script-text {
       font-size: var(--script-size);
-      line-height: 1.48;
+      line-height: 1.5;
       font-weight: 600;
       letter-spacing: -0.01em;
       color: var(--text);
       user-select: none;
+    }
+    .script-text .phrase {
+      display: block;
+      margin-bottom: 10px;
+    }
+    .script-text .phrase:last-child {
+      margin-bottom: 0;
+    }
+    .script-text .emp {
+      color: #fde047;
+      font-weight: 800;
+      letter-spacing: 0.025em;
+      background: rgba(250, 204, 21, 0.13);
+      padding: 1px 5px;
+      border-radius: 6px;
+    }
+    .script-text .num {
+      color: #7dd3fc;
+      font-weight: 800;
+    }
+    .script-text .pause-dot {
+      color: var(--muted);
+      font-weight: 400;
+      margin: 0 3px;
+    }
+    .tone-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(250, 204, 21, 0.12);
+      color: #fde68a;
+      border: 1px solid rgba(250, 204, 21, 0.28);
     }
     .ai-meaning-rail {
       margin-top: 12px;
@@ -744,7 +777,10 @@
       <section class="script-card" id="script-card">
         <div class="card-meta">
           <span class="line-tag" id="line-tag">Overview · Line 1 of 2</span>
-          <span class="cue-pill" id="cue-pill">Stays on Overview</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="tone-pill" id="tone-pill">Warm &amp; casual</span>
+            <span class="cue-pill" id="cue-pill">Stays on Overview</span>
+          </div>
         </div>
 
         <div class="script-text" id="script-text"></div>
@@ -1017,19 +1053,29 @@
       {
         section: 'Overview',
         lineInSection: '1 of 2',
+        tone: 'Warm & casual',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
-        nouns: ['ethan','review','camino','ldar','numbers','billing','data','questions','minutes'],
         text: "Hey Ethan, thanks for jumping on. I put together a simple one-page review so we can look at Camino's actual L-D-A-R numbers together, walk through billing and I-T data control, and leave plenty of time for questions in about fifteen minutes.",
+        display: [
+          "Hey Ethan, thanks for jumping on.",
+          "I put together a <span class='emp'>SIMPLE</span> one-page review so we can look at Camino’s <span class='emp'>ACTUAL</span> L-D-A-R numbers together,",
+          "walk through billing and I-T data control, and leave <span class='emp'>PLENTY</span> of time for questions in about <span class='num'>fifteen minutes</span>."
+        ],
         pauseTip: null,
       },
       {
         section: 'Overview',
         lineInSection: '2 of 2',
+        tone: 'Glance at screen',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
-        nouns: ['screen','oklahoma','pads','spcc','account','snapshot','history','exports'],
         text: "Right here on the main screen is where things stand: twenty-five active Oklahoma pads already matched up with your S-P-C-C account, a partial snapshot of your survey history loaded so you can see how it looks, and a quick way to bring in your full history directly from your team's exports.",
+        display: [
+          "Right here on the main screen is where things stand:",
+          "<span class='num'>twenty-five</span> active Oklahoma pads <span class='emp'>ALREADY</span> matched up with your S-P-C-C account,",
+          "a <span class='emp'>PARTIAL</span> snapshot of your survey history loaded so you can see how it looks — and a quick way to bring in your <span class='emp'>FULL</span> history directly from your team’s exports."
+        ],
         pauseTip: null,
       },
 
@@ -1037,133 +1083,198 @@
       {
         section: '1. How It Works',
         lineInSection: '1 of 3',
+        tone: 'Conversational',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        nouns: ['setup','software','bills','vendor','approval'],
         text: "First, here is the simple setup we put together based on what you said about wanting to avoid monthly software bills and a slow new-vendor approval.",
+        display: [
+          "First, here is the <span class='emp'>SIMPLE</span> setup we put together",
+          "based on what you said about wanting to <span class='emp'>AVOID</span> monthly software bills and a slow new-vendor approval."
+        ],
         pauseTip: null,
       },
       {
         section: '1. How It Works',
         lineInSection: '2 of 3',
+        tone: 'Clear & steady',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        nouns: ['camino','subscription','baber','year','po','ldar','data','route'],
         text: "Instead of Camino paying a monthly software subscription, you just pay Baber once a year on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route.",
+        display: [
+          "Instead of Camino paying a <span class='emp'>MONTHLY</span> software subscription,",
+          "you just pay Baber <span class='emp'>ONCE A YEAR</span> on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route."
+        ],
         pauseTip: null,
       },
       {
         section: '1. How It Works',
         lineInSection: '3 of 3',
+        tone: 'Reassuring',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        nouns: ['camino','ldar','contractors','baber','workspace','software','license'],
         text: "And if Camino ever brings L-D-A-R in-house or switches field contractors later, Baber simply steps out of your workspace and Camino keeps running live on the exact same software under a direct license.",
+        display: [
+          "And if Camino <span class='emp'>EVER</span> brings L-D-A-R in-house or switches field contractors later,",
+          "Baber simply <span class='emp'>STEPS OUT</span> of your workspace, and Camino keeps running <span class='emp'>LIVE</span> on the exact same software under a direct license."
+        ],
         pauseTip: null,
       },
 
-      // --- SLIDE 1: LIVE DATA SNAPSHOT (4 lines, flips Active -> History -> Archive tabs) ---
+      // --- SLIDE 1: LIVE DATA SNAPSHOT (4 lines) ---
       {
         section: '2. Live Data Snapshot',
         lineInSection: '1 of 4',
+        tone: 'Matter-of-fact',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
-        nouns: ['data','oklahoma','pads','spcc','coordinates','counties','plans','entry'],
         text: "Here is where your data actually sits today. Your twenty-five active Oklahoma pads are already synced straight from the S-P-C-C side, so your coordinates, counties, and site plans are already in place with no double entry.",
+        display: [
+          "Here is where your data <span class='emp'>ACTUALLY</span> sits today.",
+          "Your <span class='num'>twenty-five</span> active Oklahoma pads are <span class='emp'>ALREADY</span> synced straight from the S-P-C-C side,",
+          "so your coordinates, counties, and site plans are already in place with <span class='emp'>NO DOUBLE ENTRY</span>."
+        ],
         pauseTip: null,
       },
       {
         section: '2. Live Data Snapshot',
         lineInSection: '2 of 4',
+        tone: 'Helpful check-in',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
-        nouns: ['january','oklahoma','pads','dates','roberts','plains','tag','bar','monty','alerts'],
         text: "Before January first, there are just three Oklahoma pads we want to double-check with you: confirming the startup dates on Roberts three through five and Salt Plains, and adding the rule tag on Bar K. We already have Monty marked shut-in so its alerts are paused.",
+        display: [
+          "Before <span class='num'>January first</span>, there are just <span class='emp'>THREE</span> Oklahoma pads we want to double-check with you:",
+          "confirming the startup dates on <span class='num'>Roberts 3 through 5</span> and <span class='num'>Salt Plains</span>, and adding the rule tag on <span class='num'>Bar K</span>.",
+          "We <span class='emp'>ALREADY</span> have Monty marked shut-in so its alerts are paused."
+        ],
         pauseTip: "Optional pause: let Ethan note anything quick about those 3 pads, or move to History.",
       },
       {
         section: '2. Live Data Snapshot',
         lineInSection: '3 of 4',
+        tone: 'Casual preview',
         pcLabel: 'Slide 2 — Partial History Snapshot',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'history' },
-        nouns: ['history','snapshot','oklahoma','charts','logs','timelines','camino','sites'],
         text: "On the history tab, we loaded a small partial snapshot of your Oklahoma survey history just so you could see how the charts, leak logs, and timelines work with real Camino sites.",
+        display: [
+          "On the history tab, we loaded a <span class='emp'>SMALL PARTIAL SNAPSHOT</span> of your Oklahoma survey history",
+          "just so you could see how the charts, leak logs, and timelines work with <span class='emp'>REAL</span> Camino sites."
+        ],
         pauseTip: null,
       },
       {
         section: '2. Live Data Snapshot',
         lineInSection: '4 of 4',
+        tone: 'Collaborative ask',
         pcLabel: 'Slide 2 — Exports Needed From Camino',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'archive' },
-        nouns: ['history','january','team','roster','ogi','avo','spreadsheets','plans','photos','file'],
         text: "To get your complete, verified compliance history loaded before January first, here is what we would love for your team to export and send over directly: your full facility roster, your full O-G-I, A-V-O, and leak spreadsheets, plus any site plans, photos, or retired pads you want kept on file.",
+        display: [
+          "To get your <span class='emp'>COMPLETE, VERIFIED</span> compliance history loaded before January first,",
+          "here is what we’d love for <span class='emp'>YOUR TEAM</span> to export and send over directly:",
+          "your full facility roster, your full O-G-I, A-V-O, and leak spreadsheets — plus any site plans, photos, or retired pads you want kept on file."
+        ],
         pauseTip: "Good spot to ask Ethan if he or someone on his team can pull those exports this week.",
       },
 
-      // --- SLIDE 2: COMPLIANCE ENGINE & MULTI-STATE (3 lines, flips OOOOb -> WY -> TX) ---
+      // --- SLIDE 2: COMPLIANCE ENGINE & MULTI-STATE (3 lines) ---
       {
         section: '3. Compliance & States',
         lineInSection: '1 of 3',
+        tone: 'Confident & clear',
         pcLabel: 'Slide 3 — Compliance (Quad O-b)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'oooob' },
-        nouns: ['compliance','quad','ob','oa','subpart','clocks','ogi','avo','schedules','deadlines','cedri','workbooks'],
         text: "On the compliance side, Survey Route tracks federal Quad O-b, Quad O-a, and Subpart W automatically — including ninety-day startup clocks, quarterly O-G-I and bimonthly A-V-O schedules, leak repair deadlines, and one-click E-P-A CEDRI Excel workbooks.",
+        display: [
+          "On the compliance side, Survey Route tracks federal <span class='num'>Quad O-b</span>, <span class='num'>Quad O-a</span>, and <span class='num'>Subpart W</span> <span class='emp'>AUTOMATICALLY</span> —",
+          "including <span class='num'>ninety-day</span> startup clocks, quarterly O-G-I and bimonthly A-V-O schedules,",
+          "leak repair deadlines, and <span class='emp'>ONE-CLICK</span> E-P-A CEDRI Excel workbooks."
+        ],
         pauseTip: null,
       },
       {
         section: '3. Compliance & States',
         lineInSection: '2 of 3',
+        tone: 'Straightforward',
         pcLabel: 'Slide 3 — Compliance (Wyoming)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'wy' },
-        nouns: ['camino','oklahoma','platform','profiles','texas','wyoming','colorado','mexico'],
         text: "Because Camino also works outside Oklahoma, the platform already has state rule profiles built in for Oklahoma, Texas, Wyoming, Colorado, and New Mexico.",
+        display: [
+          "Because Camino also works <span class='emp'>OUTSIDE</span> Oklahoma,",
+          "the platform <span class='emp'>ALREADY</span> has state rule profiles built in for <span class='num'>Oklahoma, Texas, Wyoming, Colorado, and New Mexico</span>."
+        ],
         pauseTip: null,
       },
       {
         section: '3. Compliance & States',
         lineInSection: '3 of 3',
+        tone: 'Practical benefit',
         pcLabel: 'Slide 3 — Compliance (Texas)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'tx' },
-        nouns: ['state','switches','account','admins','users','states','ldar','spcc','plans','inspections'],
         text: "We also built per-user state and mode switches right into your account. Your admins can see every state and mode, while regular users can be toggled to only see their assigned states and only L-D-A-R mode without touching S-P-C-C plans or inspections.",
+        display: [
+          "We also built <span class='emp'>PER-USER</span> state and mode switches right into your account.",
+          "Your <span class='emp'>ADMINS</span> can see every state and mode,",
+          "while regular users can be toggled to <span class='emp'>ONLY</span> see their assigned states and <span class='emp'>ONLY</span> L-D-A-R mode — without touching S-P-C-C plans or inspections."
+        ],
         pauseTip: null,
       },
 
-      // --- SLIDE 3: ANNUAL PRICING CALCULATOR (4 lines, glides slider 25 -> 60 -> 25) ---
+      // --- SLIDE 3: ANNUAL PRICING CALCULATOR (4 lines) ---
       {
         section: '4. Annual Pricing',
         lineInSection: '1 of 4',
+        tone: 'Plain & direct',
         pcLabel: 'Slide 4 — Pricing (25 Sites · $3,600/yr)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        nouns: ['pricing','sites','dollars','year','terms','fees','oklahoma'],
         text: "Now let's walk through pricing. For up to twenty-five active sites, it's a flat three thousand six hundred dollars a year billed once annually on Net 30 terms, with zero setup or migration fees for Oklahoma.",
+        display: [
+          "Now let’s walk through pricing.",
+          "For up to <span class='num'>twenty-five</span> active sites, it’s a <span class='emp'>FLAT</span> <span class='num'>$3,600 a year</span> — billed <span class='emp'>ONCE</span> annually on Net 30 terms,",
+          "with <span class='emp'>ZERO</span> setup or migration fees for Oklahoma."
+        ],
         pauseTip: null,
       },
       {
         section: '4. Annual Pricing',
         lineInSection: '2 of 4',
+        tone: 'No-surprises vibe',
         pcLabel: 'Slide 4 — Pricing (25 Sites · Buffer)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        nouns: ['buffer','pad','sites','year','adjustments','december'],
         text: "We also built in a simple mid-year buffer so you don't get billed every time a pad comes online or gets sold. You can add or retire up to five sites during the year with zero mid-year adjustments, and we just do one clean true-up every December.",
+        display: [
+          "We also built in a simple <span class='emp'>MID-YEAR BUFFER</span> so you don’t get billed every time a pad comes online or gets sold.",
+          "You can add or retire up to <span class='num'>five sites</span> during the year with <span class='emp'>ZERO</span> mid-year adjustments —",
+          "and we just do <span class='emp'>ONE CLEAN TRUE-UP</span> every December."
+        ],
         pauseTip: null,
       },
       {
         section: '4. Annual Pricing',
         lineInSection: '3 of 4',
+        tone: 'Watch slider move',
         pcLabel: 'Slide 4 — Pricing (Live Demo: 60 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 60 },
-        nouns: ['camino','pads','states','rate','forty','fifty','thirty','hundred','fifteen'],
         text: "If Camino adds active pads in other states, the per-site rate drops automatically as you grow — one hundred forty per site from twenty-six to fifty, one thirty from fifty-one to a hundred, and one fifteen above a hundred.",
+        display: [
+          "If Camino adds active pads in other states, the per-site rate <span class='emp'>DROPS AUTOMATICALLY</span> as you grow:",
+          "<span class='num'>$140</span> per site from 26 to 50,",
+          "<span class='num'>$130</span> from 51 to 100, and <span class='num'>$115</span> above 100."
+        ],
         pauseTip: null,
       },
       {
         section: '4. Annual Pricing',
         lineInSection: '4 of 4',
+        tone: 'Transparent',
         pcLabel: 'Slide 4 — Pricing (Back to 25 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        nouns: ['fee','users','trainings','hours','support','month','eighty','baber','rates'],
         text: "That annual fee includes unlimited Camino users, four live web trainings a year, and three hours a month of platform support. Most twenty-five-site accounts use under an hour a month, extra platform support is eighty dollars an hour, and field consulting stays at our regular Baber contract rates.",
+        display: [
+          "That annual fee includes <span class='emp'>UNLIMITED</span> Camino users, <span class='num'>four</span> live web trainings a year, and <span class='num'>three hours a month</span> of platform support.",
+          "Most 25-site accounts use <span class='emp'>UNDER AN HOUR</span> a month —",
+          "extra platform support is <span class='num'>$80 an hour</span>, and field consulting stays at our <span class='emp'>REGULAR</span> Baber contract rates."
+        ],
         pauseTip: "Good spot to pause briefly if Ethan wants to ask about site counts or pricing.",
       },
 
@@ -1171,37 +1282,56 @@
       {
         section: '5. IT & Exit Control',
         lineInSection: '1 of 4',
+        tone: 'Direct for IT',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
-        nouns: ['team','data','ownership','rights','protections','agreement'],
         text: "I know your I-T team wanted to see how data ownership and exit rights look in writing, so we put two clear protections directly into the agreement.",
+        display: [
+          "I know your <span class='emp'>I-T TEAM</span> wanted to see how data ownership and exit rights look <span class='emp'>IN WRITING</span>,",
+          "so we put <span class='emp'>TWO CLEAR PROTECTIONS</span> directly into the agreement."
+        ],
         pauseTip: null,
       },
       {
         section: '5. IT & Exit Control',
         lineInSection: '2 of 4',
+        tone: 'Strong reassurance',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
-        nouns: ['camino','data','contract','baber','account','agreement','pricing','cap','downtime'],
         text: "First, Camino owns one hundred percent of its data from day one. If our field contract ever ends, Baber is removed from your account and Camino can step straight into a direct software agreement at the exact same annual pricing with a twenty-four-month rate cap and zero downtime.",
+        display: [
+          "First, Camino owns <span class='emp'>ONE HUNDRED PERCENT</span> of its data from day one.",
+          "If our field contract <span class='emp'>EVER ENDS</span>, Baber is removed from your account and Camino steps straight into a direct software agreement",
+          "at the <span class='emp'>EXACT SAME</span> annual pricing, with a <span class='num'>24-month</span> rate cap and <span class='emp'>ZERO DOWNTIME</span>."
+        ],
         pauseTip: null,
       },
       {
         section: '5. IT & Exit Control',
         lineInSection: '3 of 4',
+        tone: 'Clear & open',
         pcLabel: 'Slide 5 — IT & Data Control (Option B)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionB' },
-        nouns: ['camino','platform','export','excel','csv','pdf','photo','video','window','charge'],
         text: "Second, if Camino ever decides to leave the platform completely, you can download a full bulk export anytime — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video — plus you get a ninety-day archive window at no extra charge.",
+        display: [
+          "Second, if Camino ever decides to leave the platform <span class='emp'>COMPLETELY</span>,",
+          "you can download a <span class='emp'>FULL BULK EXPORT ANYTIME</span> — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video —",
+          "plus a <span class='num'>ninety-day</span> archive window at <span class='emp'>NO EXTRA CHARGE</span>."
+        ],
         pauseTip: null,
       },
       {
         section: '5. IT & Exit Control',
         lineInSection: '4 of 4',
+        tone: 'Compare table open',
         pcLabel: 'Compare Both — Contractor PO vs Direct SaaS',
         screen: { view: 'slide', slide: 4, compare: true },
-        nouns: ['difference','baber','po','agreement','app','price','rights','vendor','setup'],
         text: "And side by side, here is the only difference between going through a Baber Contractor P-O versus signing a direct software agreement on day one: exact same app, exact same thirty-six-hundred-dollar base price, and exact same data rights — Contractor P-O is just faster through your existing vendor setup.",
+        display: [
+          "And side by side, here is the <span class='emp'>ONLY</span> difference between a Baber Contractor P-O versus a direct software agreement on day one:",
+          "<span class='emp'>EXACT SAME</span> app, <span class='emp'>EXACT SAME</span> <span class='num'>$3,600</span> base price, and <span class='emp'>EXACT SAME</span> data rights —",
+          "Contractor P-O is just <span class='emp'>FASTER</span> through your existing vendor setup."
+        ],
         pauseTip: null,
       },
 
@@ -1209,28 +1339,41 @@
       {
         section: '6. Jan 1 Schedule',
         lineInSection: '1 of 3',
+        tone: 'Simple timeline',
         pcLabel: 'Slide 6 — Launch Plan (Dec 10–15)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 0 },
-        nouns: ['january','schedule','week','count','billing','agreement','legal','team'],
         text: "To hit a smooth January first go-live, the schedule is straightforward. This week we confirm your active site count and billing path and send the written agreement over to your I-T and legal team.",
+        display: [
+          "To hit a smooth <span class='num'>January first</span> go-live, the schedule is straightforward.",
+          "<span class='emp'>THIS WEEK</span> we confirm your active site count and billing path, and send the written agreement over to your I-T and legal team."
+        ],
         pauseTip: null,
       },
       {
         section: '6. Jan 1 Schedule',
         lineInSection: '2 of 3',
+        tone: 'Easy next steps',
         pcLabel: 'Slide 6 — Launch Plan (Dec 16–30)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 2 },
-        nouns: ['week','oklahoma','pads','spreadsheets','december','logins','alerts','training'],
         text: "Next week we verify those three Oklahoma pads and load any out-of-state spreadsheets your team sends over, and the week of December twenty-third we set up Camino user logins, automated due-date alerts, and run your first live training.",
+        display: [
+          "<span class='emp'>NEXT WEEK</span> we verify those three Oklahoma pads and load the exports your team sends over,",
+          "and the week of <span class='num'>December 23rd</span> we set up Camino user logins, automated due-date alerts, and run your <span class='emp'>FIRST LIVE TRAINING</span>."
+        ],
         pauseTip: null,
       },
       {
         section: '6. Jan 1 Schedule',
         lineInSection: '3 of 3',
+        tone: 'Open Q&A — pause after',
         pcLabel: 'Slide 6 — Jan 1 Go-Live & 3 Questions',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 3 },
-        nouns: ['questions','sites','oklahoma','pads','baber','po','team'],
         text: "So really there are just three quick questions to kick off our conversation: how many active sites outside Oklahoma should we plan for, can we confirm those three Oklahoma pads, and does the annual Baber P-O route work best for your team? What questions come to mind first?",
+        display: [
+          "So really there are just <span class='emp'>THREE QUICK QUESTIONS</span> to kick off our conversation:",
+          "how many active sites <span class='emp'>OUTSIDE OKLAHOMA</span> should we plan for — can we confirm those <span class='num'>three Oklahoma pads</span> — and does the annual Baber P-O route work best for your team?",
+          "<span class='emp'>WHAT QUESTIONS</span> come to mind first?"
+        ],
         pauseTip: "Final line! Switch to open Q&A — you should have ~5 minutes left in the 15-minute slot.",
       },
     ];
@@ -1593,8 +1736,10 @@
       // Previous line preview
       document.getElementById('prev-preview').textContent = prevBeat ? prevBeat.text : '';
 
-      // Line meta + screen flip cue
+      // Line meta + tone + screen flip cue
       document.getElementById('line-tag').textContent = `${beat.section} · Line ${beat.lineInSection}`;
+      const toneEl = document.getElementById('tone-pill');
+      if (toneEl) toneEl.textContent = beat.tone || 'Conversational';
       const cueEl = document.getElementById('cue-pill');
       if (!nextBeat) {
         cueEl.textContent = 'Final Line · Q&A';
@@ -1696,7 +1841,12 @@
 
     function renderWordsDOM() {
       const container = document.getElementById('script-text');
-      container.textContent = BEATS[beatIdx].text;
+      const beat = BEATS[beatIdx];
+      if (Array.isArray(beat.display) && beat.display.length > 0) {
+        container.innerHTML = beat.display.map((line) => `<span class="phrase">${line}</span>`).join('');
+      } else {
+        container.textContent = beat.text;
+      }
     }
 
     function stepBeat(delta) {
