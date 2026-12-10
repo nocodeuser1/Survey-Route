@@ -280,11 +280,46 @@
       user-select: none;
     }
     .script-text .phrase {
-      display: block;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
       margin-bottom: 10px;
+      padding: 6px 8px;
+      border-radius: 10px;
+      border-left: 3px solid transparent;
+      transition: background 220ms ease, border-color 220ms ease, opacity 220ms ease;
     }
     .script-text .phrase:last-child {
       margin-bottom: 0;
+    }
+    .script-text .phrase.done {
+      background: rgba(16, 185, 129, 0.10);
+      border-left-color: var(--emerald-bright);
+      opacity: 0.72;
+    }
+    .script-text .phrase-check {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+      margin-top: 5px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 900;
+      color: transparent;
+      transition: all 200ms ease;
+    }
+    .script-text .phrase.done .phrase-check {
+      background: var(--emerald);
+      border-color: var(--emerald-bright);
+      color: #032219;
+    }
+    .script-text .phrase-body {
+      flex: 1;
+      min-width: 0;
     }
     .script-text .emp {
       color: #fde047;
@@ -1081,11 +1116,11 @@
         tone: 'Warm & casual',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
-        text: "Hey Ethan, thanks for jumping on. I put together a simple one-page review so we can look at Camino's actual L-D-A-R numbers together, walk through billing and I-T data control, and leave plenty of time for questions in about fifteen minutes.",
+        text: "Hey Ethan, thanks for jumping on. I put together a simple 1-page review so we can look at Camino's actual L-D-A-R numbers together, walk through billing and I-T data control, and leave plenty of time for questions in about 15 minutes.",
         display: [
           "Hey Ethan, thanks for jumping on.",
-          "I put together a <span class='emp'>SIMPLE</span> one-page review so we can look at Camino’s <span class='emp'>ACTUAL</span> L-D-A-R numbers together,",
-          "walk through billing and I-T data control, and leave <span class='emp'>PLENTY</span> of time for questions in about <span class='num'>fifteen minutes</span>."
+          "I put together a <span class='emp'>SIMPLE</span> <span class='num'>1-page</span> review so we can look at Camino’s <span class='emp'>ACTUAL</span> L-D-A-R numbers together,",
+          "walk through billing and I-T data control, and leave <span class='emp'>PLENTY</span> of time for questions in about <span class='num'>15 minutes</span>."
         ],
         pauseTip: null,
       },
@@ -1095,11 +1130,11 @@
         tone: 'Glance at screen',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
-        text: "Right here on the main screen is where things stand: twenty-five active Oklahoma pads already matched up with your S-P-C-C account, a partial snapshot of your survey history loaded so you can see how it looks, and a quick way to bring in your full history directly from your team's exports.",
+        text: "Right here on the main screen's where things stand: 25 active Oklahoma pads already matched up with your S-P-C-C account, a partial snapshot of your survey history loaded so you can see how it looks, and a quick way to bring in your full history straight from your team's exports.",
         display: [
-          "Right here on the main screen is where things stand:",
-          "<span class='num'>twenty-five</span> active Oklahoma pads <span class='emp'>ALREADY</span> matched up with your S-P-C-C account,",
-          "a <span class='emp'>PARTIAL</span> snapshot of your survey history loaded so you can see how it looks — and a quick way to bring in your <span class='emp'>FULL</span> history directly from your team’s exports."
+          "Right here on the main screen’s where things stand:",
+          "<span class='num'>25</span> active Oklahoma pads <span class='emp'>ALREADY</span> matched up with your S-P-C-C account,",
+          "a <span class='emp'>PARTIAL</span> snapshot of your survey history loaded so you can see how it looks — and a quick way to bring in your <span class='emp'>FULL</span> history straight from your team’s exports."
         ],
         pauseTip: null,
       },
@@ -1111,9 +1146,9 @@
         tone: 'Conversational',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        text: "First, here is the simple setup we put together based on what you said about wanting to avoid monthly software bills and a slow new-vendor approval.",
+        text: "First, here's the simple setup we put together based on what you said about wanting to avoid monthly software bills and a slow new-vendor approval.",
         display: [
-          "First, here is the <span class='emp'>SIMPLE</span> setup we put together",
+          "First, here’s the <span class='emp'>SIMPLE</span> setup we put together",
           "based on what you said about wanting to <span class='emp'>AVOID</span> monthly software bills and a slow new-vendor approval."
         ],
         pauseTip: null,
@@ -1124,10 +1159,10 @@
         tone: 'Clear & steady',
         pcLabel: 'Slide 1 — Baber + Survey Route Setup',
         screen: { view: 'slide', slide: 0, compare: false, offerMode: 'contractor' },
-        text: "Instead of Camino paying a monthly software subscription, you just pay Baber once a year on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route.",
+        text: "Instead of Camino paying a monthly software subscription, you just pay Baber once a year on 1 annual P-O for tracking and managing your L-D-A-R data inside Survey Route.",
         display: [
           "Instead of Camino paying a <span class='emp'>MONTHLY</span> software subscription,",
-          "you just pay Baber <span class='emp'>ONCE A YEAR</span> on a single annual P-O for tracking and managing your L-D-A-R data inside Survey Route."
+          "you just pay Baber <span class='emp'>ONCE A YEAR</span> on <span class='num'>1</span> annual P-O for tracking and managing your L-D-A-R data inside Survey Route."
         ],
         pauseTip: null,
       },
@@ -1152,10 +1187,10 @@
         tone: 'Matter-of-fact',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
-        text: "Here is where your data actually sits today. Your twenty-five active Oklahoma pads are already synced straight from the S-P-C-C side, so your coordinates, counties, and site plans are already in place with no double entry.",
+        text: "Here's where your data actually sits today. Your 25 active Oklahoma pads are already synced straight from the S-P-C-C side, so your coordinates, counties, and site plans are already in place with no double entry.",
         display: [
-          "Here is where your data <span class='emp'>ACTUALLY</span> sits today.",
-          "Your <span class='num'>twenty-five</span> active Oklahoma pads are <span class='emp'>ALREADY</span> synced straight from the S-P-C-C side,",
+          "Here’s where your data <span class='emp'>ACTUALLY</span> sits today.",
+          "Your <span class='num'>25</span> active Oklahoma pads are <span class='emp'>ALREADY</span> synced straight from the S-P-C-C side,",
           "so your coordinates, counties, and site plans are already in place with <span class='emp'>NO DOUBLE ENTRY</span>."
         ],
         pauseTip: null,
@@ -1166,11 +1201,11 @@
         tone: 'Helpful check-in',
         pcLabel: 'Slide 2 — Live Data (Active Pads)',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'active' },
-        text: "Before January first, there are just three Oklahoma pads we want to double-check with you: confirming the startup dates on Roberts three through five and Salt Plains, and adding the rule tag on Bar K. We already have Monty marked shut-in so its alerts are paused.",
+        text: "Before Jan 1st, there's just 3 Oklahoma pads we want to double-check with you: confirming the startup dates on Roberts 3 through 5 and Salt Plains, and adding the rule tag on Bar K. We've already marked Monty shut-in so its alerts are paused.",
         display: [
-          "Before <span class='num'>January first</span>, there are just <span class='emp'>THREE</span> Oklahoma pads we want to double-check with you:",
-          "confirming the startup dates on <span class='num'>Roberts 3 through 5</span> and <span class='num'>Salt Plains</span>, and adding the rule tag on <span class='num'>Bar K</span>.",
-          "We <span class='emp'>ALREADY</span> have Monty marked shut-in so its alerts are paused."
+          "Before <span class='num'>Jan 1st</span>, there’s just <span class='emp'>3</span> Oklahoma pads we want to double-check with you:",
+          "confirming the startup dates on <span class='num'>Roberts 3–5</span> and <span class='num'>Salt Plains</span>, and adding the rule tag on <span class='num'>Bar K</span>.",
+          "We’ve <span class='emp'>ALREADY</span> marked Monty shut-in so its alerts are paused."
         ],
         pauseTip: "Optional pause: let Ethan note anything quick about those 3 pads, or move to History.",
       },
@@ -1193,10 +1228,10 @@
         tone: 'Collaborative ask',
         pcLabel: 'Slide 2 — Exports Needed From Camino',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'archive' },
-        text: "To get your complete, verified compliance history loaded before January first, here is what we would love for your team to export and send over directly: your full facility roster, your full O-G-I, A-V-O, and leak spreadsheets, plus any site plans, photos, or retired pads you want kept on file.",
+        text: "To get your complete, verified compliance history loaded before Jan 1st, here's what we'd love for your team to export and send over directly: your full facility roster, your full O-G-I, A-V-O, and leak spreadsheets, plus any site plans, photos, or retired pads you want kept on file.",
         display: [
-          "To get your <span class='emp'>COMPLETE, VERIFIED</span> compliance history loaded before January first,",
-          "here is what we’d love for <span class='emp'>YOUR TEAM</span> to export and send over directly:",
+          "To get your <span class='emp'>COMPLETE, VERIFIED</span> compliance history loaded before <span class='num'>Jan 1st</span>,",
+          "here’s what we’d love for <span class='emp'>YOUR TEAM</span> to export and send over directly:",
           "your full facility roster, your full O-G-I, A-V-O, and leak spreadsheets — plus any site plans, photos, or retired pads you want kept on file."
         ],
         pauseTip: "Good spot to ask Ethan if he or someone on his team can pull those exports this week.",
@@ -1209,11 +1244,11 @@
         tone: 'Confident & clear',
         pcLabel: 'Slide 3 — Compliance (Quad O-b)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'oooob' },
-        text: "On the compliance side, Survey Route tracks federal Quad O-b, Quad O-a, and Subpart W automatically — including ninety-day startup clocks, quarterly O-G-I and bimonthly A-V-O schedules, leak repair deadlines, and one-click E-P-A CEDRI Excel workbooks.",
+        text: "On the compliance side, Survey Route tracks federal Quad O-b, Quad O-a, and Subpart W automatically — including 90-day startup clocks, quarterly O-G-I and bimonthly A-V-O schedules, leak repair deadlines, and 1-click E-P-A CEDRI Excel workbooks.",
         display: [
           "On the compliance side, Survey Route tracks federal <span class='num'>Quad O-b</span>, <span class='num'>Quad O-a</span>, and <span class='num'>Subpart W</span> <span class='emp'>AUTOMATICALLY</span> —",
-          "including <span class='num'>ninety-day</span> startup clocks, quarterly O-G-I and bimonthly A-V-O schedules,",
-          "leak repair deadlines, and <span class='emp'>ONE-CLICK</span> E-P-A CEDRI Excel workbooks."
+          "including <span class='num'>90-day</span> startup clocks, quarterly O-G-I and bimonthly A-V-O schedules,",
+          "leak repair deadlines, and <span class='emp'>1-CLICK</span> E-P-A CEDRI Excel workbooks."
         ],
         pauseTip: null,
       },
@@ -1226,7 +1261,7 @@
         text: "Because Camino also works outside Oklahoma, the platform already has state rule profiles built in for Oklahoma, Texas, Wyoming, Colorado, and New Mexico.",
         display: [
           "Because Camino also works <span class='emp'>OUTSIDE</span> Oklahoma,",
-          "the platform <span class='emp'>ALREADY</span> has state rule profiles built in for <span class='num'>Oklahoma, Texas, Wyoming, Colorado, and New Mexico</span>."
+          "the platform <span class='emp'>ALREADY</span> has state rule profiles built in for <span class='num'>OK, TX, WY, CO, and NM</span>."
         ],
         pauseTip: null,
       },
@@ -1236,9 +1271,9 @@
         tone: 'Practical benefit',
         pcLabel: 'Slide 3 — Compliance (Texas)',
         screen: { view: 'slide', slide: 2, compare: false, regKey: 'tx' },
-        text: "We also built per-user state and mode switches right into your account. Your admins can see every state and mode, while regular users can be toggled to only see their assigned states and only L-D-A-R mode without touching S-P-C-C plans or inspections.",
+        text: "We've also built per-user state and mode switches right into your account. Your admins can see every state and mode, while regular users can be toggled to only see their assigned states and only L-D-A-R mode without touching S-P-C-C plans or inspections.",
         display: [
-          "We also built <span class='emp'>PER-USER</span> state and mode switches right into your account.",
+          "We’ve also built <span class='emp'>PER-USER</span> state and mode switches right into your account.",
           "Your <span class='emp'>ADMINS</span> can see every state and mode,",
           "while regular users can be toggled to <span class='emp'>ONLY</span> see their assigned states and <span class='emp'>ONLY</span> L-D-A-R mode — without touching S-P-C-C plans or inspections."
         ],
@@ -1252,11 +1287,11 @@
         tone: 'Plain & direct',
         pcLabel: 'Slide 4 — Pricing (25 Sites · $3,600/yr)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        text: "Now let's walk through pricing. For up to twenty-five active sites, it's a flat three thousand six hundred dollars a year billed once annually on Net 30 terms, with zero setup or migration fees for Oklahoma.",
+        text: "Now let's walk through pricing. For up to 25 active sites, it's a flat $3,600 a year billed once annually on Net 30 terms, with $0 setup or migration fees for Oklahoma.",
         display: [
           "Now let’s walk through pricing.",
-          "For up to <span class='num'>twenty-five</span> active sites, it’s a <span class='emp'>FLAT</span> <span class='num'>$3,600 a year</span> — billed <span class='emp'>ONCE</span> annually on Net 30 terms,",
-          "with <span class='emp'>ZERO</span> setup or migration fees for Oklahoma."
+          "For up to <span class='num'>25</span> active sites, it’s a <span class='emp'>FLAT</span> <span class='num'>$3,600/yr</span> — billed <span class='emp'>ONCE</span> annually on <span class='num'>Net 30</span> terms,",
+          "with <span class='emp'>$0</span> setup or migration fees for Oklahoma."
         ],
         pauseTip: null,
       },
@@ -1266,11 +1301,11 @@
         tone: 'No-surprises vibe',
         pcLabel: 'Slide 4 — Pricing (25 Sites · Buffer)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        text: "We also built in a simple mid-year buffer so you don't get billed every time a pad comes online or gets sold. You can add or retire up to five sites during the year with zero mid-year adjustments, and we just do one clean true-up every December.",
+        text: "We've also built in a simple mid-year buffer so you don't get billed every time a pad comes online or gets sold. You can add or retire up to 5 sites during the year with $0 mid-year adjustments, and we just do 1 clean true-up every December.",
         display: [
-          "We also built in a simple <span class='emp'>MID-YEAR BUFFER</span> so you don’t get billed every time a pad comes online or gets sold.",
-          "You can add or retire up to <span class='num'>five sites</span> during the year with <span class='emp'>ZERO</span> mid-year adjustments —",
-          "and we just do <span class='emp'>ONE CLEAN TRUE-UP</span> every December."
+          "We’ve also built in a simple <span class='emp'>MID-YEAR BUFFER</span> so you don’t get billed every time a pad comes online or gets sold.",
+          "You can add or retire up to <span class='num'>5 sites</span> during the year with <span class='emp'>$0</span> mid-year adjustments —",
+          "and we just do <span class='emp'>1 CLEAN TRUE-UP</span> every December."
         ],
         pauseTip: null,
       },
@@ -1280,11 +1315,11 @@
         tone: 'Watch slider move',
         pcLabel: 'Slide 4 — Pricing (Live Demo: 60 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 60 },
-        text: "If Camino adds active pads in other states, the per-site rate drops automatically as you grow — one hundred forty per site from twenty-six to fifty, one thirty from fifty-one to a hundred, and one fifteen above a hundred.",
+        text: "If Camino adds active pads in other states, the per-site rate drops automatically as you grow — $140 per site from 26 to 50, $130 from 51 to 100, and $115 above 100.",
         display: [
           "If Camino adds active pads in other states, the per-site rate <span class='emp'>DROPS AUTOMATICALLY</span> as you grow:",
-          "<span class='num'>$140</span> per site from 26 to 50,",
-          "<span class='num'>$130</span> from 51 to 100, and <span class='num'>$115</span> above 100."
+          "<span class='num'>$140</span>/site from <span class='num'>26–50</span>,",
+          "<span class='num'>$130</span> from <span class='num'>51–100</span>, and <span class='num'>$115</span> above <span class='num'>100</span>."
         ],
         pauseTip: null,
       },
@@ -1294,11 +1329,11 @@
         tone: 'Transparent',
         pcLabel: 'Slide 4 — Pricing (Back to 25 Sites)',
         screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
-        text: "That annual fee includes unlimited Camino users, four live web trainings a year, and three hours a month of platform support. Most twenty-five-site accounts use under an hour a month, extra platform support is eighty dollars an hour, and field consulting stays at our regular Baber contract rates.",
+        text: "That annual fee includes unlimited Camino users, 4 live web trainings a year, and 3 hours a month of platform support. Most 25-site accounts use under 1 hour a month, extra platform support's $80 an hour, and field consulting stays at our regular Baber contract rates.",
         display: [
-          "That annual fee includes <span class='emp'>UNLIMITED</span> Camino users, <span class='num'>four</span> live web trainings a year, and <span class='num'>three hours a month</span> of platform support.",
-          "Most 25-site accounts use <span class='emp'>UNDER AN HOUR</span> a month —",
-          "extra platform support is <span class='num'>$80 an hour</span>, and field consulting stays at our <span class='emp'>REGULAR</span> Baber contract rates."
+          "That annual fee includes <span class='emp'>UNLIMITED</span> Camino users, <span class='num'>4</span> live web trainings/yr, and <span class='num'>3 hrs/mo</span> of platform support.",
+          "Most <span class='num'>25-site</span> accounts use <span class='emp'>UNDER 1 HR</span> a month —",
+          "extra platform support’s <span class='num'>$80/hr</span>, and field consulting stays at our <span class='emp'>REGULAR</span> Baber contract rates."
         ],
         pauseTip: "Good spot to pause briefly if Ethan wants to ask about site counts or pricing.",
       },
@@ -1310,10 +1345,10 @@
         tone: 'Direct for IT',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
-        text: "I know your I-T team wanted to see how data ownership and exit rights look in writing, so we put two clear protections directly into the agreement.",
+        text: "I know your I-T team wanted to see how data ownership and exit rights look in writing, so we put 2 clear protections straight into the agreement.",
         display: [
           "I know your <span class='emp'>I-T TEAM</span> wanted to see how data ownership and exit rights look <span class='emp'>IN WRITING</span>,",
-          "so we put <span class='emp'>TWO CLEAR PROTECTIONS</span> directly into the agreement."
+          "so we put <span class='emp'>2 CLEAR PROTECTIONS</span> straight into the agreement."
         ],
         pauseTip: null,
       },
@@ -1323,10 +1358,10 @@
         tone: 'Strong reassurance',
         pcLabel: 'Slide 5 — IT & Data Control (Option A)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
-        text: "First, Camino owns one hundred percent of its data from day one. If our field contract ever ends, Baber is removed from your account and Camino can step straight into a direct software agreement at the exact same annual pricing with a twenty-four-month rate cap and zero downtime.",
+        text: "First, Camino owns 100% of its data from day 1. If our field contract ever ends, Baber's removed from your account and Camino can step straight into a direct software agreement at the exact same annual pricing with a 24-month rate cap and 0 downtime.",
         display: [
-          "First, Camino owns <span class='emp'>ONE HUNDRED PERCENT</span> of its data from day one.",
-          "If our field contract <span class='emp'>EVER ENDS</span>, Baber is removed from your account and Camino steps straight into a direct software agreement",
+          "First, Camino owns <span class='emp'>100%</span> of its data from <span class='num'>day 1</span>.",
+          "If our field contract <span class='emp'>EVER ENDS</span>, Baber’s removed from your account and Camino steps straight into a direct software agreement",
           "at the <span class='emp'>EXACT SAME</span> annual pricing, with a <span class='num'>24-month</span> rate cap and <span class='emp'>ZERO DOWNTIME</span>."
         ],
         pauseTip: null,
@@ -1337,11 +1372,11 @@
         tone: 'Clear & open',
         pcLabel: 'Slide 5 — IT & Data Control (Option B)',
         screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionB' },
-        text: "Second, if Camino ever decides to leave the platform completely, you can download a full bulk export anytime — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video — plus you get a ninety-day archive window at no extra charge.",
+        text: "Second, if Camino ever decides to leave the platform completely, you can download a full bulk export anytime — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video — plus you get a 90-day archive window at no extra charge.",
         display: [
           "Second, if Camino ever decides to leave the platform <span class='emp'>COMPLETELY</span>,",
           "you can download a <span class='emp'>FULL BULK EXPORT ANYTIME</span> — every Excel report, C-S-V, site plan P-D-F, photo, and I-R video —",
-          "plus a <span class='num'>ninety-day</span> archive window at <span class='emp'>NO EXTRA CHARGE</span>."
+          "plus a <span class='num'>90-day</span> archive window at <span class='emp'>NO EXTRA CHARGE</span>."
         ],
         pauseTip: null,
       },
@@ -1351,11 +1386,11 @@
         tone: 'Compare table open',
         pcLabel: 'Compare Both — Contractor PO vs Direct SaaS',
         screen: { view: 'slide', slide: 4, compare: true },
-        text: "And side by side, here is the only difference between going through a Baber Contractor P-O versus signing a direct software agreement on day one: exact same app, exact same thirty-six-hundred-dollar base price, and exact same data rights — Contractor P-O is just faster through your existing vendor setup.",
+        text: "And side by side, here's the only difference between going through a Baber Contractor P-O versus signing a direct software agreement on day 1: exact same app, exact same $3,600 base price, and exact same data rights — Contractor P-O's just faster through your existing vendor setup.",
         display: [
-          "And side by side, here is the <span class='emp'>ONLY</span> difference between a Baber Contractor P-O versus a direct software agreement on day one:",
+          "And side by side, here’s the <span class='emp'>ONLY</span> difference between a Baber Contractor P-O vs. a direct software agreement on <span class='num'>day 1</span>:",
           "<span class='emp'>EXACT SAME</span> app, <span class='emp'>EXACT SAME</span> <span class='num'>$3,600</span> base price, and <span class='emp'>EXACT SAME</span> data rights —",
-          "Contractor P-O is just <span class='emp'>FASTER</span> through your existing vendor setup."
+          "Contractor P-O’s just <span class='emp'>FASTER</span> through your existing vendor setup."
         ],
         pauseTip: null,
       },
@@ -1367,9 +1402,9 @@
         tone: 'Simple timeline',
         pcLabel: 'Slide 6 — Launch Plan (Dec 10–15)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 0 },
-        text: "To hit a smooth January first go-live, the schedule is straightforward. This week we confirm your active site count and billing path and send the written agreement over to your I-T and legal team.",
+        text: "To hit a smooth Jan 1st go-live, the schedule's straightforward. This week we confirm your active site count and billing path and send the written agreement over to your I-T and legal team.",
         display: [
-          "To hit a smooth <span class='num'>January first</span> go-live, the schedule is straightforward.",
+          "To hit a smooth <span class='num'>Jan 1st</span> go-live, the schedule’s straightforward.",
           "<span class='emp'>THIS WEEK</span> we confirm your active site count and billing path, and send the written agreement over to your I-T and legal team."
         ],
         pauseTip: null,
@@ -1380,10 +1415,10 @@
         tone: 'Easy next steps',
         pcLabel: 'Slide 6 — Launch Plan (Dec 16–30)',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 2 },
-        text: "Next week we verify those three Oklahoma pads and load any out-of-state spreadsheets your team sends over, and the week of December twenty-third we set up Camino user logins, automated due-date alerts, and run your first live training.",
+        text: "Next week we verify those 3 Oklahoma pads and load the exports your team sends over, and the week of Dec 23rd we set up Camino user logins, automated due-date alerts, and run your 1st live training.",
         display: [
-          "<span class='emp'>NEXT WEEK</span> we verify those three Oklahoma pads and load the exports your team sends over,",
-          "and the week of <span class='num'>December 23rd</span> we set up Camino user logins, automated due-date alerts, and run your <span class='emp'>FIRST LIVE TRAINING</span>."
+          "<span class='emp'>NEXT WEEK</span> we verify those <span class='num'>3</span> Oklahoma pads and load the exports your team sends over,",
+          "and the week of <span class='num'>Dec 23rd</span> we set up Camino user logins, automated due-date alerts, and run your <span class='emp'>1ST LIVE TRAINING</span>."
         ],
         pauseTip: null,
       },
@@ -1393,10 +1428,10 @@
         tone: 'Open Q&A — pause after',
         pcLabel: 'Slide 6 — Jan 1 Go-Live & 3 Questions',
         screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 3 },
-        text: "So really there are just three quick questions to kick off our conversation: how many active sites outside Oklahoma should we plan for, can we confirm those three Oklahoma pads, and does the annual Baber P-O route work best for your team? What questions come to mind first?",
+        text: "So really there's just 3 quick questions to kick off our conversation: how many active sites outside Oklahoma should we plan for, can we confirm those 3 Oklahoma pads, and does the annual Baber P-O route work best for your team? What questions come to mind first?",
         display: [
-          "So really there are just <span class='emp'>THREE QUICK QUESTIONS</span> to kick off our conversation:",
-          "how many active sites <span class='emp'>OUTSIDE OKLAHOMA</span> should we plan for — can we confirm those <span class='num'>three Oklahoma pads</span> — and does the annual Baber P-O route work best for your team?",
+          "So really there’s just <span class='emp'>3 QUICK QUESTIONS</span> to kick off our conversation:",
+          "how many active sites <span class='emp'>OUTSIDE OKLAHOMA</span> should we plan for — can we confirm those <span class='num'>3 Oklahoma pads</span> — and does the annual Baber P-O route work best for your team?",
           "<span class='emp'>WHAT QUESTIONS</span> come to mind first?"
         ],
         pauseTip: "Final line! Switch to open Q&A — you should have ~5 minutes left in the 15-minute slot.",
@@ -1523,7 +1558,7 @@
     let elapsedSec = 0;
     let timerInterval = null;
 
-    // Voice recognition & pure local AI contextual judge state
+    // Voice recognition & per-idea local AI contextual judge state
     let voiceEnabled = false;
     let voicePaused = false;
     let recognition = null;
@@ -1532,25 +1567,28 @@
     let lastSpeechAt = 0;
     let finishPauseTimer = null;
     let advanceTimer = null;
-    let advanceLockedUntil = 0;
+    let settleUntil = 0;
     let selfCorrectCooldownUntil = 0;
     let beatActivatedAt = Date.now();
-    let processedFinalResultIdx = -1;
-    let discardUtteranceIdx = -1;
-    // Exact 1x speech tracking (NO double-counting between interim and final results!)
-    let finalizedBeatText = '';
-    let currentInterimText = '';
-    let rollingFinalizedText = ''; // across beats for self-correction check
+
+    // Rock-solid iOS Safari + Chrome speech offset tracking (ZERO double-counting, ZERO cross-beat bleed)
+    let liveSessionWords = [];     // full reconstructed words from current SpeechRecognition session
+    let beatStartWordOffset = 0;   // index inside liveSessionWords where THIS beat started
+    let bankedBeatWords = [];      // words banked from earlier recognition restarts on THIS beat
+    let recentGlobalWords = [];    // rolling last 30 words across beats (for self-correction only)
+
+    // Per-idea/phrase completion state on the current beat
+    let currentPhraseDone = [];    // boolean[] matching BEATS[beatIdx].display.length
+    let currentPhraseSims = [];    // number[] highest cosine similarity seen for each phrase
 
     // Free open-source in-browser semantic AI (Xenova/all-MiniLM-L6-v2 via Transformers.js)
     let aiExtractor = null;
     let aiReady = false;
     let aiLoadingStarted = false;
-    let beatEmbeddings = [];     // [{ full: Float32Array, end: Float32Array }]
+    let beatEmbeddings = [];       // [{ full: Float32Array, phrases: Float32Array[], phraseTexts: string[] }]
     let aiEvalInFlight = false;
     let aiEvalPending = false;
     let lastAiEvalAt = 0;
-    let lastAiScores = { full: 0, end: 0 };
 
     function setAiBadge(mode, text) {
       const el = document.getElementById('ai-badge');
@@ -1564,10 +1602,15 @@
       if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
     }
 
-    function getEndingClause(text) {
-      const words = text.split(/\s+/);
-      const tailCount = Math.max(6, Math.min(11, Math.ceil(words.length * 0.30)));
-      return words.slice(-tailCount).join(' ');
+    function stripHtmlTags(html) {
+      return (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function getBeatPlainPhrases(beat) {
+      if (Array.isArray(beat.display) && beat.display.length > 0) {
+        return beat.display.map(stripHtmlTags).filter(Boolean);
+      }
+      return [beat.text];
     }
 
     function dotProduct(a, b) {
@@ -1601,17 +1644,21 @@
             }
           },
         });
-        setAiBadge('loading', '🧠 Indexing 23 script lines…');
+        setAiBadge('loading', '🧠 Indexing 23 script cards…');
         const nextEmbeds = [];
         for (let i = 0; i < BEATS.length; i++) {
           const full = await embedText(BEATS[i].text);
-          const end = await embedText(getEndingClause(BEATS[i].text));
-          nextEmbeds.push({ full, end });
+          const phraseTexts = getBeatPlainPhrases(BEATS[i]);
+          const phrases = [];
+          for (const pt of phraseTexts) {
+            phrases.push(await embedText(pt));
+          }
+          nextEmbeds.push({ full, phrases, phraseTexts });
         }
         beatEmbeddings = nextEmbeds;
         aiReady = true;
-        setAiBadge('ready', '🧠 Local AI Ready (Contextual)');
-        document.getElementById('ai-telemetry').textContent = 'Judges meaning + self-corrects';
+        setAiBadge('ready', '🧠 Local AI Ready (Per-Idea)');
+        document.getElementById('ai-telemetry').textContent = 'Checks off each idea before advancing';
       } catch (err) {
         console.warn('[LocalAI] Could not load model:', err);
         aiReady = false;
@@ -1745,13 +1792,15 @@
       const nextBeat = beatIdx < BEATS.length - 1 ? BEATS[beatIdx + 1] : null;
       const nextChangesScreen = nextBeat ? screenSignature(beat.screen) !== screenSignature(nextBeat.screen) : false;
 
-      // Reset pure AI contextual buffer for this beat
+      // Reset per-idea AI state and snapshot exact speech offset so zero prior words leak in
+      const phraseCount = getBeatPlainPhrases(beat).length;
       currentWordCount = beat.text.split(/\s+/).length;
+      currentPhraseDone = new Array(phraseCount).fill(false);
+      currentPhraseSims = new Array(phraseCount).fill(0);
       beatActivatedAt = Date.now();
       lastSpeechAt = 0;
-      finalizedBeatText = '';
-      currentInterimText = '';
-      lastAiScores = { full: 0, end: 0 };
+      bankedBeatWords = [];
+      beatStartWordOffset = liveSessionWords.length;
       setAiMeaningMeter(0);
 
       // Top status & progress
@@ -1821,7 +1870,7 @@
         nextSub.textContent = 'Keeps current screen open';
       }
 
-      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? '🧠 0%' : 'Loading AI…') : '';
+      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? `Ideas 0/${phraseCount}` : 'Loading AI…') : '';
       document.querySelector('.stage').scrollTop = 0;
 
       if (pushToComputer) {
@@ -1868,54 +1917,54 @@
     function renderWordsDOM() {
       const container = document.getElementById('script-text');
       const beat = BEATS[beatIdx];
-      if (Array.isArray(beat.display) && beat.display.length > 0) {
-        container.innerHTML = beat.display.map((line) => `<span class="phrase">${line}</span>`).join('');
-      } else {
-        container.textContent = beat.text;
-      }
+      const phrases = Array.isArray(beat.display) && beat.display.length > 0 ? beat.display : [beat.text];
+      container.innerHTML = phrases.map((line, i) => {
+        const done = Boolean(currentPhraseDone[i]);
+        return `<span class="phrase${done ? ' done' : ''}" data-p="${i}"><span class="phrase-check">✓</span><span class="phrase-body">${line}</span></span>`;
+      }).join('');
     }
 
     function stepBeat(delta) {
       const next = Math.max(0, Math.min(BEATS.length - 1, beatIdx + delta));
       if (next === beatIdx) return;
       beatIdx = next;
-      advanceLockedUntil = Date.now() + 1250;
-      // Ignore any trailing words still finalizing from the utterance right before the transition
-      discardUtteranceIdx = processedFinalResultIdx + 1;
+      settleUntil = Date.now() + 900;
       renderBeat(true);
     }
 
-    function selfCorrectToPreviousBeat(seedText) {
+    function selfCorrectToPreviousBeat(seedWords) {
       if (beatIdx <= 0) return;
       cancelPendingAdvance(false);
       beatIdx = beatIdx - 1;
-      selfCorrectCooldownUntil = Date.now() + 3500;
-      advanceLockedUntil = Date.now() + 900;
+      selfCorrectCooldownUntil = Date.now() + 4000;
+      settleUntil = Date.now() + 600;
       renderBeat(true);
-      if (typeof seedText === 'string' && seedText.trim()) {
-        finalizedBeatText = seedText.trim();
+      if (Array.isArray(seedWords) && seedWords.length > 0) {
+        bankedBeatWords = seedWords.slice(-16);
       }
       showToast('↺ Self-corrected to previous line');
     }
 
     function jumpToBeat(idx) {
       beatIdx = Math.max(0, Math.min(BEATS.length - 1, idx));
-      advanceLockedUntil = Date.now() + 1200;
-      discardUtteranceIdx = processedFinalResultIdx + 1;
+      settleUntil = Date.now() + 900;
       renderBeat(true);
       closeSheets();
     }
 
     function resetCurrentLine() {
       cancelPendingAdvance(false);
+      const phraseCount = getBeatPlainPhrases(BEATS[beatIdx]).length;
+      currentPhraseDone = new Array(phraseCount).fill(false);
+      currentPhraseSims = new Array(phraseCount).fill(0);
       beatActivatedAt = Date.now();
-      finalizedBeatText = '';
-      currentInterimText = '';
-      rollingFinalizedText = '';
-      lastAiScores = { full: 0, end: 0 };
+      bankedBeatWords = [];
+      beatStartWordOffset = liveSessionWords.length;
+      recentGlobalWords = [];
       setAiMeaningMeter(0);
-      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? '🧠 0%' : 'Loading AI…') : '';
-      if (aiReady) document.getElementById('ai-telemetry').textContent = 'Judges meaning + waits for finish';
+      renderWordsDOM();
+      document.getElementById('match-pct').textContent = voiceEnabled && !voicePaused ? (aiReady ? `Ideas 0/${phraseCount}` : 'Loading AI…') : '';
+      if (aiReady) document.getElementById('ai-telemetry').textContent = 'Checks off each idea before advancing';
       showToast('Line reset');
     }
 
@@ -1994,64 +2043,55 @@
         recognition.continuous = true;
         recognition.interimResults = true;
         recognition.lang = 'en-US';
-        recognition.maxAlternatives = 2;
+        recognition.maxAlternatives = 1;
 
-        processedFinalResultIdx = -1;
-        discardUtteranceIdx = -1;
+        // Bank any words already captured on the current beat before starting a fresh session
+        if (liveSessionWords.length > beatStartWordOffset) {
+          bankedBeatWords = bankedBeatWords.concat(liveSessionWords.slice(beatStartWordOffset)).slice(-120);
+        }
+        liveSessionWords = [];
+        beatStartWordOffset = 0;
 
         recognition.onresult = (event) => {
           if (!voiceEnabled || voicePaused) return;
 
-          // Exact 1x speech accumulation: finalized results append ONCE, interim results
-          // replace currentInterimText (NEVER double-counting spoken words!).
-          let interimBuf = '';
-          let latestDisplay = '';
-          let heardNewSpeech = false;
-          const lockedNow = Date.now() < advanceLockedUntil;
+          // Reconstruct the exact single-source-of-truth word stream from this recognition session.
+          // Works identically on iOS Safari (single growing result) and Chrome (multi-chunk results),
+          // with ZERO double-counting!
+          const parts = [];
+          for (let i = 0; i < event.results.length; i++) {
+            const t = (event.results[i][0]?.transcript || '').trim();
+            if (t) parts.push(t);
+          }
+          const fullSessionStr = parts.join(' ').trim();
+          const newSessionWords = fullSessionStr ? fullSessionStr.split(/\s+/).filter(Boolean) : [];
+          const prevLen = liveSessionWords.length;
+          liveSessionWords = newSessionWords;
 
-          for (let i = Math.max(event.resultIndex, processedFinalResultIdx + 1); i < event.results.length; i++) {
-            const res = event.results[i];
-            const text = (res[0]?.transcript || '').trim();
-            if (!text) continue;
-            latestDisplay = text;
-
-            // Discard the tail of any utterance that started before our last beat transition
-            if (i === discardUtteranceIdx) {
-              if (res.isFinal) {
-                processedFinalResultIdx = i;
-                discardUtteranceIdx = -1;
-              }
-              continue;
-            }
-
-            if (res.isFinal) {
-              processedFinalResultIdx = i;
-              if (!lockedNow) {
-                finalizedBeatText = (finalizedBeatText + ' ' + text).trim();
-                rollingFinalizedText = (rollingFinalizedText + ' ' + text).trim().split(/\s+/).slice(-36).join(' ');
-                heardNewSpeech = true;
-              }
-            } else {
-              if (!lockedNow) {
-                interimBuf = (interimBuf + ' ' + text).trim();
-                heardNewSpeech = true;
-              }
-            }
+          // Keep the last 72 chars visible in the heard preview
+          if (fullSessionStr) {
+            document.getElementById('heard-text').textContent = '“' + fullSessionStr.slice(-72) + '”';
           }
 
-          if (!lockedNow) {
-            currentInterimText = interimBuf;
+          // Update rolling global tail (strictly for self-correction check)
+          if (newSessionWords.length > 0) {
+            recentGlobalWords = newSessionWords.slice(-28);
           }
 
-          if (latestDisplay) {
-            document.getElementById('heard-text').textContent = '“' + latestDisplay.slice(-72) + '”';
+          // During the brief settle window right after a beat transition, advance beatStartWordOffset
+          // past any tail words still arriving from the previous beat so ZERO prior words bleed in.
+          if (Date.now() < settleUntil) {
+            beatStartWordOffset = liveSessionWords.length;
+            return;
           }
 
-          if (!heardNewSpeech) return;
+          // Only react if genuinely new words arrived on THIS beat
+          if (newSessionWords.length <= prevLen && newSessionWords.length <= beatStartWordOffset) {
+            return;
+          }
 
           lastSpeechAt = Date.now();
-          // CRITICAL: If you are STILL actively speaking while an advance countdown was running,
-          // immediately cancel the countdown so it NEVER cuts you off mid-sentence!
+          // If you are still speaking while a countdown bar is running, cancel it immediately!
           if (advanceTimer) {
             cancelPendingAdvance(false);
           }
@@ -2109,57 +2149,41 @@
       return hitSet.size;
     }
 
-    function getBeatSpokenText() {
-      return (finalizedBeatText + ' ' + currentInterimText).trim();
-    }
-
-    function getRecentSpokenText(maxWords = 14) {
-      const combined = (rollingFinalizedText + ' ' + currentInterimText).trim();
-      if (!combined) return '';
-      return combined.split(/\s+/).slice(-maxWords).join(' ');
+    function getCurrentBeatWords() {
+      const liveSlice = liveSessionWords.slice(beatStartWordOffset);
+      return bankedBeatWords.concat(liveSlice);
     }
 
     function checkLexicalSelfCorrection() {
       if (beatIdx <= 0 || Date.now() < selfCorrectCooldownUntil) return false;
-      if (lastAiScores.full >= 0.55) return false;
-      const recentStr = getRecentSpokenText(14);
-      const recentTokens = normalizeTranscriptToTokens(recentStr);
+      // Only self-correct if none of the current beat's ideas have been checked off yet
+      if (currentPhraseDone.some(Boolean)) return false;
+      const recentWords = recentGlobalWords.slice(-14);
+      const recentTokens = normalizeTranscriptToTokens(recentWords.join(' '));
       if (recentTokens.length < 5) return false;
 
       const prevHits = countDistinctMatchesInText(recentTokens, BEATS[beatIdx - 1].text);
       const currHits = countDistinctMatchesInText(recentTokens, BEATS[beatIdx].text);
-      if (prevHits >= 3 && prevHits >= currHits + 2) {
-        selfCorrectToPreviousBeat(recentStr);
+      if (prevHits >= 4 && prevHits >= currHits + 3) {
+        selfCorrectToPreviousBeat(recentWords);
         return true;
       }
       return false;
-    }
-
-    function hasClosingWordOverlap(recentStr, beatText) {
-      const tailScript = getEndingClause(beatText);
-      const tailTokens = normalizeTranscriptToTokens(tailScript).filter((w) => w.length >= 3 && !STOPWORDS.has(w));
-      const spokenTail = normalizeTranscriptToTokens(recentStr);
-      let hits = 0;
-      for (const st of new Set(tailTokens)) {
-        if (spokenTail.some((tok) => wordsMatch(st, tok))) hits++;
-      }
-      return hits;
     }
 
     function onSpeechUpdated() {
       // 1. Instant self-correction if speaker is clearly reading words from the paragraph above
       if (checkLexicalSelfCorrection()) return;
 
-      // 2. Pure local AI contextual judge (re-checks both while speaking AND after a natural finish pause)
+      // 2. Per-idea local AI contextual judge (re-checks while speaking AND after a natural pause)
       if (aiReady) {
         scheduleAiEvaluation();
-        // Also schedule an evaluation right after a brief 700ms pause when you finish a sentence
         window.clearTimeout(finishPauseTimer);
         finishPauseTimer = window.setTimeout(() => {
           if (voiceEnabled && !voicePaused && !advanceTimer) {
             void runAiEvaluation(true);
           }
-        }, 720);
+        }, 820);
       } else {
         document.getElementById('match-pct').textContent = 'Loading AI…';
       }
@@ -2188,104 +2212,112 @@
     async function runAiEvaluation(isAfterPause = false) {
       if (!aiReady || aiEvalInFlight || !voiceEnabled || voicePaused) return;
       const capturedBeat = beatIdx;
-      const beatText = getBeatSpokenText();
-      const beatWords = beatText ? beatText.split(/\s+/).filter(Boolean) : [];
-      const recentText = getRecentSpokenText(14);
-      const recentTailText = getRecentSpokenText(10);
-      if (!recentText || recentText.split(/\s+/).length < 4) return;
+      const beatWords = getCurrentBeatWords();
+      if (beatWords.length < 4) return;
+
+      const currEmb = beatEmbeddings[capturedBeat];
+      if (!currEmb || !currEmb.phrases || currEmb.phrases.length === 0) return;
 
       aiEvalInFlight = true;
       lastAiEvalAt = Date.now();
       try {
-        const recentVec = await embedText(recentText);
+        // Embed the speaker's latest spoken clause (last 12–16 words strictly on THIS beat)
+        const latestWindowStr = beatWords.slice(-15).join(' ');
+        const latestVec = await embedText(latestWindowStr);
         if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused) return;
 
-        // A. AI SEMANTIC SELF-CORRECTION CHECK (line above vs current line)
+        // A. AI SELF-CORRECTION CHECK (only if 0 ideas on current beat have been covered yet)
+        const doneBefore = currentPhraseDone.filter(Boolean).length;
         if (
           capturedBeat > 0 &&
+          doneBefore === 0 &&
           Date.now() >= selfCorrectCooldownUntil &&
-          lastAiScores.full < 0.55 &&
-          beatWords.length < Math.floor(currentWordCount * 0.55) &&
-          beatEmbeddings[capturedBeat - 1]?.full &&
-          beatEmbeddings[capturedBeat]?.full
+          beatWords.length >= 6 &&
+          beatWords.length < Math.floor(currentWordCount * 0.50) &&
+          beatEmbeddings[capturedBeat - 1]?.full
         ) {
-          const simPrev = dotProduct(recentVec, beatEmbeddings[capturedBeat - 1].full);
-          const simCurrNow = dotProduct(recentVec, beatEmbeddings[capturedBeat].full);
-          if (simPrev >= 0.56 && simPrev > simCurrNow + 0.11) {
-            selfCorrectToPreviousBeat(recentText);
+          const simPrev = dotProduct(latestVec, beatEmbeddings[capturedBeat - 1].full);
+          const simCurr = dotProduct(latestVec, currEmb.full);
+          if (simPrev >= 0.60 && simPrev > simCurr + 0.14) {
+            selfCorrectToPreviousBeat(beatWords.slice(-14));
             return;
           }
         }
 
-        // B. STRICT CONTEXTUAL COMPLETION JUDGE:
-        // Never jumps halfway through a line — requires speaking enough of the line AND
-        // reaching the actual ending thought + brief natural pause after finishing!
-        if (capturedBeat >= BEATS.length - 1 || advanceTimer) return;
+        // B. PER-IDEA / PER-PHRASE CONTEXTUAL CHECKING:
+        // Compare your latest spoken window against EACH distinct idea on this card!
+        // A phrase only checks off if your words genuinely express THAT specific idea
+        // (sim >= 0.60, or >= 0.56 with 2+ real content words from that phrase).
+        let phrasesChanged = false;
+        const phraseCount = currEmb.phrases.length;
 
-        const minWordsForComplete = Math.max(10, Math.floor(currentWordCount * 0.70));
-        const lengthPct = Math.min(100, Math.round((beatWords.length / minWordsForComplete) * 100));
+        // Also check a tighter tail window (last 9 words) for short phrases
+        const shortWindowStr = beatWords.slice(-9).join(' ');
+        const shortVec = beatWords.length > 10 ? await embedText(shortWindowStr) : latestVec;
+        if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused) return;
 
-        if (beatWords.length < Math.max(6, Math.floor(currentWordCount * 0.40))) {
-          setAiMeaningMeter(Math.round(lengthPct * 0.45));
-          document.getElementById('match-pct').textContent = `🧠 ${beatWords.length}/${currentWordCount}w`;
-          document.getElementById('ai-telemetry').textContent = 'Listening — waiting for full line…';
-          return;
-        }
+        for (let p = 0; p < phraseCount; p++) {
+          if (currentPhraseDone[p]) continue;
+          const phraseVec = currEmb.phrases[p];
+          const phrasePlain = currEmb.phraseTexts[p] || '';
+          const phraseWordLen = phrasePlain.split(/\s+/).filter(Boolean).length;
 
-        const spokenVec = await embedText(beatText);
-        const tailVec = await embedText(recentTailText);
-        if (capturedBeat !== beatIdx || !voiceEnabled || voicePaused || advanceTimer) return;
+          const simLong = dotProduct(latestVec, phraseVec);
+          const simShort = dotProduct(shortVec, phraseVec);
+          const bestSim = Math.max(simLong, simShort);
+          if (bestSim > currentPhraseSims[p]) currentPhraseSims[p] = bestSim;
 
-        const currEmb = beatEmbeddings[capturedBeat];
-        const fullSim = dotProduct(spokenVec, currEmb.full);
-        const endSim = dotProduct(tailVec, currEmb.end);
-        lastAiScores = { full: fullSim, end: endSim };
+          // Guard against a phrase matching only because of generic shared domain words:
+          // check if this phrase is at least as close as unrelated phrases, OR has content overlap
+          const overlapCount = countDistinctMatchesInText(
+            normalizeTranscriptToTokens(latestWindowStr),
+            phrasePlain,
+          );
+          const isVeryShortGreeting = phraseWordLen <= 7;
+          const passed =
+            bestSim >= 0.64 ||
+            (bestSim >= 0.56 && overlapCount >= 2) ||
+            (isVeryShortGreeting && bestSim >= 0.52 && overlapCount >= 1);
 
-        const fullPct = Math.max(0, Math.min(100, Math.round(fullSim * 100)));
-        const endPct = Math.max(0, Math.min(100, Math.round(endSim * 100)));
-        // Visual meter reflects BOTH meaning AND how much of the line length you've spoken
-        const combinedMeter = Math.min(98, Math.round(Math.min(fullSim / 0.74, 1) * Math.min(beatWords.length / minWordsForComplete, 1) * 100));
-        setAiMeaningMeter(combinedMeter);
-        document.getElementById('match-pct').textContent = `🧠 ${fullPct}%`;
-        document.getElementById('ai-telemetry').textContent = `Meaning ${fullPct}% · End ${endPct}% · ${beatWords.length}/${currentWordCount}w`;
-
-        // Must be on the line at least 2.8s AND have spoken at least 70% of the line's word count
-        if (Date.now() - beatActivatedAt < 2800) return;
-        if (beatWords.length < minWordsForComplete) return;
-
-        // Guard: spoken thought must match THIS beat better than the beat above
-        const prevFullSim = capturedBeat > 0 && beatEmbeddings[capturedBeat - 1]?.full
-          ? dotProduct(spokenVec, beatEmbeddings[capturedBeat - 1].full)
-          : 0;
-        if (capturedBeat > 0 && prevFullSim > fullSim + 0.04) return;
-
-        // CRITICAL: Only advance AFTER you've paused speaking for >= 650ms (so it NEVER cuts you off mid-sentence!)
-        const idleMs = Date.now() - lastSpeechAt;
-        if (!isAfterPause || idleMs < 650) return;
-
-        const endWordHits = hasClosingWordOverlap(recentTailText, BEATS[capturedBeat].text);
-
-        // Trigger 1: Full meaning covered (>= 72%) + closing phrase clearly reached (endSim >= 62% with ending word OR endSim >= 72%) + finished speaking pause
-        if (fullSim >= 0.72 && ((endSim >= 0.62 && endWordHits >= 1) || endSim >= 0.72)) {
-          setAiMeaningMeter(100);
-          scheduleAutoAdvance(1050);
-          return;
-        }
-
-        // Trigger 2: Full paraphrase (>= 82% of line length + fullSim >= 76%) + slightly longer natural pause (1.3s)
-        if (fullSim >= 0.76 && beatWords.length >= Math.floor(currentWordCount * 0.82)) {
-          if (idleMs >= 1250) {
-            setAiMeaningMeter(100);
-            scheduleAutoAdvance(950);
-          } else {
-            window.clearTimeout(finishPauseTimer);
-            finishPauseTimer = window.setTimeout(() => {
-              if (voiceEnabled && !voicePaused && !advanceTimer && beatIdx === capturedBeat) {
-                void runAiEvaluation(true);
-              }
-            }, 650);
+          if (passed) {
+            currentPhraseDone[p] = true;
+            phrasesChanged = true;
           }
         }
+
+        if (phrasesChanged) {
+          renderWordsDOM();
+        }
+
+        const doneCount = currentPhraseDone.filter(Boolean).length;
+        const finalPhraseDone = currentPhraseDone[phraseCount - 1] === true;
+        // Require EVERY idea on a 2-idea card (2/2), and at least N-1 ideas INCLUDING the final idea on 3-idea cards
+        const requiredIdeas = phraseCount <= 2 ? phraseCount : phraseCount - 1;
+        const ideaPct = Math.round((doneCount / phraseCount) * 100);
+        setAiMeaningMeter(doneCount >= requiredIdeas && finalPhraseDone ? 95 : Math.round(ideaPct * 0.85));
+        document.getElementById('match-pct').textContent = `Ideas ${doneCount}/${phraseCount}`;
+        document.getElementById('ai-telemetry').textContent = finalPhraseDone
+          ? `${doneCount}/${phraseCount} ideas covered · ${beatWords.length}w`
+          : `Waiting for remaining idea(s) (${doneCount}/${phraseCount}) · ${beatWords.length}w`;
+
+        if (capturedBeat >= BEATS.length - 1 || advanceTimer) return;
+
+        // C. ADVANCE GUARD — NEVER JUMPS EARLY:
+        // 1. Must have been on this card at least 3.0 seconds
+        // 2. Must have covered the required ideas AND specifically the FINAL idea on the card
+        // 3. Must have spoken enough real words on THIS beat (>= 58% of card length)
+        // 4. Must have PAUSED speaking for >= 750ms after finishing the final idea!
+        if (Date.now() - beatActivatedAt < 3000) return;
+        if (!finalPhraseDone || doneCount < requiredIdeas) return;
+
+        const minWords = Math.max(10, Math.floor(currentWordCount * 0.58));
+        if (beatWords.length < minWords) return;
+
+        const idleMs = Date.now() - lastSpeechAt;
+        if (!isAfterPause || idleMs < 750) return;
+
+        setAiMeaningMeter(100);
+        scheduleAutoAdvance(1100);
       } catch (err) {
         console.warn('[LocalAI] Eval error:', err);
       } finally {
