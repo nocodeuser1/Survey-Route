@@ -16,8 +16,12 @@ import {
   SPCCComplianceTracking,
   SPCCPlan,
   NotificationPreferences,
+  LDARSurvey,
+  LDARLeak,
+  LDAREquipmentCertification,
 } from '../lib/supabase';
 import JSZip from 'jszip';
+import { fetchAllPages } from '../lib/fetchAllPages';
 import { remapResponsePhotoIds } from '../utils/restorePhotoIds';
 import { extractStoragePathFromPublicUrl } from '../utils/spccPlans';
 
@@ -45,6 +49,9 @@ interface BackupData {
   spccComplianceTracking?: SPCCComplianceTracking[];
   spccPlans?: SPCCPlan[];
   notificationPreferences?: NotificationPreferences[];
+  ldarSurveys?: LDARSurvey[];
+  ldarLeaks?: LDARLeak[];
+  ldarEquipmentCertifications?: LDAREquipmentCertification[];
 }
 
 export default function DataBackup({ accountId, facilities, onFacilitiesChange }: DataBackupProps) {
@@ -149,14 +156,31 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         if (planBatch) spccPlansData.push(...(planBatch as SPCCPlan[]));
       }
 
-      setExportProgress({ current: 10, total: totalStages, stage: 'Fetching notification preferences...' });
-      const { data: notificationPrefsData } = await supabase
-        .from('notification_preferences')
-        .select('*')
-        .eq('account_id', accountId);
+      setExportProgress({ current: 10, total: totalStages, stage: 'Fetching notification preferences & LDAR history...' });
+      const [notificationPrefsRes, ldarSurveysRes, ldarLeaksRes, ldarEquipmentRes] = await Promise.all([
+        supabase.from('notification_preferences').select('*').eq('account_id', accountId),
+        fetchAllPages<LDARSurvey>(() =>
+          supabase
+            .from('ldar_surveys')
+            .select('*')
+            .eq('account_id', accountId)
+            .order('survey_date', { ascending: false })
+            .order('id'),
+        ),
+        fetchAllPages<LDARLeak>(() =>
+          supabase
+            .from('ldar_leaks')
+            .select('*')
+            .eq('account_id', accountId)
+            .order('detected_at', { ascending: false })
+            .order('id'),
+        ),
+        supabase.from('ldar_equipment_certifications').select('*').eq('account_id', accountId),
+      ]);
+      const notificationPrefsData = notificationPrefsRes.data;
 
       const backupData: BackupData = {
-        version: '3.0.0',
+        version: '3.1.0',
         exportDate: new Date().toISOString(),
         accountId,
         facilities,
@@ -173,6 +197,9 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         spccComplianceTracking: spccTrackingData || [],
         spccPlans: spccPlansData,
         notificationPreferences: notificationPrefsData || [],
+        ldarSurveys: (ldarSurveysRes.data as LDARSurvey[]) || [],
+        ldarLeaks: (ldarLeaksRes.data as LDARLeak[]) || [],
+        ldarEquipmentCertifications: (ldarEquipmentRes.data as LDAREquipmentCertification[]) || [],
       };
 
       setExportProgress({ current: 11, total: totalStages, stage: 'Creating backup archive...' });
@@ -779,14 +806,91 @@ export default function DataBackup({ accountId, facilities, onFacilitiesChange }
         }
       }
 
+      // Restore LDAR equipment certifications, surveys, and leaks
+      const ldarEquipmentIdMap = new Map<string, string>();
+      if (backupData.ldarEquipmentCertifications && backupData.ldarEquipmentCertifications.length > 0) {
+        setRestoreProgress({ current: 0, total: backupData.ldarEquipmentCertifications.length, stage: 'Restoring LDAR equipment & certifications...' });
+        for (let i = 0; i < backupData.ldarEquipmentCertifications.length; i++) {
+          const eq = backupData.ldarEquipmentCertifications[i];
+          const { id: oldEqId, created_at: _eqCreated, updated_at: _eqUpdated, ...eqData } = eq as any;
+          const { data: insEq, error: eqErr } = await supabase
+            .from('ldar_equipment_certifications')
+            .insert({ ...eqData, account_id: accountId })
+            .select('id')
+            .maybeSingle();
+          if (eqErr) {
+            console.error('Error restoring LDAR equipment certification:', eqErr);
+          } else if (insEq?.id && oldEqId) {
+            ldarEquipmentIdMap.set(oldEqId, insEq.id);
+          }
+          setRestoreProgress({ current: i + 1, total: backupData.ldarEquipmentCertifications.length, stage: 'Restoring LDAR equipment & certifications...' });
+        }
+      }
+
+      const ldarSurveyIdMap = new Map<string, string>();
+      if (backupData.ldarSurveys && backupData.ldarSurveys.length > 0) {
+        setRestoreProgress({ current: 0, total: backupData.ldarSurveys.length, stage: 'Restoring LDAR surveys...' });
+        for (let i = 0; i < backupData.ldarSurveys.length; i++) {
+          const sv = backupData.ldarSurveys[i];
+          const newFacilityId = facilityIdMap.get(sv.facility_id);
+          if (!newFacilityId) continue;
+          const { id: oldSvId, created_at: _svCreated, updated_at: _svUpdated, ...svData } = sv as any;
+          const mappedEqId = svData.equipment_id ? (ldarEquipmentIdMap.get(svData.equipment_id) ?? null) : null;
+          const { data: insSv, error: svErr } = await supabase
+            .from('ldar_surveys')
+            .insert({
+              ...svData,
+              account_id: accountId,
+              facility_id: newFacilityId,
+              equipment_id: mappedEqId,
+            })
+            .select('id')
+            .maybeSingle();
+          if (svErr) {
+            console.error('Error restoring LDAR survey:', svErr);
+          } else if (insSv?.id && oldSvId) {
+            ldarSurveyIdMap.set(oldSvId, insSv.id);
+          }
+          setRestoreProgress({ current: i + 1, total: backupData.ldarSurveys.length, stage: 'Restoring LDAR surveys...' });
+        }
+      }
+
+      let restoredLdarLeaks = 0;
+      if (backupData.ldarLeaks && backupData.ldarLeaks.length > 0) {
+        setRestoreProgress({ current: 0, total: backupData.ldarLeaks.length, stage: 'Restoring LDAR leaks...' });
+        for (let i = 0; i < backupData.ldarLeaks.length; i++) {
+          const lk = backupData.ldarLeaks[i];
+          const newFacilityId = facilityIdMap.get(lk.facility_id);
+          if (!newFacilityId) continue;
+          const { id: _oldLkId, created_at: _lkCreated, updated_at: _lkUpdated, ...lkData } = lk as any;
+          const mappedSurveyId = lkData.survey_id ? (ldarSurveyIdMap.get(lkData.survey_id) ?? null) : null;
+          const { error: lkErr } = await supabase
+            .from('ldar_leaks')
+            .insert({
+              ...lkData,
+              account_id: accountId,
+              facility_id: newFacilityId,
+              survey_id: mappedSurveyId,
+            });
+          if (lkErr) {
+            console.error('Error restoring LDAR leak:', lkErr);
+          } else {
+            restoredLdarLeaks++;
+          }
+          setRestoreProgress({ current: i + 1, total: backupData.ldarLeaks.length, stage: 'Restoring LDAR leaks...' });
+        }
+      }
+
       const restoredFacilities = facilityIdMap.size;
       const restoredInspections = inspectionIdMap.size;
       const restoredPhotos = backupData.inspectionPhotos?.length || 0;
       const restoredRoutes = backupData.routePlans?.length || 0;
+      const restoredLdarSurveys = ldarSurveyIdMap.size;
+      const restoredLdarEquip = ldarEquipmentIdMap.size;
 
       setRestoreResult({
         success: true,
-        message: `Successfully restored:\n- ${restoredFacilities} facilities\n- ${restoredInspections} inspections\n- ${restoredPhotos} photos\n- ${restoredRoutes} saved routes\n- ${restoredSettings} user settings\n- ${restoredHomeBases} home bases\n- ${restoredTeamMembers} team members\n- ${restoredUserSignatures + restoredTeamSignatures} signatures\n- ${restoredEdits} inspection edits\n- ${restoredSchedules} facility schedules\n- ${restoredSpccTracking} SPCC compliance records\n- ${restoredNotifPrefs} notification preferences\n- ${restoredSpccPlans} SPCC plan PDFs`
+        message: `Successfully restored:\n- ${restoredFacilities} facilities\n- ${restoredInspections} inspections\n- ${restoredPhotos} photos\n- ${restoredRoutes} saved routes\n- ${restoredSettings} user settings\n- ${restoredHomeBases} home bases\n- ${restoredTeamMembers} team members\n- ${restoredUserSignatures + restoredTeamSignatures} signatures\n- ${restoredEdits} inspection edits\n- ${restoredSchedules} facility schedules\n- ${restoredSpccTracking} SPCC compliance records\n- ${restoredNotifPrefs} notification preferences\n- ${restoredSpccPlans} SPCC plan PDFs\n- ${restoredLdarSurveys} LDAR surveys\n- ${restoredLdarLeaks} LDAR leaks\n- ${restoredLdarEquip} LDAR equipment & certification records`
       });
 
       onFacilitiesChange();

@@ -730,12 +730,23 @@
       </div>
 
       <div class="sheet-sec">
-        <div class="sheet-sec-lbl">Live Site Calculator Presets (Slide 4)</div>
+        <div class="sheet-sec-lbl">Alert Timeline Demo Previews (Slide 4)</div>
         <div class="pill-grid">
-          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 25 })">25 Sites ($3,600)</button>
-          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 35 })">35 Sites ($5,000)</button>
-          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 60 })">60 Sites ($8,400)</button>
-          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, sites: 100 })">100 Sites ($13,600)</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, alertStageIdx: 0 })">Day 0: IP &amp; Plan</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, alertStageIdx: 1 })">90d First Survey</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, alertStageIdx: 2 })">60d Walk-Around</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, alertStageIdx: 4 })">Leak 15d/30d</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 3, compare: false, alertStageIdx: 6 })">Annual EPA</button>
+        </div>
+      </div>
+
+      <div class="sheet-sec">
+        <div class="sheet-sec-lbl">Live Site Calculator Presets (Slide 5)</div>
+        <div class="pill-grid">
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 4, compare: false, sites: 25 })">25 Sites ($3,600)</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 4, compare: false, sites: 35 })">35 Sites ($5,000)</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 4, compare: false, sites: 60 })">60 Sites ($8,400)</button>
+          <button type="button" class="chip-btn" onclick="sendInstantOverride({ view: 'slide', slide: 4, compare: false, sites: 100 })">100 Sites ($13,600)</button>
         </div>
       </div>
 
@@ -833,7 +844,21 @@
           a: 'Yes — automated email and in-app alerts go out ahead of every survey window, first-attempt repair clock, 30-day final repair deadline, and camera certification renewal.',
         },
       ],
-      '4. Annual Pricing': [
+      '4. Alert Timeline': [
+        {
+          q: '“Will our inboxes get flooded with separate alert emails every morning?”',
+          a: 'Not at all. Alerts are opt-in per user, and anyone can check 1 box to bundle all of their morning reminders into a single daily summary email instead of getting separate emails.',
+        },
+        {
+          q: '“Does logging a 60-day visual walk-around mess up our 90-day camera due date?”',
+          a: 'No — Survey Route tracks the 60-day walk-around clock and the 90-day Optical Gas Imaging camera clock completely separately, so logging a walk-around never pushes out or hides an upcoming camera deadline.',
+        },
+        {
+          q: '“What happens to alerts when we shut in or sell a pad?”',
+          a: 'As soon as a pad is marked Shut-In (like Monty 1XH) or Sold, routine alerts pause automatically — while keeping every past survey in your annual EPA compliance reports.',
+        },
+      ],
+      '5. Annual Pricing': [
         {
           q: '“What’s included in the $3,600 a year base fee?”',
           a: 'Up to 25 active sites, $0 read-only storage for any retired sites Camino exports, unlimited Camino user logins, 4 live web trainings a year, 3 hours a month of platform support, and $0 Oklahoma setup fee.',
@@ -851,7 +876,7 @@
           a: 'Yes — sites 26 to 50 drop to $140 per site, 51 to 100 drop to $130 per site, and 101 and above drop to $115 per site. One-time data import for any extra state outside Oklahoma is capped at $2,000 per state.',
         },
       ],
-      '5. IT & Exit Control': [
+      '6. IT & Exit Control': [
         {
           q: '“Who owns our data, photos, and videos if we ever leave?”',
           a: 'Camino owns 100% of its data, photos, infrared videos, and site plan PDFs from day 1. You can export everything in standard Excel, CSV, and ZIP files anytime, plus a 90-day window after cancellation to download everything at $0 extra.',
@@ -869,7 +894,7 @@
           a: 'Exact same software, same $3,600 base price, and same data rights. Contractor Purchase Order bills through Baber as a managed tracking service so you skip new software vendor onboarding; Direct SaaS is a standalone software license directly with Survey Route.',
         },
       ],
-      '6. Jan 1 Schedule': [
+      '7. Jan 1 Schedule': [
         {
           q: '“What do you need from me today?”',
           a: 'Nothing needs to be signed today — just whether any sites outside Oklahoma are active for 2027, who can send over your exported history spreadsheets, and whether the annual Baber Purchase Order or Direct SaaS route is easier for your team.',
@@ -1033,12 +1058,47 @@
         pauseTip: null,
       },
 
-      // --- SLIDE 3: ANNUAL PRICING CALCULATOR ---
+      // --- SLIDE 3: INTERACTIVE COMPLIANCE & NOTIFICATION TIMELINE ---
       {
-        section: '4. Annual Pricing',
+        section: '4. Alert Timeline',
+        tone: 'Interactive visual',
+        pcLabel: 'Slide 4 — Alert Timeline (90-Day Startup)',
+        screen: { view: 'slide', slide: 3, compare: false, alertStageIdx: 1 },
+        display: [
+          "Here’s an interactive <span class='emp'>TIMELINE</span> of every automated reminder in Survey Route — and we can click <span class='emp'>ANY POINT</span> along here to see the exact alert your team gets.",
+          "The moment an <span class='emp'>INITIAL PRODUCTION DATE</span> goes on a new pad, it flags the <span class='num'>Quad O-b</span> site plan and starts the <span class='num'>90-day</span> first-survey countdown <span class='emp'>AUTOMATICALLY</span>."
+        ],
+        pauseTip: null,
+      },
+      {
+        section: '4. Alert Timeline',
+        tone: 'Practical safeguard',
+        pcLabel: 'Slide 4 — Alert Timeline (60d Walk-Around vs 90d Camera)',
+        screen: { view: 'slide', slide: 3, compare: false, alertStageIdx: 2 },
+        display: [
+          "Once a pad’s running, the <span class='num'>60-day</span> visual and audio walk-around clock runs <span class='emp'>COMPLETELY SEPARATE</span> from the <span class='num'>90-day</span> camera survey clock —",
+          "so logging a walk-around <span class='emp'>NEVER</span> pushes out or hides an upcoming camera survey, and Daily Camera Quality Assurance checks are verified right on sign-off."
+        ],
+        pauseTip: null,
+      },
+      {
+        section: '4. Alert Timeline',
+        tone: 'Clean & reassuring',
+        pcLabel: 'Slide 4 — Alert Timeline (Leak Repair & Annual Filings)',
+        screen: { view: 'slide', slide: 3, compare: false, alertStageIdx: 4 },
+        display: [
+          "And if a leak’s tagged, it kicks off the <span class='num'>15-day</span> first attempt, <span class='num'>30-day</span> final repair, and re-check alerts automatically — plus <span class='num'>60-day</span> advance reminders for annual EPA filings.",
+          "Everyone can opt into <span class='emp'>1 CONSOLIDATED</span> morning summary email filtered to their assigned state, and shut-in or sold pads <span class='emp'>PAUSE ALERTS</span> automatically."
+        ],
+        pauseTip: null,
+      },
+
+      // --- SLIDE 4: ANNUAL PRICING CALCULATOR ---
+      {
+        section: '5. Annual Pricing',
         tone: 'Plain & direct',
-        pcLabel: 'Slide 4 — Pricing (25 Sites · $3,600/yr)',
-        screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        pcLabel: 'Slide 5 — Pricing (25 Sites · $3,600/yr)',
+        screen: { view: 'slide', slide: 4, compare: false, sites: 25 },
         display: [
           "Now let’s look at pricing.",
           "For up to <span class='num'>25</span> active sites, it’s a <span class='emp'>FLAT</span> <span class='num'>$3,600 a year</span> — billed <span class='emp'>ONCE</span> a year on standard <span class='num'>30-day</span> invoice terms,",
@@ -1047,10 +1107,10 @@
         pauseTip: null,
       },
       {
-        section: '4. Annual Pricing',
+        section: '5. Annual Pricing',
         tone: 'No-surprises vibe',
-        pcLabel: 'Slide 4 — Pricing (25 Sites · Buffer)',
-        screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        pcLabel: 'Slide 5 — Pricing (25 Sites · Buffer)',
+        screen: { view: 'slide', slide: 4, compare: false, sites: 25 },
         display: [
           "We also built in a <span class='emp'>MID-YEAR BUFFER</span> so you aren’t getting hit with extra bills every time a pad comes online or gets sold.",
           "You can add or retire up to <span class='num'>5 sites</span> during the year with <span class='emp'>$0</span> mid-year billing changes —",
@@ -1059,10 +1119,10 @@
         pauseTip: null,
       },
       {
-        section: '4. Annual Pricing',
+        section: '5. Annual Pricing',
         tone: 'Watch slider move',
-        pcLabel: 'Slide 4 — Pricing (Live Demo: 60 Sites)',
-        screen: { view: 'slide', slide: 3, compare: false, sites: 60 },
+        pcLabel: 'Slide 5 — Pricing (Live Demo: 60 Sites)',
+        screen: { view: 'slide', slide: 4, compare: false, sites: 60 },
         display: [
           "If Camino adds active pads in other states, the per-site rate <span class='emp'>DROPS AUTOMATICALLY</span> as your count grows:",
           "<span class='num'>$140</span> per site from <span class='num'>26 to 50</span>,",
@@ -1071,10 +1131,10 @@
         pauseTip: null,
       },
       {
-        section: '4. Annual Pricing',
+        section: '5. Annual Pricing',
         tone: 'Transparent',
-        pcLabel: 'Slide 4 — Pricing (Back to 25 Sites)',
-        screen: { view: 'slide', slide: 3, compare: false, sites: 25 },
+        pcLabel: 'Slide 5 — Pricing (Back to 25 Sites)',
+        screen: { view: 'slide', slide: 4, compare: false, sites: 25 },
         display: [
           "That annual fee includes <span class='emp'>UNLIMITED</span> Camino user logins, <span class='num'>4</span> live web trainings a year, and <span class='num'>3 hours a month</span> of software support.",
           "Most <span class='num'>25-site</span> accounts use <span class='emp'>UNDER 1 HOUR</span> a month —",
@@ -1083,12 +1143,12 @@
         pauseTip: "Good spot to pause briefly if Ethan wants to ask about site counts or pricing.",
       },
 
-      // --- SLIDE 4: IT & DATA CONTROL + COMPARE BOTH ---
+      // --- SLIDE 5: IT & DATA CONTROL + COMPARE BOTH ---
       {
-        section: '5. IT & Exit Control',
+        section: '6. IT & Exit Control',
         tone: 'Direct for IT',
-        pcLabel: 'Slide 5 — IT & Data Control (Option A)',
-        screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
+        pcLabel: 'Slide 6 — IT & Data Control (Option A)',
+        screen: { view: 'slide', slide: 5, compare: false, exitTab: 'optionA' },
         display: [
           "I know your <span class='emp'>IT TEAM</span> wanted to see data ownership and exit rights <span class='emp'>IN WRITING</span>,",
           "so we put <span class='emp'>2 CLEAR PROTECTIONS</span> straight into the agreement."
@@ -1096,10 +1156,10 @@
         pauseTip: null,
       },
       {
-        section: '5. IT & Exit Control',
+        section: '6. IT & Exit Control',
         tone: 'Strong reassurance',
-        pcLabel: 'Slide 5 — IT & Data Control (Option A)',
-        screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionA' },
+        pcLabel: 'Slide 6 — IT & Data Control (Option A)',
+        screen: { view: 'slide', slide: 5, compare: false, exitTab: 'optionA' },
         display: [
           "First, Camino owns <span class='emp'>100%</span> of its data from <span class='num'>day 1</span>.",
           "If our field contract <span class='emp'>EVER ENDS</span>, Baber’s removed from your account and Camino steps straight into a direct software agreement",
@@ -1108,10 +1168,10 @@
         pauseTip: null,
       },
       {
-        section: '5. IT & Exit Control',
+        section: '6. IT & Exit Control',
         tone: 'Clear & open',
-        pcLabel: 'Slide 5 — IT & Data Control (Option B)',
-        screen: { view: 'slide', slide: 4, compare: false, exitTab: 'optionB' },
+        pcLabel: 'Slide 6 — IT & Data Control (Option B)',
+        screen: { view: 'slide', slide: 5, compare: false, exitTab: 'optionB' },
         display: [
           "Second, if Camino ever leaves the platform <span class='emp'>COMPLETELY</span>,",
           "you can download a <span class='emp'>FULL BULK EXPORT ANYTIME</span> — every Excel report, CSV file, site plan PDF, photo, and infrared video —",
@@ -1120,10 +1180,10 @@
         pauseTip: null,
       },
       {
-        section: '5. IT & Exit Control',
+        section: '6. IT & Exit Control',
         tone: 'Compare table open',
         pcLabel: 'Compare Both — Contractor PO vs Direct SaaS',
-        screen: { view: 'slide', slide: 4, compare: true },
+        screen: { view: 'slide', slide: 5, compare: true },
         display: [
           "And side by side, here’s the <span class='emp'>ONLY</span> difference between billing through a Baber Purchase Order versus signing a direct software agreement on <span class='num'>day 1</span>:",
           "<span class='emp'>EXACT SAME</span> app, <span class='emp'>EXACT SAME</span> <span class='num'>$3,600</span> base price, and <span class='emp'>EXACT SAME</span> data rights —",
@@ -1132,12 +1192,12 @@
         pauseTip: null,
       },
 
-      // --- SLIDE 5: GO-LIVE SCHEDULE & 2 QUICK DECISIONS ---
+      // --- SLIDE 6: GO-LIVE SCHEDULE & 2 QUICK DECISIONS ---
       {
-        section: '6. Jan 1 Schedule',
+        section: '7. Jan 1 Schedule',
         tone: 'Clear timeline',
-        pcLabel: 'Slide 6 — Launch Plan (Dec 10–15)',
-        screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 0 },
+        pcLabel: 'Slide 7 — Launch Plan (Dec 10–15)',
+        screen: { view: 'slide', slide: 6, compare: false, milestoneIdx: 0 },
         display: [
           "To hit a smooth <span class='num'>January 1st</span> go-live, the schedule’s pretty light.",
           "<span class='emp'>THIS WEEK</span> we confirm your active site count and billing path, and send the written agreement over to your IT and legal team."
@@ -1145,10 +1205,10 @@
         pauseTip: null,
       },
       {
-        section: '6. Jan 1 Schedule',
+        section: '7. Jan 1 Schedule',
         tone: 'Easy next steps',
-        pcLabel: 'Slide 6 — Launch Plan (Dec 16–30)',
-        screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 2 },
+        pcLabel: 'Slide 7 — Launch Plan (Dec 16–30)',
+        screen: { view: 'slide', slide: 6, compare: false, milestoneIdx: 2 },
         display: [
           "<span class='emp'>NEXT WEEK</span> we load the full history spreadsheets your team exports and double-check your <span class='num'>2027</span> due-date calendar —",
           "and the week of <span class='num'>December 23rd</span> we set up Camino user logins, automated due-date reminders, and run your <span class='emp'>1ST LIVE TRAINING</span>."
@@ -1156,10 +1216,10 @@
         pauseTip: null,
       },
       {
-        section: '6. Jan 1 Schedule',
+        section: '7. Jan 1 Schedule',
         tone: 'Open Q&A — pause after',
-        pcLabel: 'Slide 6 — Jan 1 Go-Live & 2 Decisions',
-        screen: { view: 'slide', slide: 5, compare: false, milestoneIdx: 3 },
+        pcLabel: 'Slide 7 — Jan 1 Go-Live & 2 Decisions',
+        screen: { view: 'slide', slide: 6, compare: false, milestoneIdx: 3 },
         display: [
           "So really we just have <span class='emp'>2 QUICK THINGS</span> to talk through:",
           "whether you have any active sites <span class='emp'>OUTSIDE OKLAHOMA</span> for <span class='num'>2027</span> and who can grab those history exports — plus whether the annual Baber Purchase Order works best for your team.",
@@ -1195,7 +1255,7 @@
     });
 
     function screenSig(sc) {
-      return JSON.stringify([sc.view, sc.slide, sc.compare, sc.readinessTab, sc.regKey, sc.sites, sc.exitTab, sc.milestoneIdx]);
+      return JSON.stringify([sc.view, sc.slide, sc.compare, sc.readinessTab, sc.regKey, sc.alertStageIdx, sc.sites, sc.exitTab, sc.milestoneIdx]);
     }
 
     // =========================================================================

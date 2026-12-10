@@ -3,52 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LDAR Timelines &amp; Survey Route Tracker Map — Landscape Quick Reference</title>
+  <title>LDAR Timelines, Notifications &amp; Survey Route Tracker Map — Landscape Quick Reference</title>
   <style>
-    @page { size: letter landscape; margin: 0.35in; }
+    @page { size: letter landscape; margin: 0.32in; }
     * { box-sizing: border-box; }
     body {
-      margin: 0; padding: 18px 22px; background: #f4f7fb; color: #0f172a;
+      margin: 0; padding: 16px 20px; background: #f4f7fb; color: #0f172a;
       font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-      font-size: 12.5px; line-height: 1.42; -webkit-font-smoothing: antialiased;
+      font-size: 12px; line-height: 1.4; -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 1380px; margin: 0 auto; display: grid; gap: 14px; }
-    .card { background: #fff; border: 1px solid #dbe3ef; border-radius: 14px; padding: 14px 18px; }
+    .wrap { max-width: 1400px; margin: 0 auto; display: grid; gap: 12px; }
+    .card { background: #fff; border: 1px solid #dbe3ef; border-radius: 14px; padding: 13px 16px; }
     .hdr { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .brand { display: flex; align-items: center; gap: 11px; }
     .logo { width: 36px; height: 36px; border-radius: 9px; background: #3360e2; display: grid; place-items: center; flex-shrink: 0; }
-    h1 { margin: 0; font-size: 17px; letter-spacing: -0.02em; }
-    h2 { margin: 0; font-size: 14.5px; letter-spacing: -0.01em; }
-    .sub { font-size: 11.5px; color: #64748b; margin-top: 2px; }
+    h1 { margin: 0; font-size: 16.5px; letter-spacing: -0.02em; }
+    h2 { margin: 0; font-size: 14px; letter-spacing: -0.01em; }
+    .sub { font-size: 11.2px; color: #64748b; margin-top: 2px; }
     .btn { background: #3360e2; color: #fff; border: none; border-radius: 9px; padding: 8px 14px; font-weight: 700; font-size: 12px; cursor: pointer; }
-    .pill { display: inline-block; font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 8px; border-radius: 999px; }
+    .pill { display: inline-block; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
     .p-blue { background: rgba(51,96,226,.12); color: #264ec4; }
     .p-green { background: rgba(5,150,105,.12); color: #047857; }
     .p-amber { background: rgba(217,119,6,.14); color: #b45309; }
-    .p-red { background: rgba(220,38,38,.12); color: #b91c1c; }
-    .clocks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; margin-top: 10px; }
-    .clk { background: #f8fafd; border: 1px solid #dde5f0; border-radius: 11px; padding: 11px 13px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
+    .p-teal { background: rgba(13,148,136,.13); color: #0f766e; }
+    .clocks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 9px; }
+    .clk { background: #f8fafd; border: 1px solid #dde5f0; border-radius: 11px; padding: 10px 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 7px; }
     .clk-warn { background: #fffbeb; border-color: #fcd34d; }
-    .clk-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px; }
+    .clk-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
     .clk ul { margin: 0; padding-left: 15px; color: #334155; }
-    .clk li { margin-bottom: 3px; }
-    .clk-foot { border-top: 1px solid #e2e8f0; padding-top: 6px; font-size: 11.5px; color: #475569; }
-    .split { display: grid; grid-template-columns: 1.85fr 1fr; gap: 14px; align-items: start; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 11.8px; }
-    th { text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; padding: 6px 8px; border-bottom: 1px solid #dde5f0; }
-    td { padding: 6.5px 8px; border-bottom: 1px solid #eef2f7; vertical-align: top; color: #334155; }
-    td:first-child { font-weight: 700; color: #0f172a; white-space: nowrap; }
-    .gaps { display: grid; gap: 8px; margin-top: 9px; }
-    .gap { border-radius: 10px; padding: 9px 11px; border: 1px solid #e2e8f0; background: #f8fafd; font-size: 11.6px; color: #475569; }
-    .gap-red { background: #fef2f2; border-color: #fecaca; }
-    .gap-amber { background: #fffbeb; border-color: #fde68a; }
-    .gap-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; color: #0f172a; font-weight: 700; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; background: rgba(15,23,42,.06); padding: 1px 4px; border-radius: 4px; }
-    @media (max-width: 960px) { .clocks { grid-template-columns: repeat(2, 1fr); } .split { grid-template-columns: 1fr; } }
+    .clk li { margin-bottom: 2.5px; }
+    .clk-foot { border-top: 1px solid #e2e8f0; padding-top: 5px; font-size: 11px; color: #475569; }
+    .split { display: grid; grid-template-columns: 1.15fr 1.35fr; gap: 12px; align-items: start; }
+    table { width: 100%; border-collapse: collapse; margin-top: 7px; font-size: 11.4px; }
+    th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; padding: 5px 7px; border-bottom: 1px solid #dde5f0; }
+    td { padding: 5.5px 7px; border-bottom: 1px solid #eef2f7; vertical-align: top; color: #334155; }
+    td:first-child { font-weight: 700; color: #0f172a; }
+    .ready-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; margin-top: 8px; }
+    .ready-box { border-radius: 10px; padding: 8px 10px; border: 1px solid #86efac; background: #f0fdf4; font-size: 11.2px; color: #14532d; }
+    .ready-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 3px; font-weight: 700; color: #064e3b; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.6px; background: rgba(15,23,42,.06); padding: 1px 4px; border-radius: 4px; }
+    @media (max-width: 1020px) { .clocks, .ready-strip { grid-template-columns: repeat(2, 1fr); } .split { grid-template-columns: 1fr; } }
     @media print {
-      body { padding: 0; background: #fff; font-size: 10.5px; }
+      body { padding: 0; background: #fff; font-size: 10px; }
       .no-print { display: none !important; }
-      .card { padding: 10px 13px; border-color: #cbd5e1; break-inside: avoid; }
+      .card { padding: 9px 12px; border-color: #cbd5e1; break-inside: avoid; }
     }
   </style>
 </head>
@@ -60,8 +58,8 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
         </div>
         <div>
-          <h1>LDAR Timelines &amp; Survey Route Tracker — Plain-English Landscape Cheat Sheet</h1>
-          <div class="sub">Every LDAR compliance clock in plain English · Where everything lives in Survey Route · Honest list of remaining gaps before Jan 1, 2027</div>
+          <h1>LDAR Timelines, 11 Automated Compliance Notifications &amp; Survey Route Map</h1>
+          <div class="sub">Every EPA &amp; State LDAR clock in plain English · Where every tool lives in Survey Route · All 11/11 automated compliance notifications active</div>
         </div>
       </div>
       <button class="btn no-print" onclick="window.print()">Print / Save Landscape PDF</button>
@@ -70,7 +68,7 @@
     <div class="card">
       <div class="hdr">
         <div style="display:flex;align-items:center;gap:8px;"><span class="pill p-blue">Part 1 · Plain-English Timelines</span><h2>The 4 Clocks of LDAR (Startup → Routine → Leak Fix → Annual EPA Filing)</h2></div>
-        <span class="sub">When multiple rules apply to one pad, the <strong>strictest (shortest)</strong> clock wins automatically.</span>
+        <span class="sub">When multiple rules apply to one pad, the <strong>strictest (shortest)</strong> clock governs automatically.</span>
       </div>
       <div class="clocks">
         <div class="clk">
@@ -78,14 +76,14 @@
             <div class="clk-top"><strong style="color:#264ec4;">1 · NEW PAD STARTUP</strong><span class="pill p-blue">90 Days</span></div>
             <div style="color:#334155;">When a new well pad starts producing (or is modified), you have <strong>90 days</strong> from Startup / Initial Production (IP) date to run the first leak survey.</div>
           </div>
-          <div class="clk-foot"><strong>Site Plan Rule:</strong> Pads built after <strong>Dec 6, 2022</strong> also require an <strong>LDAR Site Plan &amp; Observation Path</strong>.</div>
+          <div class="clk-foot"><strong>Site Plan Rule:</strong> Pads built after <strong>Dec 6, 2022</strong> require a <strong>Quad O-b LDAR Site Plan &amp; Observation Path</strong>.</div>
         </div>
         <div class="clk">
           <div>
-            <div class="clk-top"><strong style="color:#047857;">2 · ROUTINE SURVEYS</strong><span class="pill p-green">60 / 90 / 180d</span></div>
+            <div class="clk-top"><strong style="color:#047857;">2 · ROUTINE SURVEYS (DUAL CLOCKS)</strong><span class="pill p-green">60 / 90 / 180d</span></div>
             <ul>
-              <li><strong>EPA OOOOb (Newer):</strong> Camera (OGI) every <strong>90d</strong> + Walk-around (AVO) every <strong>60d</strong>.</li>
-              <li><strong>EPA OOOOa (Older):</strong> Camera (OGI) every <strong>180d</strong> (twice/yr).</li>
+              <li><strong>EPA Quad O-b:</strong> Camera (OGI) every <strong>90d</strong> <em>plus</em> independent Walk-around (AVO) every <strong>60d</strong>.</li>
+              <li><strong>EPA Quad O-a:</strong> Camera (OGI) every <strong>180d</strong> (twice/yr).</li>
               <li><strong>States:</strong> OK/TX/WY = 90d · CO/NM OCD = 30d.</li>
             </ul>
           </div>
@@ -100,61 +98,84 @@
               <li><strong>Prove Gone:</strong> Re-check within <strong>15d</strong> of repair (<strong>30d</strong> OOOOa/WY).</li>
             </ul>
           </div>
-          <div class="clk-foot"><strong>Delay of Repair (DOR):</strong> Need shutdown/parts? Extends to <strong>Next Shutdown</strong> or <strong>2 Years</strong> (whichever is first).</div>
+          <div class="clk-foot"><strong>Delay of Repair (DOR):</strong> Requires admin sign-off before repair deadline; extends to <strong>Next Shutdown</strong> or <strong>2 Years</strong> max.</div>
         </div>
         <div class="clk">
           <div>
             <div class="clk-top"><strong style="color:#264ec4;">4 · ANNUAL EPA REPORTS</strong><span class="pill p-blue">CEDRI / GHG</span></div>
             <ul>
               <li><strong>Subpart W (GHG):</strong> <strong>Jan 1 – Dec 31</strong> (due <strong>Mar 31</strong>).</li>
-              <li><strong>NSPS OOOOb:</strong> <strong>May 7 – May 6</strong> (due ~<strong>Aug 4</strong>).</li>
-              <li><strong>NSPS OOOOa:</strong> <strong>Aug 2 – Aug 1</strong> (due ~<strong>Oct 30</strong>).</li>
+              <li><strong>NSPS Quad O-b:</strong> <strong>May 7 – May 6</strong> (due <strong>Aug 4</strong>).</li>
+              <li><strong>NSPS Quad O-a:</strong> <strong>Aug 2 – Aug 1</strong> (due <strong>Oct 30</strong>).</li>
             </ul>
           </div>
-          <div class="clk-foot"><strong>Sold / Shut-in Pads:</strong> Archived <strong>5+ years</strong> so annual reports capture pre-sale surveys.</div>
+          <div class="clk-foot"><strong>Sold / Shut-in Pads:</strong> Alerts auto-pause; 5+ yr history stays included in period CEDRI/Subpart W filings.</div>
         </div>
       </div>
     </div>
 
     <div class="split">
       <div class="card">
-        <div style="display:flex;align-items:center;gap:8px;"><span class="pill p-green">Part 2 · Built Today</span><h2>Survey Route LDAR Tracker — Where It Is &amp; How to Get to It</h2></div>
+        <div style="display:flex;align-items:center;gap:8px;"><span class="pill p-green">Part 2 · Workspace Map</span><h2>Where Everything Lives in Survey Route</h2></div>
         <table>
-          <thead><tr><th>LDAR Capability</th><th>Status</th><th>Where It Lives &amp; Exact Click Path</th></tr></thead>
+          <thead><tr><th>Capability</th><th>Status</th><th>Exact Click Path</th></tr></thead>
           <tbody>
-            <tr><td>Enter LDAR Mode</td><td><span class="pill p-green">Built</span></td><td>Top header <strong>Mode Switcher</strong> → select <strong>LDAR</strong>. Switches map, toolbar, table, and reports to LDAR.</td></tr>
-            <tr><td>Schedule &amp; Calendar</td><td><span class="pill p-green">Built</span></td><td>Toolbar <strong>Overview</strong> → <strong>Insights</strong> tab (Overdue / &lt;30d / 30–60d / &gt;60d) &amp; <strong>Calendar</strong> tab.</td></tr>
-            <tr><td>Log Field Surveys</td><td><span class="pill p-green">Built</span></td><td>Toolbar <strong>Log Survey</strong> (or click any pad → <strong>+ Log Survey</strong>). Weather, camera QA, drafts &amp; offline sync.</td></tr>
-            <tr><td>Leak Queue &amp; DOR</td><td><span class="pill p-green">Built</span></td><td>Toolbar <strong>Overview</strong> → <strong>Leaks</strong> &amp; <strong>DOR</strong> tabs (or <strong>Tag Leak</strong>). Auto-calculates strictest FAAR, repair, confirm &amp; DOR clocks.</td></tr>
-            <tr><td>Site Plans &amp; Paths</td><td><span class="pill p-green">Built</span></td><td>Click any pad → <strong>Site Plan &amp; Observation Path</strong>. Upload PDF + draw annotated OOOOb walking path PDF.</td></tr>
-            <tr><td>Cameras &amp; Certs</td><td><span class="pill p-green">Built</span></td><td>Toolbar <strong>Overview</strong> → <strong>Certifications</strong> tab. OGI cameras, Method 21, cal gas, inspector certs &amp; Daily QA.</td></tr>
-            <tr><td>CEDRI &amp; Media ZIP</td><td><span class="pill p-green">Built</span></td><td>Toolbar <strong>Reports</strong> → 1-click <strong>OOOOb / OOOOa / Subpart W</strong> `.xlsx`, 9 operational logs, bulk PDFs &amp; Media `.zip`.</td></tr>
-            <tr><td>Email Alerts</td><td><span class="pill p-green">Built</span></td><td>Automated Edge Function sends survey due (`30/14/7/1/0d`), leak clocks &amp; cert expirations; manage in <strong>Settings → Notifications</strong>.</td></tr>
-            <tr><td>Import &amp; Shut-In</td><td><span class="pill p-green">Built</span></td><td>Toolbar <strong>Import LDAR</strong> (multi-sheet pad matching). Marking a pad <strong>Shut-in</strong> or <strong>Sold</strong> auto-pauses clocks &amp; alerts.</td></tr>
-            <tr><td>State &amp; Mode Access</td><td><span class="pill p-green">Built</span></td><td><strong>Settings → Team → Invite / Access</strong>. Admins see all states &amp; modes; toggle specific states (RLS-enforced) and <strong>LDAR / SPCC Plans / Inspections</strong> per user.</td></tr>
+            <tr><td>Enter LDAR Mode</td><td><span class="pill p-green">Live</span></td><td>Top header <strong>Mode Switcher</strong> → <strong>LDAR</strong>. Switches map, table, routes &amp; reports.</td></tr>
+            <tr><td>Dual OGI + AVO Clocks</td><td><span class="pill p-green">Live</span></td><td>Click any pad → <strong>Schedule</strong> tab (or Map pin). Independent <strong>90d OGI</strong> &amp; <strong>60d AVO</strong> timers; AVO never resets OGI.</td></tr>
+            <tr><td>Schedule &amp; Calendar</td><td><span class="pill p-green">Live</span></td><td>Toolbar <strong>Overview</strong> → <strong>Insights</strong> (Overdue / &lt;30d / 30–60d / &gt;60d) &amp; <strong>Calendar</strong>.</td></tr>
+            <tr><td>Log Field Surveys</td><td><span class="pill p-green">Live</span></td><td>Toolbar <strong>Log Survey</strong>. Weather, Daily Camera QA guard, drafts &amp; offline sync.</td></tr>
+            <tr><td>Leak Queue &amp; DOR</td><td><span class="pill p-green">Live</span></td><td>Toolbar <strong>Overview</strong> → <strong>Leaks</strong> &amp; <strong>DOR</strong> tabs. Strictest FAAR, repair, verify &amp; DOR caps.</td></tr>
+            <tr><td>Site Plans &amp; Paths</td><td><span class="pill p-green">Live</span></td><td>Click any pad → <strong>Site Plan &amp; Path</strong>. Upload PDF + draw annotated Quad O-b walking path.</td></tr>
+            <tr><td>Cameras &amp; Certs</td><td><span class="pill p-green">Live</span></td><td>Toolbar <strong>Overview</strong> → <strong>Certifications</strong> tab. OGI cameras, cal gas &amp; inspector certs.</td></tr>
+            <tr><td>CEDRI, ZIP &amp; Backup</td><td><span class="pill p-green">Live</span></td><td>Toolbar <strong>Reports</strong> (1-click OOOOb / OOOOa / Subpart W <code>.xlsx</code> &amp; Media ZIP) + <strong>Settings → Data Backup</strong>.</td></tr>
+            <tr><td>Live Alerts Matrix</td><td><span class="pill p-green">Live</span></td><td><strong>Settings → Notifications</strong> → <strong>LDAR Compliance Notifications &amp; Live Coverage Matrix</strong>.</td></tr>
+            <tr><td>State &amp; Mode Access</td><td><span class="pill p-green">Live</span></td><td><strong>Settings → Team → Access</strong>. Admins see all; toggle allowed states (DB RLS) &amp; modes per user.</td></tr>
           </tbody>
         </table>
       </div>
 
-      <div class="card" style="border-color:#fde68a;">
-        <div style="display:flex;align-items:center;gap:8px;"><span class="pill p-amber">Part 3 · Gaps</span><h2>Remaining Before Jan 1</h2></div>
-        <div class="gaps">
-          <div class="gap" style="border-color:#86efac;background:#f0fdf4;">
-            <div class="gap-top"><span>✓ Access Control &amp; LDAR Gate</span><span class="pill p-green">Done</span></div>
-            Hardcoded email gate removed. Per-user <code>allowed_states</code> (DB RLS) &amp; <code>allowed_modes</code> toggles are live in <strong>Settings → Team</strong>.
-          </div>
-          <div class="gap gap-amber">
-            <div class="gap-top"><span>1. Dual OGI + AVO Timers per Pad</span><span class="pill p-amber">Partial</span></div>
-            Both OGI &amp; AVO surveys log cleanly, but each pad tracks <strong>one</strong> primary next-due date (90d OGI) instead of simultaneous 90d OGI + 60d AVO countdowns.
-          </div>
-          <div class="gap gap-amber">
-            <div class="gap-top"><span>2. LDAR in Full JSON Backup</span><span class="pill p-amber">Partial</span></div>
-            <strong>Reports</strong> already exports all Excel/CSV/Media ZIPs, but <strong>Settings → Data Backup</strong> (<code>DataBackup.tsx</code>) doesn’t yet bundle <code>ldar_*</code> tables.
-          </div>
-          <div class="gap">
-            <div class="gap-top"><span>3. 3 New Camino OK Pads</span><span class="pill p-blue">Data QA</span></div>
-            Tag <em>Bar K 1UMXH, 2UMXH</em> and confirm startup dates for <em>Roberts 3–5</em> &amp; <em>Salt Plains</em>. <em>(Monty 1XH is already shut-in &amp; paused ✓)</em>
-          </div>
+      <div class="card" style="border-color:#99f6e4;">
+        <div class="hdr">
+          <div style="display:flex;align-items:center;gap:8px;"><span class="pill p-teal">Part 3 · 11 / 11 Tracked</span><h2>All Automated LDAR Notifications (7:00 AM CST Daily — In-App + Email)</h2></div>
+          <span class="sub">Opt-in per user in <strong>Settings → Notifications</strong> · Auto-filtered by user State, Mode &amp; Team · Digest option supported</span>
+        </div>
+        <table>
+          <thead><tr><th># · Notification Rule</th><th>Status</th><th>Automated Trigger Schedule</th></tr></thead>
+          <tbody>
+            <tr><td>1. Initial 90-Day Startup Survey</td><td><span class="pill p-green">Covered</span></td><td><code>45, 30, 14, 7, 3, 1, 0d</code> before 90d startup deadline + <code>1d</code> &amp; weekly overdue (auto-starts from IP/startup date)</td></tr>
+            <tr><td>2. Routine OGI &amp; Sub-Facilities</td><td><span class="pill p-green">Covered</span></td><td><code>30, 14, 7, 1, 0d</code> before pad OGI/Method 21 due date (<code>14, 7, 3, 1, 0d</code> sub-facilities) + <code>1d</code> &amp; weekly overdue</td></tr>
+            <tr><td>3. 60d / 30d AVO Walk-Around</td><td><span class="pill p-green">Covered</span></td><td><code>14, 7, 3, 1, 0d</code> before independent AVO due date + <code>1d</code> &amp; weekly overdue</td></tr>
+            <tr><td>4. Leak — First Attempt (FAAR)</td><td><span class="pill p-green">Covered</span></td><td><code>5, 3, 1, 0d</code> before FAAR deadline (5d TX/CO/NM · 15d OOOOb/OK/WY · 30d OOOOa) + <strong>daily</strong> while overdue</td></tr>
+            <tr><td>5. Leak — Final Repair</td><td><span class="pill p-green">Covered</span></td><td><code>7, 5, 3, 1, 0d</code> before final repair deadline (15d TX/NM · 30d Federal/OK) + daily (first 3d) &amp; weekly overdue</td></tr>
+            <tr><td>6. Leak — Repair Verification</td><td><span class="pill p-green">Covered</span></td><td><code>5, 3, 1, 0d</code> before 15d/30d re-monitor confirmation deadline + daily (first 3d) &amp; weekly overdue</td></tr>
+            <tr><td>7. DOR Sign-Off &amp; Shutdown</td><td><span class="pill p-green">Covered</span></td><td>Pending admin sign-off: <code>7, 5, 3, 1, 0d</code> + daily overdue · Approved shutdown cap: <code>30, 14, 7, 1, 0d</code></td></tr>
+            <tr><td>8. Quad O-b Site Plan &amp; Path</td><td><span class="pill p-green">Covered</span></td><td><code>30, 14, 7, 1, 0d</code> ahead of initial due date + bi-weekly until Site Plan &amp; Walking Path are on file</td></tr>
+            <tr><td>9. Daily OGI Camera QA Check</td><td><span class="pill p-green">Covered</span></td><td>Days <code>0, 1, 3, 7</code> if a completed OGI / Appendix K survey was saved without Daily Camera QA verified</td></tr>
+            <tr><td>10. Cameras, Cal Gas &amp; Certs</td><td><span class="pill p-green">Covered</span></td><td><code>30, 14, 7, 1, 0d</code> before equipment/certification expiration + <code>1d</code> &amp; weekly expired</td></tr>
+            <tr><td>11. Annual EPA CEDRI / GHG</td><td><span class="pill p-green">Covered</span></td><td><code>60, 30, 14, 7, 3, 1, 0d</code> before <strong>Mar 31</strong> (Subpart W), <strong>Aug 4</strong> (Quad O-b CEDRI) &amp; <strong>Oct 30</strong> (Quad O-a CEDRI)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:8px;"><span class="pill p-green">Part 4 · Jan 1 Readiness</span><h2>Pre-Launch Engineering &amp; Camino Account Status</h2></div>
+      <div class="ready-strip">
+        <div class="ready-box">
+          <div class="ready-top"><span>✓ Per-User State &amp; Mode Access</span><span class="pill p-green">Done</span></div>
+          DB RLS state filtering + per-user LDAR / SPCC mode switches live in <strong>Settings → Team</strong> &amp; enforced in daily emails.
+        </div>
+        <div class="ready-box">
+          <div class="ready-top"><span>✓ Dual 90d OGI + 60d AVO Clocks</span><span class="pill p-green">Done</span></div>
+          Independent Postgres &amp; UI timers live; logging a 60d AVO walk-around never resets a pad’s 90d OGI camera deadline.
+        </div>
+        <div class="ready-box">
+          <div class="ready-top"><span>✓ Full JSON + LDAR Backup</span><span class="pill p-green">Done</span></div>
+          <strong>Settings → Data Backup</strong> now exports &amp; restores all <code>ldar_surveys</code>, <code>ldar_leaks</code> &amp; <code>ldar_equipment_certifications</code>.
+        </div>
+        <div class="ready-box">
+          <div class="ready-top"><span>✓ Camino OK Pads Verified</span><span class="pill p-green">Done</span></div>
+          <em>Salt Plains</em> (due Jan 1) &amp; <em>Roberts 3–5</em> (due Feb 8) auto-scheduled from IP dates; <em>Bar K 1–2</em> staged pre-IP; <em>Monty 1XH</em> shut-in &amp; paused.
         </div>
       </div>
     </div>

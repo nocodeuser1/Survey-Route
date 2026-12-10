@@ -5360,12 +5360,24 @@ function App() {
                         setAiOpenedHub({ hub: 'ldar_overview', tab: 'certifications' });
                         return;
                       }
+                      if (ldarAlertType === 'ldar_annual_report_due' && canAccessLdarMode) {
+                        setAiOpenedHub({ hub: 'ldar_reports' });
+                        return;
+                      }
                       const fac = facilities.find(f => f.id === facilityId);
                       if (!fac) return;
                       if (notification?.metadata?.category === 'ldar' && canAccessLdarMode) {
+                        const targetTab =
+                          ldarAlertType?.includes('leak') || ldarAlertType === 'ldar_dor_pending'
+                            ? 'leaks'
+                            : ldarAlertType === 'ldar_site_plan_needed'
+                              ? 'site_plan'
+                              : ldarAlertType === 'ldar_daily_qa_missing'
+                                ? 'surveys'
+                                : 'schedule';
                         setAiOpenedLdarFacility({
                           facility: fac,
-                          tab: ldarAlertType?.includes('leak') ? 'leaks' : 'schedule',
+                          tab: targetTab,
                         });
                       } else if (notification?.notification_type?.startsWith('spcc_')) {
                         setAiOpenedSpccPlanFacility(fac);
@@ -6585,6 +6597,9 @@ function App() {
                         <NotificationSettings
                           userId={user?.authUserId || user?.id || ''}
                           accountId={currentAccount.id}
+                          facilities={facilities}
+                          onOpenLdarFacility={(fac, tab) => setAiOpenedLdarFacility({ facility: fac, tab })}
+                          onOpenLdarHub={(hub, tab) => setAiOpenedHub({ hub, tab })}
                         />
                       ),
                     },

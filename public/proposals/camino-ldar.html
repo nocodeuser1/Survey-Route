@@ -236,6 +236,127 @@
     .t-date { font-size: 11.5px; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: 0.04em; }
     .t-title { font-size: 14px; font-weight: 700; margin-top: 3px; }
 
+    /* Interactive Compliance & Notification Lifecycle Timeline */
+    .alert-tl-wrap { position: relative; margin-bottom: 18px; }
+    .alert-tl-rail {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(128px, 1fr));
+      gap: 9px;
+      overflow-x: auto;
+      padding: 4px 2px 8px;
+    }
+    .alert-tl-node {
+      position: relative;
+      border: 1.5px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 14px;
+      padding: 12px 11px;
+      cursor: pointer;
+      text-align: left;
+      font: inherit;
+      color: inherit;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      transition: transform 150ms ease, border-color 150ms ease, background 150ms ease, box-shadow 150ms ease;
+    }
+    .alert-tl-node:hover { border-color: var(--brand); transform: translateY(-2px); }
+    .alert-tl-node.active {
+      border-color: var(--brand);
+      background: var(--brand-soft);
+      box-shadow: 0 0 0 2.5px var(--brand-ring);
+    }
+    .alert-tl-step {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      font-size: 10.5px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--brand);
+    }
+    .alert-tl-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--brand);
+      flex-shrink: 0;
+    }
+    .alert-tl-node.tone-emerald .alert-tl-step { color: var(--emerald); }
+    .alert-tl-node.tone-emerald .alert-tl-dot { background: var(--emerald); }
+    .alert-tl-node.tone-amber .alert-tl-step { color: var(--amber); }
+    .alert-tl-node.tone-amber .alert-tl-dot { background: var(--amber); }
+    .alert-tl-node.tone-violet .alert-tl-step { color: var(--violet); }
+    .alert-tl-node.tone-violet .alert-tl-dot { background: var(--violet); }
+    .alert-tl-name { font-size: 12.8px; font-weight: 700; line-height: 1.25; color: var(--text); }
+    .alert-tl-sub { font-size: 11px; color: var(--muted); line-height: 1.3; }
+
+    .alert-preview-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 18px;
+      align-items: stretch;
+    }
+    .trigger-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .trigger-chip {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+    .trigger-chip.urgent {
+      background: var(--amber-soft);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+    .email-mock {
+      border-radius: 16px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      overflow: hidden;
+      box-shadow: var(--shadow-md);
+      display: flex;
+      flex-direction: column;
+    }
+    .email-mock-top {
+      background: #0f172a;
+      color: #ffffff;
+      padding: 13px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+    .email-mock-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 11px; flex: 1; }
+    .email-mock-rows {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px 14px;
+      display: grid;
+      gap: 7px;
+      font-size: 12.5px;
+    }
+    .email-mock-row { display: flex; justify-content: space-between; gap: 12px; }
+    .email-mock-cta {
+      margin-top: auto;
+      text-align: center;
+      padding: 10px 14px;
+      border-radius: 9px;
+      background: #0d9488;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+
     /* Visual Bar Chart */
     .bar-chart { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; align-items: end; height: 148px; padding-top: 18px; }
     .bar-col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
@@ -257,7 +378,7 @@
     .dock-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); padding: 0 4px; white-space: nowrap; }
 
     @media (max-width: 1024px) {
-      .hero, .pricing-grid { grid-template-columns: 1fr; }
+      .hero, .pricing-grid, .alert-preview-grid { grid-template-columns: 1fr; }
       .canvas-grid, .timeline-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
@@ -396,8 +517,9 @@
             Live Oklahoma facility counts, partial history preview, Camino export onboarding plan, multi-state coverage, annual PO fee structure, and IT data-control terms for Camino Natural Resources.
           </p>
           <div class="hero-cta-row">
-            <button class="btn btn-primary" onclick="openSection(3)">Pricing Calculator</button>
-            <button class="btn" onclick="openSection(4)">IT &amp; Exit Protection</button>
+            <button class="btn btn-primary" onclick="openSection(3)">Interactive Alert Timeline</button>
+            <button class="btn" onclick="openSection(4)">Pricing Calculator</button>
+            <button class="btn" onclick="openSection(5)">IT &amp; Exit Protection</button>
             <span class="kbd-hint">Click any card to zoom · <kbd>←</kbd> <kbd>→</kbd> walk through · <kbd>Esc</kbd> full view</span>
           </div>
         </div>
@@ -482,8 +604,36 @@
           </div>
         </article>
 
-        <!-- Card 3 -->
-        <article class="board-card" onclick="openSection(3)">
+        <!-- Card 3: Interactive Compliance & Alert Timeline (Full-Width Featured Card) -->
+        <article class="board-card" onclick="openSection(3)" style="grid-column: 1 / -1; min-height: auto;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;">
+            <div>
+              <div class="board-card-head" style="justify-content:flex-start;gap:10px;">
+                <span class="step-badge">Automated Compliance Timeline · 11 / 11 Rules Active</span>
+                <span class="chip emerald" style="font-size:11px;padding:2px 8px;">Interactive Preview</span>
+              </div>
+              <h2 style="margin-top:7px;">Every LDAR Deadline &amp; Automated Notification — From Initial Production Date to Annual EPA Filings</h2>
+              <p class="card-desc">Click any point in a facility’s lifecycle to inspect exact reminder schedules and preview the actual Survey Route alert Camino’s team receives.</p>
+            </div>
+            <span class="zoom-pill" style="align-self:center;font-size:13px;font-weight:700;color:var(--brand);">Explore Interactive Timeline →</span>
+          </div>
+          <div class="mini-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:600;">
+            <span class="chip brand">Day 0: IP Date &amp; Site Plan</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip brand">Day 90: First Camera Survey</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip emerald">Every 60d: Visual/Audio Check</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip emerald">Every 90 / 180d: Camera + Daily QA</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip amber">Leak Found: 15d → 30d → 15d</span>
+            <span style="color:var(--muted)">→</span>
+            <span class="chip violet">Annual EPA CEDRI &amp; Subpart W</span>
+          </div>
+        </article>
+
+        <!-- Card 4 -->
+        <article class="board-card" onclick="openSection(4)">
           <div>
             <div class="board-card-head"><span class="step-badge">Annual Pricing</span><span class="zoom-pill">Calculator →</span></div>
             <h2>Transparent Tiered Annual Fee</h2>
@@ -498,8 +648,8 @@
           </div>
         </article>
 
-        <!-- Card 4 -->
-        <article class="board-card" onclick="openSection(4)">
+        <!-- Card 5 -->
+        <article class="board-card" onclick="openSection(5)">
           <div>
             <div class="board-card-head"><span class="step-badge">IT &amp; Data Control</span><span class="zoom-pill">Flowchart →</span></div>
             <h2>100% Ownership &amp; Exit Protection</h2>
@@ -514,8 +664,8 @@
           </div>
         </article>
 
-        <!-- Card 5 -->
-        <article class="board-card" onclick="openSection(5)">
+        <!-- Card 6 -->
+        <article class="board-card" onclick="openSection(6)">
           <div>
             <div class="board-card-head"><span class="step-badge">Go-Live Schedule</span><span class="zoom-pill">Timeline →</span></div>
             <h2>3-Week Path to January 1, 2027</h2>
@@ -791,8 +941,87 @@
           </div>
         </div>
 
-        <!-- SLIDE 3: INTERACTIVE PRICING CALCULATOR -->
+        <!-- SLIDE 3: INTERACTIVE COMPLIANCE & NOTIFICATION TIMELINE -->
         <div class="slide view-hidden" data-slide="3">
+          <div class="detail-header">
+            <div>
+              <span class="step-badge">Automated Compliance Alerts · Interactive Lifecycle Timeline</span>
+              <h2>What Happens From Initial Production Date Through Annual EPA Filings</h2>
+              <p>Click any milestone on the timeline below to see what triggers at that stage, how many days ahead reminders go out, and an exact preview of the notification Camino receives.</p>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <span class="chip emerald">7:00 AM Central Daily Check</span>
+              <span class="chip brand">State &amp; Feature Filtered</span>
+            </div>
+          </div>
+          <div class="detail-body">
+            <!-- 7-Stage Interactive Horizontal Lifecycle Timeline -->
+            <div class="alert-tl-wrap">
+              <div class="alert-tl-rail" id="alert-tl-rail" role="tablist" aria-label="LDAR Compliance Notification Timeline">
+                <button type="button" class="alert-tl-node active" onclick="selectAlertStage(0, this)">
+                  <div class="alert-tl-step"><span>Day 0 · IP Date</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">1. Well Startup &amp; Site Plan</div>
+                  <div class="alert-tl-sub">Quad O-b Site Plan &amp; Walking Path</div>
+                </button>
+                <button type="button" class="alert-tl-node" onclick="selectAlertStage(1, this)">
+                  <div class="alert-tl-step"><span>Within 90 Days</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">2. First Startup Survey</div>
+                  <div class="alert-tl-sub">90 days after Initial Production</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-emerald" onclick="selectAlertStage(2, this)">
+                  <div class="alert-tl-step"><span>Every 60 Days</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">3. Visual &amp; Audio Walk-Around</div>
+                  <div class="alert-tl-sub">Independent 60-day AVO clock</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-emerald" onclick="selectAlertStage(3, this)">
+                  <div class="alert-tl-step"><span>Every 90 / 180d</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">4. Routine Camera + Daily QA</div>
+                  <div class="alert-tl-sub">OGI survey &amp; daily camera check</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-amber" onclick="selectAlertStage(4, this)">
+                  <div class="alert-tl-step"><span>If Leak Found</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">5. 15d → 30d → 15d Repair</div>
+                  <div class="alert-tl-sub">First try, fix, re-check &amp; DOR</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-amber" onclick="selectAlertStage(5, this)">
+                  <div class="alert-tl-step"><span>30 Days Ahead</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">6. Camera &amp; Inspector Certs</div>
+                  <div class="alert-tl-sub">Cameras, cal gas &amp; training</div>
+                </button>
+                <button type="button" class="alert-tl-node tone-violet" onclick="selectAlertStage(6, this)">
+                  <div class="alert-tl-step"><span>Annual Filings</span><span class="alert-tl-dot"></span></div>
+                  <div class="alert-tl-name">7. EPA CEDRI &amp; Subpart W</div>
+                  <div class="alert-tl-sub">Mar 31 · Aug 4 · Oct 30</div>
+                </button>
+              </div>
+            </div>
+
+            <!-- Interactive 2-Column Breakdown + Authentic Live Notification Preview -->
+            <div class="alert-preview-grid" id="alert-stage-detail"></div>
+
+            <!-- Bottom Guardrails Strip -->
+            <div class="grid-3" style="margin-top:16px;">
+              <div class="subcard" style="padding:14px 16px;">
+                <span class="chip brand" style="margin-bottom:6px;">No Inbox Overload</span>
+                <h3>Opt-In + Single Daily Digest</h3>
+                <p style="font-size:12.5px;">Each user chooses in-app bell alerts, individual emails, or <strong>one consolidated morning summary email</strong>.</p>
+              </div>
+              <div class="subcard" style="padding:14px 16px;">
+                <span class="chip emerald" style="margin-bottom:6px;">Right Person, Right State</span>
+                <h3>Automatic State &amp; Role Filtering</h3>
+                <p style="font-size:12.5px;">Users restricted to one state or one team only receive alerts for their assigned pads—never another basin’s sites.</p>
+              </div>
+              <div class="subcard" style="padding:14px 16px;">
+                <span class="chip violet" style="margin-bottom:6px;">Zero False Alarms</span>
+                <h3>Shut-In &amp; Sold Pads Auto-Pause</h3>
+                <p style="font-size:12.5px;">Marking a pad <strong>Shut-In</strong> (like <em>Monty 1XH</em>) or <strong>Sold</strong> pauses routine alerts immediately while preserving audit history.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SLIDE 4: INTERACTIVE PRICING CALCULATOR -->
+        <div class="slide view-hidden" data-slide="4">
           <div class="detail-header">
             <div>
               <span class="step-badge">Annual Investment · Interactive Calculator</span>
@@ -879,8 +1108,8 @@
           </div>
         </div>
 
-        <!-- SLIDE 4: IT & DATA CONTROL (Visual Exit Decision Flowchart) -->
-        <div class="slide view-hidden" data-slide="4">
+        <!-- SLIDE 5: IT & DATA CONTROL (Visual Exit Decision Flowchart) -->
+        <div class="slide view-hidden" data-slide="5">
           <div class="detail-header">
             <div>
               <span class="step-badge">IT &amp; Data Control · Zero Lock-In</span>
@@ -977,8 +1206,8 @@
           </div>
         </div>
 
-        <!-- SLIDE 5: GO-LIVE SCHEDULE & TODAY'S CALL CHECKLIST -->
-        <div class="slide view-hidden" data-slide="5">
+        <!-- SLIDE 6: GO-LIVE SCHEDULE & TODAY'S CALL CHECKLIST -->
+        <div class="slide view-hidden" data-slide="6">
           <div class="detail-header">
             <div>
               <span class="step-badge">Go-Live Schedule · January 1, 2027</span>
@@ -1044,9 +1273,188 @@
       { id: 0, short: 'How It Works' },
       { id: 1, short: 'Live Data Snapshot' },
       { id: 2, short: 'Compliance Engine' },
-      { id: 3, short: 'Annual Pricing' },
-      { id: 4, short: 'IT & Data Control' },
-      { id: 5, short: 'Jan 1 Schedule' },
+      { id: 3, short: 'Alert Timeline' },
+      { id: 4, short: 'Annual Pricing' },
+      { id: 5, short: 'IT & Data Control' },
+      { id: 6, short: 'Jan 1 Schedule' },
+    ];
+
+    const ALERT_TIMELINE_STAGES = [
+      {
+        badge: 'Day 0 · Initial Production (IP) Date',
+        title: 'New Well Comes Online → Quad O-b Site Plan & Observation Path',
+        rule: 'EPA 40 CFR 60.5397b(b)–(d) · Applies to well pads built or modified after December 6, 2022',
+        plainExplain: 'As soon as an Initial Production (IP) Date is entered on a new well pad, Survey Route automatically flags that pad for its required Quad O-b Fugitive Emissions Site Plan and Observation Walking Path PDF—and starts the 90-day initial survey countdown without anyone having to set a timer manually.',
+        triggers: ['30 days before initial due', '14 days before', '7 days before', '1 day before', 'Due day', 'Every 14 days until uploaded'],
+        bullets: [
+          'Pulls existing site diagrams straight from your SPCC plan so you never draw from scratch',
+          'Generates the numbered Quad O-b Observation Walking Path PDF inside Survey Route',
+          'Alerts stop automatically the moment the Site Plan and Walking Path are marked complete'
+        ],
+        emailBadge: 'Quad O-b Site Plan Needed',
+        emailBadgeBg: '#fef3c7',
+        emailBadgeColor: '#92400e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'Missing Quad O-b LDAR Site Plan & Observation Path — Salt Plains 1WXH; Gloss Mountain 1MXH',
+        emailBody: 'Salt Plains 1WXH; Gloss Mountain 1MXH (Initial Production Date: Oct 3, 2026) is subject to EPA NSPS Quad O-b and requires a completed LDAR Site Plan and Observation Walking Path ahead of its Jan 1, 2027 initial survey.',
+        emailRows: [
+          ['Facility', 'Salt Plains 1WXH; Gloss Mountain 1MXH'],
+          ['State & Rule', 'OK · EPA 40 CFR 60.5397b(b)–(d)'],
+          ['Initial Production (IP) Date', 'Oct 3, 2026'],
+          ['Action Needed', 'Upload Site Plan & Walking Path PDF']
+        ],
+        emailCta: 'Open Facility Site Plan & Path Tab →'
+      },
+      {
+        badge: 'Within 90 Days of Initial Production Date',
+        title: 'First 90-Day Startup Leak Survey (Optical Gas Imaging Camera)',
+        rule: 'EPA 40 CFR 60.5397b(f)(1) · Initial monitoring within 90 days of startup of production',
+        plainExplain: 'Under federal Quad O-b rules, every new or modified well pad must receive its first Optical Gas Imaging (OGI) camera leak survey within 90 days of its Initial Production (IP) Date. Survey Route calculates that exact 90-day deadline automatically and sends early reminders starting 45 days out.',
+        triggers: ['45 days before', '30 days before', '14 days before', '7 days before', '3 days before', '1 day before', 'Day 90 due date', 'Weekly if overdue'],
+        bullets: [
+          'Live Camino examples already scheduled: Salt Plains (Oct 3 IP → due Jan 1, 2027) and Roberts 3–5 (Nov 10 IP → due Feb 8, 2027)',
+          'Bar K 1UMXH, 2UMXH will start its 90-day clock automatically once first production is entered',
+          'Completing the initial survey automatically launches both the 90-day camera clock and 60-day walk-around clock'
+        ],
+        emailBadge: 'Initial 90-Day Startup Survey',
+        emailBadgeBg: '#ccfbf1',
+        emailBadgeColor: '#0f766e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'Initial 90-Day Startup Survey (14 days remaining) — Salt Plains 1WXH; Gloss Mountain 1MXH',
+        emailBody: 'New facility Salt Plains 1WXH; Gloss Mountain 1MXH (startup Oct 3, 2026) requires its initial 90-day Optical Gas Imaging (OGI) leak survey by Jan 1, 2027 under EPA NSPS Quad O-b.',
+        emailRows: [
+          ['Facility', 'Salt Plains 1WXH; Gloss Mountain 1MXH'],
+          ['Requirement', 'Initial 90-Day Startup Survey (OGI)'],
+          ['Hard Due Date', 'Jan 1, 2027'],
+          ['Countdown', '14 days remaining']
+        ],
+        emailCta: 'Open Pad Schedule & Route Planner →'
+      },
+      {
+        badge: 'Every 60 Days · Independent Walk-Around Clock',
+        title: 'Bi-Monthly Audio, Visual, and Olfactory (AVO) Walk-Around Inspection',
+        rule: 'EPA 40 CFR 60.5397b(g)(1)(iv) · Every 60 days on Quad O-b pads (30 days in New Mexico OCD)',
+        plainExplain: 'Quad O-b well sites with major production equipment require an Audio, Visual, and Olfactory (AVO) walk-around—checking thief hatches, tank seals, and fittings—every 60 days. Survey Route runs this 60-day timer completely separate from your 90-day camera timer so logging a walk-around never hides an upcoming camera deadline.',
+        triggers: ['14 days before', '7 days before', '3 days before', '1 day before', 'Day 60 due date', '1 day & weekly if overdue'],
+        bullets: [
+          'Separate database clock prevents a 60-day walk-around from accidentally resetting a 90-day camera due date',
+          'Full-pad Optical Gas Imaging camera visits automatically satisfy that window’s walk-around check',
+          'Supports 30-day monthly walk-arounds automatically if Camino activates New Mexico or Colorado pads'
+        ],
+        emailBadge: '60-Day AVO Walk-Around Due',
+        emailBadgeBg: '#ccfbf1',
+        emailBadgeColor: '#0f766e',
+        emailCtaColor: '#0d9488',
+        emailSubject: '60-Day AVO Walk-Around Reminder (7 days remaining) — Bennett 1MXH, 2WXH',
+        emailBody: 'The bi-monthly Audio, Visual, and Olfactory (AVO) walk-around inspection (thief hatches, tank seals, and audible/visual check) for Bennett 1MXH, 2WXH is due on Jan 23, 2027.',
+        emailRows: [
+          ['Facility', 'Bennett 1MXH, 2WXH'],
+          ['Inspection Type', '60-Day Bi-Monthly AVO Walk-Around'],
+          ['Walk-Around Due Date', 'Jan 23, 2027 (7 days remaining)'],
+          ['90-Day Camera Clock', 'Tracked Separately (Untouched)']
+        ],
+        emailCta: 'Log Walk-Around Inspection →'
+      },
+      {
+        badge: 'Every 90 or 180 Days + Daily Camera QA',
+        title: 'Routine Optical Gas Imaging (OGI) Camera Surveys & Daily Camera Verification',
+        rule: 'Quad O-b (Every 90 Days, min 60d apart) · Quad O-a (Every 180 Days) · Appendix K Daily QA',
+        plainExplain: 'Tracks every quarterly (90-day) Quad O-b pad, semi-annual (180-day) Quad O-a pad, and any split sub-facility equipment schedules (such as monthly compressors). Also alerts immediately if an Optical Gas Imaging survey is saved without verifying the mandatory Daily Camera Quality Assurance check.',
+        triggers: ['30 days before', '14 days before', '7 days before', '1 day before', 'Due day', 'Same-day alert if Daily Camera QA unchecked'],
+        bullets: [
+          'Built-in spacing guard warns inspectors if a routine survey is started before the earliest allowed compliance window',
+          'Auto-captures local GPS temperature, wind speed, gusts, and sky conditions on every field log',
+          'Flags any unverified Daily Camera QA check on Days 0, 1, 3, and 7 so audit logs stay spotless'
+        ],
+        emailBadge: 'LDAR OGI Survey Due',
+        emailBadgeBg: '#ccfbf1',
+        emailBadgeColor: '#0f766e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'LDAR OGI Survey Reminder (14 days remaining) — Cowboys 1WXH | Pokes 1MXH',
+        emailBody: 'The scheduled quarterly Optical Gas Imaging (OGI) camera survey for Cowboys 1WXH | Pokes 1MXH is due on Jan 14, 2027 (14 days remaining).',
+        emailRows: [
+          ['Facility', 'Cowboys 1WXH | Pokes 1MXH'],
+          ['Monitoring Cadence', 'Quarterly OGI Camera (90-Day)'],
+          ['Compliance Window', 'Open Now → Hard Due Jan 14, 2027'],
+          ['Daily Camera QA Guard', 'Active on Field Sign-Off']
+        ],
+        emailCta: 'Open LDAR Schedule & Build Route →'
+      },
+      {
+        badge: 'When a Leak Is Found · 3 Linked Repair Clocks',
+        title: 'First Attempt (15d) → Final Repair (30d) → Verification Re-Check (15d) & Delay of Repair',
+        rule: 'EPA 40 CFR 60.5397b(h) & State Rules · Strictest applicable rule governs automatically',
+        plainExplain: 'The moment a leak is tagged in the field, Survey Route calculates 3 linked deadlines using the strictest rule on that pad: First Attempt at Repair (15 days in OK / 5 days in TX, CO, NM), Final Repair (30 days / 15 days), and Re-Monitor Verification (15 days after repair)—plus Delay of Repair admin approval and shutdown alerts.',
+        triggers: ['7 days before', '5 days before', '3 days before', '1 day before', 'Deadline day', 'Daily alerts if First Attempt or DOR Sign-Off overdue'],
+        bullets: [
+          'Stores optical photo, infrared photo, and infrared video right on the component leak tag',
+          'Alerts administrators before the 30-day repair deadline if a Delay of Repair request is waiting for sign-off',
+          'Tracks Delay of Repair extended deadlines to the next planned shutdown or 2-year federal maximum'
+        ],
+        emailBadge: 'LDAR Leak Repair Deadline',
+        emailBadgeBg: '#fef3c7',
+        emailBadgeColor: '#92400e',
+        emailCtaColor: '#d97706',
+        emailSubject: 'First Attempt at Repair (3 days remaining): Leak TAG-104 at Rhonda 1MXH',
+        emailBody: 'Leak TAG-104 (Thief Hatch / Tank Vent · Oil Tank #2) at Rhonda 1MXH requires a documented First Attempt at Repair by Jan 29, 2027 (3 days remaining).',
+        emailRows: [
+          ['Facility & Component', 'Rhonda 1MXH · Thief Hatch (TAG-104)'],
+          ['Governing Rule', 'EPA NSPS OOOOb + OK OAC 252:100'],
+          ['Current Milestone', 'First Attempt at Repair (15-Day Rule)'],
+          ['Hard Deadline', 'Jan 29, 2027 (3 days remaining)']
+        ],
+        emailCta: 'Log Repair Attempt or Request DOR →'
+      },
+      {
+        badge: '30 Days Before Expiration · Equipment & Training',
+        title: 'Optical Gas Imaging Cameras, Calibration Gas & Inspector Certifications',
+        rule: 'EPA 40 CFR 60.5397b / Method 21 · Prevents invalidated surveys from expired gear or certs',
+        plainExplain: 'Tracks calibration and certification expiration dates for FLIR Optical Gas Imaging cameras, Method 21 analyzers, calibration gas cylinders, and individual field inspector certifications—sending advance alerts a full month before anything expires.',
+        triggers: ['30 days before', '14 days before', '7 days before', '1 day before', 'Expiration day', '1 day & weekly if expired'],
+        bullets: [
+          'Centralized equipment & inspector certification register inside LDAR Overview → Certifications',
+          'Pre-populates verified camera serial numbers and operating envelopes into daily field logs',
+          'Exports a complete Equipment & QA Audit Log in 1 click during agency inspections'
+        ],
+        emailBadge: 'LDAR Certification Expiring',
+        emailBadgeBg: '#fef3c7',
+        emailBadgeColor: '#92400e',
+        emailCtaColor: '#0d9488',
+        emailSubject: 'LDAR Equipment/Cert Expiring (14 days remaining): FLIR GF320 #SN-44810',
+        emailBody: 'Optical Gas Imaging Camera FLIR GF320 #SN-44810 (assigned to Field Team 1) expires on Mar 15, 2027 (14 days remaining).',
+        emailRows: [
+          ['Equipment / Credential', 'FLIR GF320 #SN-44810'],
+          ['Category', 'Optical Gas Imaging Camera Calibration'],
+          ['Expiration Date', 'Mar 15, 2027'],
+          ['Status', '14 days remaining']
+        ],
+        emailCta: 'Open Certifications Register →'
+      },
+      {
+        badge: 'Annual EPA Filings · 60-Day Advance Countdown',
+        title: 'Annual EPA Subpart W (Mar 31), Quad O-b CEDRI (Aug 4) & Quad O-a CEDRI (Oct 30)',
+        rule: '40 CFR 98.236 (Mar 31) · 40 CFR 60.5420b (Aug 4) · 40 CFR 60.5420a (Oct 30)',
+        plainExplain: 'Sends 60-day advance filing countdowns ahead of all 3 annual federal reporting deadlines. One click in LDAR Reports builds your pre-formatted multi-sheet Excel workbooks—automatically including any surveys conducted on pads before they were sold during that reporting period.',
+        triggers: ['60 days before', '30 days before', '14 days before', '7 days before', '3 days before', '1 day before', 'Filing deadline day'],
+        bullets: [
+          'March 31: EPA Subpart W Greenhouse Gas Calendar-Year Fugitive Emissions Report (Jan 1 – Dec 31)',
+          'August 4: EPA NSPS Quad O-b Annual CEDRI Report (90 days after May 7 – May 6 compliance period)',
+          'October 30: EPA NSPS Quad O-a Annual CEDRI Report (90 days after Aug 2 – Aug 1 compliance period)'
+        ],
+        emailBadge: 'EPA Annual Filing Reminder',
+        emailBadgeBg: '#dbeafe',
+        emailBadgeColor: '#1e40af',
+        emailCtaColor: '#2563eb',
+        emailSubject: 'EPA NSPS OOOOb Annual CEDRI Report Due Aug 4, 2027 (30 days remaining)',
+        emailBody: 'EPA NSPS Quad O-b Annual CEDRI Report covering May 7, 2026 – May 6, 2027 (15 applicable Camino facilities) is due via EPA CDX / CEDRI on Aug 4, 2027. Export the pre-formatted workbook from LDAR Reports.',
+        emailRows: [
+          ['Annual Filing', 'EPA NSPS Quad O-b Annual CEDRI Report'],
+          ['Portal & Citation', 'EPA CDX / CEDRI (40 CFR 60.5420b)'],
+          ['Compliance Period', 'May 7, 2026 – May 6, 2027'],
+          ['Filing Deadline', 'Aug 4, 2027 (30 days remaining)']
+        ],
+        emailCta: 'Download CEDRI .xlsx Workbook →'
+      }
     ];
 
     const HISTORY_DATA = [
@@ -1082,7 +1490,7 @@
 
     const REMINDERS = [
       { id: 'r1', clientVisible: true, tag: 'Data Rule', title: 'Client-Supplied Exports Only (Out-of-State Data)', desc: 'If Camino adds WY/TX/CO/NM sites, Camino staff exports & emails standard .xlsx/.csv files directly from their own records (no third-party portal access by contractor).' },
-      { id: 'r2', clientVisible: false, tag: 'App Prep', title: 'Wire ldar_* Tables Into Full-Account Backup (DataBackup.tsx)', desc: 'Add ldar_surveys, ldar_leaks, ldar_equipment_certifications & LDAR media to DataBackup.tsx before Jan 1 so 1-click JSON/ZIP full-account archive matches Contract §6.2.' },
+      { id: 'r2', clientVisible: false, tag: 'App Prep', title: 'Dual OGI/AVO Clocks, 11 Automated Alerts & Full LDAR Backup Live', desc: 'Independent 90d OGI + 60d AVO timers, all 11 daily compliance notifications, and full ldar_* JSON/ZIP backup in DataBackup.tsx are built and deployed.' },
       { id: 'r3', clientVisible: false, tag: 'Internal Legal', title: 'Sign BEAR DATA LLC ↔ Baber Platform Agreement', desc: 'Execute Software Platform Authorization Agreement (Scott Baber, Sheila Baber, Israel Hindman) alongside Camino contract.' },
       { id: 'r4', clientVisible: true, tag: 'Camino PO', title: 'Confirm Final 2027 Active Site Count & Execute Agreement / PO', desc: 'Confirm 25 OK sites + any active non-OK pads, finalize contract signature, and issue 2027 Annual PO.' },
       { id: 'r5', clientVisible: true, tag: 'Data Import', title: 'Load Camino-Exported Full History & Confirm New Pad Dates', desc: 'Import full exported survey/leak history from Camino; verify Bar K 1UMXH / 2UMXH first-production date once online (Salt Plains & Roberts 3–5 already tracking 90-day clocks; Monty 1XH shut-in).' },
@@ -1137,6 +1545,7 @@
     let extraBasins = 0;
     let offerMode = 'contractor';
     let activeMilestoneIdx = 0;
+    let activeAlertStageIdx = 0;
 
     function init() {
       // Build dock dots
@@ -1168,6 +1577,7 @@
       }).join('');
 
       selectReg('oooob', document.querySelector('#reg-pills .reg-pill'));
+      selectAlertStage(0, document.querySelector('#alert-tl-rail .alert-tl-node'));
       selectMilestone(0, document.querySelector('.timeline-track .t-node'));
       updatePricing();
       renderChecklists();
@@ -1185,7 +1595,7 @@
           if (currentSlide === null) openSection(SLIDE_META.length - 1);
           else if (currentSlide > 0) stepSlide(-1);
           else showOverview();
-        } else if (e.key >= '1' && e.key <= '6') openSection(parseInt(e.key, 10) - 1);
+        } else if (e.key >= '1' && e.key <= '7') openSection(parseInt(e.key, 10) - 1);
       });
     }
 
@@ -1388,6 +1798,54 @@
       document.getElementById('exit-optionB').classList.toggle('view-hidden', opt !== 'optionB');
     }
 
+    function selectAlertStage(idx, btn) {
+      const safeIdx = Math.max(0, Math.min(ALERT_TIMELINE_STAGES.length - 1, idx));
+      activeAlertStageIdx = safeIdx;
+      const nodes = document.querySelectorAll('#alert-tl-rail .alert-tl-node');
+      nodes.forEach((n, i) => n.classList.toggle('active', i === safeIdx));
+      if (btn) btn.classList.add('active');
+      const st = ALERT_TIMELINE_STAGES[safeIdx];
+      const box = document.getElementById('alert-stage-detail');
+      if (!box || !st) return;
+      box.innerHTML = `
+        <div class="subcard" style="display:flex;flex-direction:column;justify-content:space-between;gap:14px;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <span class="chip brand">${st.badge}</span>
+              <span style="font-size:11.5px;font-weight:600;color:var(--muted);">${st.rule}</span>
+            </div>
+            <h3 style="font-size:17px;margin-bottom:8px;">${st.title}</h3>
+            <p style="font-size:13.5px;line-height:1.5;">${st.plainExplain}</p>
+            <div style="margin-top:13px;">
+              <div style="font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.05em;color:var(--muted);">Automated Reminder Countdown</div>
+              <div class="trigger-strip">
+                ${st.triggers.map((t, i) => `<span class="trigger-chip ${i >= st.triggers.length - 2 ? 'urgent' : ''}">${t}</span>`).join('')}
+              </div>
+            </div>
+          </div>
+          <ul class="check-list" style="margin-top:4px;padding-top:12px;border-top:1px solid var(--border);">
+            ${st.bullets.map(b => `<li><span class="check-icon">✓</span><span>${b}</span></li>`).join('')}
+          </ul>
+        </div>
+        <div class="email-mock" aria-label="Sample Survey Route Notification Preview">
+          <div class="email-mock-top">
+            <span style="font-weight:800;letter-spacing:-0.01em;">Survey Route · LDAR Alert Preview</span>
+            <span style="font-size:11px;color:#94a3b8;">In-App Bell + Email</span>
+          </div>
+          <div class="email-mock-body">
+            <div>
+              <span style="display:inline-block;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;background:${st.emailBadgeBg};color:${st.emailBadgeColor};">${st.emailBadge}</span>
+            </div>
+            <div style="font-size:15px;font-weight:800;color:var(--text);line-height:1.35;">${st.emailSubject}</div>
+            <div style="font-size:12.8px;color:var(--text-2);line-height:1.48;">${st.emailBody}</div>
+            <div class="email-mock-rows">
+              ${st.emailRows.map(r => `<div class="email-mock-row"><span style="color:var(--muted);">${r[0]}</span><strong style="color:var(--text);text-align:right;">${r[1]}</strong></div>`).join('')}
+            </div>
+            <div class="email-mock-cta" style="background:${st.emailCtaColor};">${st.emailCta}</div>
+          </div>
+        </div>`;
+    }
+
     function selectMilestone(idx, btn) {
       activeMilestoneIdx = idx;
       document.querySelectorAll('.timeline-track .t-node').forEach(b => b.classList.remove('active'));
@@ -1488,6 +1946,7 @@
           offerMode,
           sites: sitesVal,
           milestoneIdx: activeMilestoneIdx,
+          alertStageIdx: activeAlertStageIdx,
         };
       }
 
@@ -1541,19 +2000,25 @@
             selectReg(payload.regKey, matchPill || null);
           }
 
-          // 6. Slide 3 pricing site slider
+          // 5b. Slide 3 interactive alert timeline stage
+          if (typeof payload.alertStageIdx === 'number' && payload.alertStageIdx >= 0 && payload.alertStageIdx < ALERT_TIMELINE_STAGES.length) {
+            const nodes = document.querySelectorAll('#alert-tl-rail .alert-tl-node');
+            selectAlertStage(payload.alertStageIdx, nodes[payload.alertStageIdx] || null);
+          }
+
+          // 6. Slide 4 pricing site slider
           if (typeof payload.sites === 'number' && Number.isFinite(payload.sites)) {
             setSites(payload.sites);
           }
 
-          // 7. Slide 4 IT / exit tab ('optionA' | 'optionB')
+          // 7. Slide 5 IT / exit tab ('optionA' | 'optionB')
           if (payload.exitTab === 'optionA' || payload.exitTab === 'optionB') {
-            const btns = document.querySelectorAll('[data-slide="4"] .seg-bar .seg-btn');
+            const btns = document.querySelectorAll('[data-slide="5"] .seg-bar .seg-btn');
             const targetBtn = payload.exitTab === 'optionA' ? btns[0] : btns[1];
             if (targetBtn) setExitTab(payload.exitTab, targetBtn);
           }
 
-          // 8. Slide 5 milestone selector
+          // 8. Slide 6 milestone selector
           if (typeof payload.milestoneIdx === 'number' && payload.milestoneIdx >= 0 && payload.milestoneIdx < MILESTONES.length) {
             const nodes = document.querySelectorAll('.timeline-track .t-node');
             selectMilestone(payload.milestoneIdx, nodes[payload.milestoneIdx] || null);

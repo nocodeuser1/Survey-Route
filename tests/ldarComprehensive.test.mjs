@@ -1117,6 +1117,90 @@ test('LDAR component and SQL migration source guards remain intact', async () =>
   assert.match(migrationSrc, /ldar_can_write_storage_object\(name\)/);
 });
 
+// ============================================================================
+// 9. Dual OGI + AVO Compliance Clocks & Annual EPA Filing Deadlines
+// ============================================================================
+test('independent 90-day OGI and 60-day AVO clocks, map pin dual items, and annual EPA filing countdowns', () => {
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(makeFacility({ ldar_applicable_regulations: ['EPA NSPS OOOOb'] })),
+    'bi_monthly',
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(makeFacility({ ldar_applicable_regulations: ['NM OCD Rule 27'] })),
+    'monthly',
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(
+      makeFacility({ first_prod_date: '2019-05-01', ldar_applicable_regulations: ['EPA NSPS OOOOa'] }),
+    ),
+    null,
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(
+      makeFacility({ ldar_primary_method: 'AVO', ldar_applicable_regulations: ['EPA NSPS OOOOb'] }),
+    ),
+    null,
+  );
+  assert.equal(
+    ldar.resolveEffectiveAvoFrequency(
+      makeFacility({ ldar_avo_frequency: 'none', ldar_applicable_regulations: ['EPA NSPS OOOOb'] }),
+    ),
+    null,
+  );
+
+  // When 90d OGI is far out (+75d) but 60d AVO is overdue (-3d), compliance surfaces AVO Overdue & needsRouting
+  const today = ldar.getTodayInAccountTimeZone();
+  const futureOgi = ldar.addDaysToIso(today, 75);
+  const overdueAvo = ldar.addDaysToIso(today, -3);
+  const dualFac = makeFacility({
+    ldar_last_survey_date: ldar.addDaysToIso(today, -15),
+    ldar_next_survey_due: futureOgi,
+    ldar_last_avo_date: ldar.addDaysToIso(today, -63),
+    ldar_next_avo_due: overdueAvo,
+  });
+  const dualComp = ldar.getFacilityLdarCompliance(dualFac);
+  assert.equal(dualComp.status, 'overdue');
+  assert.match(dualComp.label, /^AVO Overdue/);
+  assert.equal(dualComp.needsRouting, true);
+  assert.equal(dualComp.nextDueDate, futureOgi);
+  assert.equal(dualComp.nextAvoDueDate, overdueAvo);
+
+  // Map status evaluator includes both OGI Survey and AVO Walk-Around items
+  const dualMap = ldar.evaluateFacilityMapStatus({
+    facility: dualFac,
+    effectiveKind: 'ldar',
+    filter: ldar.createDefaultMapFilterState('ldar', false),
+    todayIso: today,
+  });
+  assert.equal(dualMap.bucket, 'overdue');
+  assert.equal(dualMap.surveyItems.length, 2);
+  assert.ok(dualMap.surveyItems.some((item) => item.title === 'AVO Walk-Around'));
+
+  // Annual EPA report deadlines include sold pads that hold reporting-period survey history
+  const filings = ldar.getAccountAnnualLdarReportDeadlines(
+    [
+      makeFacility({ ldar_applicable_regulations: ['EPA NSPS OOOOb'] }),
+      makeFacility({
+        id: 'sold-oa',
+        status: 'sold',
+        first_prod_date: '2018-04-01',
+        ldar_applicable_regulations: ['EPA NSPS OOOOa'],
+        ldar_last_survey_date: '2026-06-10',
+      }),
+    ],
+    '2026-12-10',
+  );
+  assert.equal(filings.length, 3);
+  assert.equal(filings[0].id, 'subpart_w');
+  assert.equal(filings[0].dueDateIso, '2027-03-31');
+  assert.equal(filings[0].appliesToAccount, true);
+  assert.equal(filings[1].id, 'cedri_oooob');
+  assert.equal(filings[1].dueDateIso, '2027-08-04');
+  assert.equal(filings[2].id, 'cedri_ooooa');
+  assert.equal(filings[2].dueDateIso, '2027-10-30');
+  assert.equal(filings[2].appliesToAccount, true);
+});
+
 test.after(async () => {
   await rm(workDir, { recursive: true, force: true });
 });
