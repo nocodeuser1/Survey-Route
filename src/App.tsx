@@ -936,6 +936,87 @@ function App() {
     (accountRole === 'user' && currentAccount?.ai_enabled_for_users === true),
   );
 
+  // Deep links from deadline emails:
+  //   /app?facility=<id>&open=ldar|ldar_leaks|spcc_plan|facility&account=<id>
+  //   /app?open=ldar_certs|notifications&account=<id>
+  // Only links carrying `open` are handled here.
+  // Switches to the right account if needed, opens the matching screen, then
+  // removes the params so a refresh doesn't reopen it.
+  const deepLinkHandledRef = useRef<string | null>(null);
+  useEffect(() => {
+    const facilityId = searchParams.get('facility');
+    const open = searchParams.get('open');
+    const accountParam = searchParams.get('account');
+    // Links with `modal=` (Excel dashboards) are handled by the effect below.
+    if (!open || searchParams.get('modal')) return;
+    const isHubLink = !facilityId && (open === 'ldar_certs' || open === 'notifications');
+    if (!facilityId && !isHubLink) return;
+    if (authLoading || accountLoading || !user || !currentAccount) return;
+    const linkKey = `${facilityId ?? ''}|${open ?? ''}|${accountParam ?? ''}`;
+    if (deepLinkHandledRef.current === linkKey) return;
+
+    const finish = () => {
+      deepLinkHandledRef.current = linkKey;
+      const params = new URLSearchParams(searchParams);
+      ['facility', 'open', 'account'].forEach((k) => params.delete(k));
+      setSearchParams(params, { replace: true });
+    };
+    // Returns true when a switch was started; the effect reruns on the new account.
+    const switchAccountIfNeeded = async (targetAccountId: string | null | undefined) => {
+      if (!targetAccountId || targetAccountId === currentAccount.id) return false;
+      if (!accounts.some((a) => a.id === targetAccountId)) return false;
+      return await selectAccount(targetAccountId);
+    };
+
+    let cancelled = false;
+    void (async () => {
+      if (isHubLink) {
+        if (await switchAccountIfNeeded(accountParam)) return;
+        if (cancelled) return;
+        if (open === 'notifications') {
+          setCurrentView('settings');
+          finish();
+          // After finish() so the tab param isn't overwritten by the cleanup.
+          _setActiveSettingsTabRaw('notifications');
+        } else {
+          setCurrentView('facilities');
+          if (canAccessLdarMode) setAiOpenedHub({ hub: 'ldar_overview', tab: 'certifications' });
+          finish();
+        }
+        return;
+      }
+
+      const { data: fac, error } = await supabase
+        .from('facilities')
+        .select('*')
+        .eq('id', facilityId)
+        .maybeSingle();
+      if (cancelled) return;
+      if (error || !fac) {
+        console.warn('[deep-link] Facility not found or not accessible:', facilityId, error?.message);
+        setCurrentView('facilities');
+        finish();
+        return;
+      }
+      const facility = fac as Facility;
+      if (await switchAccountIfNeeded(facility.account_id)) return;
+      if (cancelled) return;
+      setCurrentView('facilities');
+      if ((open === 'ldar' || open === 'ldar_leaks') && canAccessLdarMode) {
+        setAiOpenedLdarFacility({ facility, tab: open === 'ldar_leaks' ? 'leaks' : 'schedule' });
+      } else if (open === 'spcc_plan') {
+        setAiOpenedSpccPlanFacility(facility);
+      } else {
+        setAiOpenedFacility(facility);
+      }
+      finish();
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, authLoading, accountLoading, user, currentAccount?.id, canAccessLdarMode]);
+
   // Deep-link hydration for clickable Excel dashboard links:
   //   /app?account=<id>&facility=<id>&modal=<general|spcc_plan|ldar|inspection_findings>&tab=<tab>
   const pendingDeepLinkRef = useRef<{
@@ -951,6 +1032,8 @@ function App() {
     const params = new URLSearchParams(window.location.search);
     const facId = params.get('facility');
     if (!facId) return;
+    // Deadline-email links carry `open=` and are handled by the effect above.
+    if (params.get('open') && !params.get('modal')) return;
     pendingDeepLinkRef.current = {
       accountId: params.get('account'),
       facilityId: facId,

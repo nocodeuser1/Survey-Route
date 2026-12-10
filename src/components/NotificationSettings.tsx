@@ -150,6 +150,7 @@ export default function NotificationSettings({
         setPreferences({
           ...data,
           receive_ldar_reminders: Boolean(data.receive_ldar_reminders),
+          deadline_digest_enabled: data.deadline_digest_enabled ?? true,
         });
       } else {
         const defaultPrefs: Partial<NotificationPreferences> = {
@@ -164,6 +165,7 @@ export default function NotificationSettings({
           daily_digest_enabled: false,
           daily_digest_time: '08:00:00',
           notify_for_team_only: false,
+          deadline_digest_enabled: true,
         };
         setPreferences(defaultPrefs as NotificationPreferences);
       }
@@ -200,17 +202,27 @@ export default function NotificationSettings({
         daily_digest_time: preferences.daily_digest_time,
         notify_for_team_only: preferences.notify_for_team_only,
       };
+      updateData.deadline_digest_enabled = preferences.deadline_digest_enabled ?? true;
 
       if (preferences.email_enabled && (preferences as unknown as { email_unsubscribed?: boolean }).email_unsubscribed) {
         updateData.email_unsubscribed = false;
         updateData.unsubscribed_at = null;
       }
 
-      const { error } = await supabase
+      let { error } = await supabase
         .from('notification_preferences')
         .upsert(updateData, {
           onConflict: 'user_id,account_id',
         });
+
+      // The digest switch needs its database column. If that migration
+      // hasn't been applied yet, save everything else rather than failing.
+      if (error && /deadline_digest_enabled/.test(error.message || '')) {
+        delete updateData.deadline_digest_enabled;
+        ({ error } = await supabase
+          .from('notification_preferences')
+          .upsert(updateData, { onConflict: 'user_id,account_id' }));
+      }
 
       if (error) throw error;
 
@@ -903,6 +915,22 @@ export default function NotificationSettings({
                 Show notifications in the application bell menu
               </div>
             </div>
+          </label>
+
+          <label className="flex items-center gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={preferences.deadline_digest_enabled ?? true}
+                onChange={(e) => setPreferences({ ...preferences, deadline_digest_enabled: e.target.checked })}
+                className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <div>
+                <div className="font-medium">Upcoming Deadline Emails</div>
+                <div className="text-sm text-gray-500 dark:text-gray-400">
+                  Every other Monday: the next month of deadlines. On the 1st: this month and next month.
+                  Each facility links straight to it. Skipped when there is nothing due.
+                </div>
+              </div>
           </label>
 
           <div className="border-t border-gray-200 dark:border-gray-700 pt-4">
