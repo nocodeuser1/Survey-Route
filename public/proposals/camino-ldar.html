@@ -393,7 +393,7 @@
           <div class="eyebrow"><span class="dot-pulse"></span> <span id="hero-eyebrow">2027 LDAR Working Brief · Target Go-Live: Jan 1, 2027</span></div>
           <h1 id="hero-title">Camino LDAR Program Review &amp; 2027 Transition Plan</h1>
           <p id="hero-desc">
-            Live Oklahoma facility counts, 2017–2026 loaded compliance history, multi-state coverage, annual PO fee structure, and IT data-control terms for Camino Natural Resources.
+            Live Oklahoma facility counts, partial history preview, Camino export onboarding plan, multi-state coverage, annual PO fee structure, and IT data-control terms for Camino Natural Resources.
           </p>
           <div class="hero-cta-row">
             <button class="btn btn-primary" onclick="openSection(3)">Pricing Calculator</button>
@@ -408,12 +408,12 @@
             <div class="metric-lbl">Oklahoma pads (synced with SPCC)</div>
           </div>
           <div class="metric-tile">
-            <div class="metric-val emerald">2,491</div>
-            <div class="metric-lbl">Loaded OGI/AVO surveys (2017–2026)</div>
+            <div class="metric-val emerald">Partial Snapshot</div>
+            <div class="metric-lbl">Sample OK history loaded for preview</div>
           </div>
           <div class="metric-tile">
-            <div class="metric-val">245 Archived</div>
-            <div class="metric-lbl">OK · WY · TX retired sites hosted at $0</div>
+            <div class="metric-val">Full Import Ready</div>
+            <div class="metric-lbl">Loaded directly from Camino’s exports</div>
           </div>
           <div class="metric-tile">
             <div class="metric-val brand" id="hero-price-preview">$3,600<span style="font-size:14px;font-weight:600;color:var(--muted)">/yr</span></div>
@@ -445,8 +445,8 @@
         <article class="board-card" onclick="openSection(1)">
           <div>
             <div class="board-card-head"><span class="step-badge">Live Data Snapshot</span><span class="zoom-pill">Charts →</span></div>
-            <h2>Camino’s Loaded LDAR Inventory</h2>
-            <p class="card-desc">25 active OK pads, 2027 Q1/Q2 due dates, 245 retired sites archived at $0, and 9 years of OGI/AVO history already loaded.</p>
+            <h2>Camino’s Current Snapshot &amp; Full Import</h2>
+            <p class="card-desc">25 active OK pads, 2027 Q1/Q2 due dates, a partial OK history snapshot, and the exact exports needed from Camino for full history.</p>
           </div>
           <div class="mini-box">
             <div style="display:flex;justify-content:space-between;font-weight:600;">
@@ -458,7 +458,7 @@
               <div class="mini-bar-seg" style="width:36%;background:var(--emerald)"></div>
               <div class="mini-bar-seg" style="width:4%;background:var(--amber)"></div>
             </div>
-            <div style="color:var(--muted);">11 due Jan ’27 · 7 due Feb ’27 · 4 to verify today</div>
+            <div style="color:var(--muted);">11 due Jan ’27 · 7 due Feb ’27 · 3 OK pads to verify</div>
           </div>
         </article>
 
@@ -487,7 +487,7 @@
           <div>
             <div class="board-card-head"><span class="step-badge">Annual Pricing</span><span class="zoom-pill">Calculator →</span></div>
             <h2>Transparent Tiered Annual Fee</h2>
-            <p class="card-desc">$3,600/yr flat base up to 25 active sites, volume discounts as you add states, and $0 for all 245 archived sites.</p>
+            <p class="card-desc">$3,600/yr flat base up to 25 active sites, volume discounts as you add states, and $0 hosting for any retired/sold sites Camino imports.</p>
           </div>
           <div class="mini-box">
             <div style="display:flex;justify-content:space-between;align-items:baseline;">
@@ -556,8 +556,8 @@
                 <text x="120" y="60" text-anchor="middle" font-size="11.5" fill="var(--muted)">25 Active OK Pads + Plans</text>
 
                 <rect x="10" y="84" width="220" height="54" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
-                <text x="120" y="108" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">2017–2026 LDAR Archive</text>
-                <text x="120" y="126" text-anchor="middle" font-size="11.5" fill="var(--muted)">2,491 Surveys · 901 Leaks</text>
+                <text x="120" y="108" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">Camino LDAR Exports</text>
+                <text x="120" y="126" text-anchor="middle" font-size="11.5" fill="var(--muted)">Full History &amp; Media Import</text>
 
                 <rect x="10" y="150" width="220" height="48" rx="12" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="1.5"/>
                 <text x="120" y="179" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--text)">Any Future States (TX/WY/CO/NM)</text>
@@ -617,14 +617,14 @@
         <div class="slide view-hidden" data-slide="1">
           <div class="detail-header">
             <div>
-              <span class="step-badge">Live Data Snapshot · Verified From Database</span>
-              <h2>Camino’s Current LDAR Inventory &amp; 2027 Schedule</h2>
-              <p>Exact breakdown of Camino’s active Oklahoma pads, archived multi-state records, 2027 Q1/Q2 due dates, and loaded 2017–2026 survey history.</p>
+              <span class="step-badge">Live Data Snapshot · Partial Preview</span>
+              <h2>Camino’s Active OK Pads &amp; Full History Import</h2>
+              <p>Your 25 active Oklahoma pads, 2027 Q1/Q2 schedule, a partial history snapshot for preview, and the exact exports needed from Camino to load complete history.</p>
             </div>
             <div class="seg-bar">
               <button class="seg-btn active" onclick="setReadinessTab('active', this)">25 Active OK + 2027 Due</button>
-              <button class="seg-btn" onclick="setReadinessTab('history', this)">10-Year Survey Chart</button>
-              <button class="seg-btn" onclick="setReadinessTab('archive', this)">245 Archived ($0)</button>
+              <button class="seg-btn" onclick="setReadinessTab('history', this)">Partial History Snapshot</button>
+              <button class="seg-btn" onclick="setReadinessTab('archive', this)">Exports Needed From Camino</button>
             </div>
           </div>
           <div class="detail-body">
@@ -675,47 +675,56 @@
                       <div style="font-size:11px;color:var(--muted);">3 OOOOa</div>
                     </div>
                     <div style="background:var(--amber-soft);border-radius:12px;padding:10px;text-align:center;">
-                      <div style="font-size:22px;font-weight:800;color:var(--amber);">4</div>
+                      <div style="font-size:22px;font-weight:800;color:var(--amber);">3</div>
                       <div style="font-size:11.5px;font-weight:700;">Verify Today</div>
-                      <div style="font-size:11px;color:var(--muted);">3 New · 1 Check</div>
+                      <div style="font-size:11px;color:var(--muted);">2 Dates · 1 Tag</div>
                     </div>
                   </div>
-                  <p style="font-size:12.5px;"><strong>Items to verify on today’s call:</strong> (1) Are any WY/TX/CO/NM sites active for 2027? (2) Startup dates for <em>Roberts 3–5</em> &amp; <em>Salt Plains/Gloss Mtn</em>, reg tag for <em>Bar K 1UMXH</em>, and status of <em>Monty 1XH</em>.</p>
+                  <p style="font-size:12.5px;"><strong>Items to verify on today’s call:</strong> (1) Are any WY/TX/CO/NM sites active for 2027? (2) Startup dates for <em>Roberts 3–5</em> &amp; <em>Salt Plains/Gloss Mtn</em> and reg tag for <em>Bar K 1UMXH</em> (<em>Monty 1XH</em> is already marked shut-in &amp; paused).</p>
                 </div>
               </div>
             </div>
 
-            <!-- Tab 2: 10-Year Stacked Bar Chart -->
+            <!-- Tab 2: Partial History Snapshot -->
             <div id="ready-history" class="view-hidden">
-              <div class="grid-4" style="margin-bottom:16px;">
-                <div class="metric-tile"><div class="metric-val brand">2,491</div><div class="metric-lbl">Total Surveys (2017–2026)</div></div>
-                <div class="metric-tile"><div class="metric-val">1,948</div><div class="metric-lbl">OGI Camera Surveys</div></div>
-                <div class="metric-tile"><div class="metric-val emerald">543</div><div class="metric-lbl">AVO Inspections</div></div>
-                <div class="metric-tile"><div class="metric-val">901 / 437</div><div class="metric-lbl">Leaks / Equipment Certs</div></div>
+              <div class="subcard" style="border-color:var(--amber);background:var(--amber-soft);margin-bottom:16px;">
+                <p style="margin:0;font-size:13px;color:var(--text);"><strong>Partial Preview Only:</strong> The chart below reflects an initial partial snapshot loaded so you can see how Survey Route visualizes Camino’s historical trends and prepares EPA CEDRI reports. Once your team sends over Camino’s direct exports (next tab), we will load your complete, verified compliance history.</p>
               </div>
               <div class="subcard">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-                  <h3 style="margin:0;">Loaded Survey Volume by Year (Dec 2017 – Nov 24, 2026)</h3>
+                  <h3 style="margin:0;">Sample Historical Survey Trend (Partial Preview Snapshot)</h3>
                   <div style="display:flex;gap:14px;font-size:12px;color:var(--muted);font-weight:600;">
-                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--brand);margin-right:5px;"></span>OGI (1,948)</span>
-                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--emerald);margin-right:5px;"></span>AVO (543)</span>
+                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--brand);margin-right:5px;"></span>OGI Surveys</span>
+                    <span><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:var(--emerald);margin-right:5px;"></span>AVO Inspections</span>
                   </div>
                 </div>
                 <div class="bar-chart" id="history-chart"></div>
-                <p style="margin-top:12px;font-size:12.5px;">All historical surveys, leak repairs, and camera certifications are already loaded—supporting complete 2026 and 2027 annual EPA CEDRI reporting with zero missing history.</p>
+                <p style="margin-top:12px;font-size:12.5px;">Once Camino’s full spreadsheet exports are imported, every historical survey, leak repair, and camera certification feeds directly into 1-click 2026 and 2027 EPA CEDRI workbooks.</p>
               </div>
             </div>
 
-            <!-- Tab 3: Archived Sites -->
+            <!-- Tab 3: Full History Exports Needed From Camino -->
             <div id="ready-archive" class="view-hidden">
               <div class="grid-3" style="margin-bottom:16px;">
-                <div class="subcard"><div class="metric-val">147</div><h3>Oklahoma Sold ($0)</h3><p>Preserved in archive so annual EPA CEDRI reports still include pre-divestiture 2026 inspections automatically.</p></div>
-                <div class="subcard"><div class="metric-val">69</div><h3>Wyoming Archive ($0)</h3><p>37 Wyoming-North + 32 Wyoming-South records preserved at $0; ready to reactivate if Camino operates active WY pads.</p></div>
-                <div class="subcard"><div class="metric-val">29</div><h3>Texas Archive ($0)</h3><p>All 29 historical Texas facility records preserved at $0; ready for TX 30 TAC 115 or federal NSPS expansion.</p></div>
+                <div class="subcard">
+                  <div class="metric-val brand" style="font-size:20px;">1. Facility Roster</div>
+                  <h3 style="margin-top:6px;">Active, Shut-In &amp; Retired Pads</h3>
+                  <p>Export your full facility list (.xlsx or .csv) — including any active WY, TX, CO, or NM pads — so active billing counts and retired records are 100% Camino-verified.</p>
+                </div>
+                <div class="subcard">
+                  <div class="metric-val emerald" style="font-size:20px;">2. Survey &amp; Leak Logs</div>
+                  <h3 style="margin-top:6px;">Complete Compliance History</h3>
+                  <p>Export your full historical OGI/AVO survey logs, leak repair records, Delay of Repair entries, and camera/inspector certifications (.xlsx or .csv).</p>
+                </div>
+                <div class="subcard">
+                  <div class="metric-val" style="font-size:20px;">3. Plans &amp; Media</div>
+                  <h3 style="margin-top:6px;">Site Plans, Photos &amp; IR Videos</h3>
+                  <p>Export any LDAR site plans (PDF), leak photos, or IR videos you want stored in Survey Route. Any retired/sold sites Camino includes are hosted read-only at <strong>$0</strong>.</p>
+                </div>
               </div>
-              <div class="subcard">
-                <h3>Why Free Archive Hosting Matters</h3>
-                <p>EPA rules require retaining fugitive emissions records for 5+ years even after a facility is sold. Survey Route hosts all <strong>245 archived facilities at $0</strong>, so Camino only pays for active sites.</p>
+              <div class="subcard" style="border-color:var(--brand);background:var(--brand-soft);">
+                <h3>Clean Client-Supplied Onboarding</h3>
+                <p>Having Camino’s team export these standard files directly ensures we load <strong>100% of Camino’s complete, authoritative records</strong> cleanly before January 1st — with zero third-party portal credentials ever needed.</p>
               </div>
             </div>
           </div>
@@ -852,7 +861,7 @@
 
                   <div style="margin-top:16px;">
                     <div class="quote-line"><span class="q-muted">Active LDAR Facilities</span><strong id="q-sites">25 active facilities</strong></div>
-                    <div class="quote-line"><span class="q-muted">245 Retired / Sold Archive Sites</span><strong style="color:#6ee7b7;">$0 Included</strong></div>
+                    <div class="quote-line"><span class="q-muted">Retired / Sold Sites (From Exports)</span><strong style="color:#6ee7b7;">$0 Included</strong></div>
                     <div class="quote-line"><span class="q-muted">Platform Support Included</span><strong style="color:#6ee7b7;">3 hrs/mo ($80/hr overage)</strong></div>
                     <div class="quote-line"><span class="q-muted">Unlimited Users + 4 Trainings/Yr</span><strong style="color:#6ee7b7;">Included</strong></div>
                     <div class="quote-line"><span class="q-muted">Mid-Year Site Changes</span><strong id="q-buffer">Up to ±5 sites at $0</strong></div>
@@ -939,7 +948,7 @@
               <p style="margin-bottom:10px;" id="s4-optA-intro">If Camino ever moves LDAR in-house or hires another contractor, Baber is removed from your account and Camino continues live under a Direct SaaS Agreement:</p>
               <div class="grid-2">
                 <ul class="check-list" style="margin-top:0;">
-                  <li><span class="check-icon">✓</span><span id="s4-optA-p1"><strong>Zero Data Re-Migration:</strong> All active pads, 245+ archived sites, users, and schedules stay live in place.</span></li>
+                  <li><span class="check-icon">✓</span><span id="s4-optA-p1"><strong>Zero Data Re-Migration:</strong> All active pads, historical records, users, and schedules stay live in place.</span></li>
                   <li><span class="check-icon">✓</span><span id="s4-optA-p2"><strong>Immediate Access Removal:</strong> Baber admin access is removed immediately upon Camino’s written notice.</span></li>
                 </ul>
                 <ul class="check-list" style="margin-top:0;">
@@ -1058,9 +1067,9 @@
       oooob: { title: 'EPA 40 CFR Part 60 Subpart OOOOb', badge: '15 Active Camino OK Pads', summary: 'Full tracking for new & modified well sites with major production equipment—covering both quarterly OGI camera surveys and bimonthly AVO inspections.', bullets: ['Automatic 90-day initial monitoring clock from startup / IP date', 'Quarterly OGI + Bimonthly AVO schedules tracked independently per facility', 'Built-in LDAR Site Plan storage + annotated Observation Path PDF builder', '5-day first-attempt repair, 30-day final repair, re-monitoring, & Delay of Repair workflows', '1-click multi-sheet EPA CEDRI Annual Workbook (.xlsx) for May 7 – May 6 period'] },
       ooooa: { title: 'EPA 40 CFR Part 60 Subpart OOOOa', badge: '9 Active Camino OK Pads', summary: 'Semi-annual OGI fugitive emissions monitoring, repair tracking, and annual federal compliance reporting.', bullets: ['Semi-annual OGI scheduling with automated due-date & overdue alerts', '30-day repair & 30-day confirmation re-monitoring tracking', 'Seamless linkage when legacy OOOOa sites transition into OOOOb', '1-click EPA CEDRI Annual Workbook (.xlsx) for Aug 2 – Aug 1 period'] },
       subpartw: { title: 'EPA 40 CFR Part 98 Subpart W (GHG Reporting)', badge: 'CO₂e Quantification', summary: 'Automated fugitive emissions calculations using Subpart W factors and survey counts.', bullets: ['Estimated leak rate (scfh) and annualized metric tons CO₂e/yr per component', 'Component-level leak & survey summaries exportable straight to Excel', 'Dedicated Subpart W annual calendar-year workbook export'] },
-      ok: { title: 'Oklahoma — OK OAC 252:100 + Federal NSPS', badge: '25 Active · 147 Archived', summary: 'Camino’s primary active basin in Grady County is already configured, synced with SPCC plans, and backed by 2,491 loaded surveys.', bullets: ['Facility-level Oklahoma state & federal rules applied across all 25 active pads', 'Shared coordinates, county records, and SPCC site plans—zero duplicate entry', 'Ready for immediate Q1 2027 OGI and bimonthly AVO field routing'] },
-      tx: { title: 'Texas — TX 30 TAC 115 + Federal NSPS', badge: '29 Archived · Ready', summary: 'Built-in Texas regulatory profile ready for immediate activation if Camino operates or acquires active Texas assets.', bullets: ['Supports TX 30 TAC 115 state VOC rules alongside federal OOOOa / OOOOb', 'Region & basin filters keep Texas dashboards cleanly separated or rolled up', '29 historical Texas facility records preserved in archive at $0'] },
-      wy: { title: 'Wyoming — WY Chapter 6 + Federal NSPS', badge: '69 Archived · Ready', summary: 'Native Wyoming DEQ Chapter 6 support covering both Wyoming-North and Wyoming-South regions.', bullets: ['Supports WY Chapter 6 permitting & leak repair timelines alongside federal NSPS', '69 historical Wyoming records preserved in archive at $0', 'Fast onboarding of active Wyoming pads via standard spreadsheet import'] },
+      ok: { title: 'Oklahoma — OK OAC 252:100 + Federal NSPS', badge: '25 Active · Ready for Full Import', summary: 'Camino’s primary active basin in Grady County is already synced with SPCC plans and ready to receive Camino’s complete exported history.', bullets: ['Facility-level Oklahoma state & federal rules applied across all 25 active pads', 'Shared coordinates, county records, and SPCC site plans—zero duplicate entry', 'Ready for immediate Q1 2027 OGI and bimonthly AVO field routing'] },
+      tx: { title: 'Texas — TX 30 TAC 115 + Federal NSPS', badge: 'Built-In State Profile', summary: 'Built-in Texas regulatory profile ready for immediate activation from Camino-supplied exports if Camino operates active Texas assets.', bullets: ['Supports TX 30 TAC 115 state VOC rules alongside federal OOOOa / OOOOb', 'Region & per-user state filters keep Texas dashboards cleanly separated or rolled up', 'Fast onboarding via standard Camino spreadsheet exports'] },
+      wy: { title: 'Wyoming — WY Chapter 6 + Federal NSPS', badge: 'Built-In State Profile', summary: 'Native Wyoming DEQ Chapter 6 support covering both Wyoming-North and Wyoming-South regions.', bullets: ['Supports WY Chapter 6 permitting & leak repair timelines alongside federal NSPS', 'Per-user state controls let Wyoming teams see only Wyoming LDAR sites', 'Fast onboarding of active or historical Wyoming pads via standard Camino spreadsheet exports'] },
       co: { title: 'Colorado — CDPHE Regulation No. 7', badge: 'Built-In State Profile', summary: 'Pre-configured for Colorado Regulation 7 inspection cadences and strict repair deadlines.', bullets: ['Configurable semi-annual, quarterly, or monthly Reg 7 schedules', '5-day first-attempt and 30-day final repair alerts', 'Complete optical/IR photo, IR video, and equipment QA audit trails'] },
       nm: { title: 'New Mexico — NMED 20.2.50 NMAC & OCD Rule 27', badge: 'Built-In State Profiles', summary: 'Pre-configured for New Mexico’s Ozone Precursor Rule (20.2.50 NMAC) and OCD Rule 27.', bullets: ['Tracks NMED Part 50 and OCD Rule 27 independently or paired with federal NSPS', 'Component-level leak tagging, repair attempts, and confirmation readings', 'Audit-ready logs exportable in .xlsx, .csv, and .html'] }
     };
@@ -1069,7 +1078,7 @@
       { title: 'Step 1: Scope Confirmation & Annual PO (Dec 10–15, 2026)', owner: 'Camino + Baber', bullets: ['Confirm 2027 Active Facility count (25 Oklahoma pads + any active out-of-state pads)', 'Camino IT & Legal review of Data Ownership, Bulk Export & Exit Protection terms', 'Execute Agreement and issue single annual Baber Purchase Order (Net 30)'] },
       { title: 'Step 2: Account Finalization & Data QA (Dec 16–22, 2026)', owner: 'Baber + Camino Environmental', bullets: ['Assign regulation tag to Bar K 1UMXH, 2UMXH and confirm startup dates for Roberts 3–5 & Salt Plains / Gloss Mountain', 'Verify Q1 2027 due-date calendar across all active pads (Monty 1XH already confirmed shut-in & paused)', 'Import any confirmed out-of-state active facility rosters (if applicable)'] },
       { title: 'Step 3: User Setup & Live Training (Dec 23–30, 2026)', owner: 'Baber + Camino Team', bullets: ['Invite unlimited Camino admins, compliance managers, and operators with role permissions', 'Configure automated email & in-app deadline alerts for survey windows and open leaks', 'Run Session 1 of 4 live web trainings (dashboard, mobile OGI/AVO entry, CEDRI exports)'] },
-      { title: 'Step 4: Production Go-Live (January 1, 2027)', owner: 'Joint Launch', bullets: ['Go live on Survey Route for all 2027 OGI and AVO compliance tracking', 'Full 2017–2026 history immediately searchable for audits and 2026/2027 EPA CEDRI reports', 'Ongoing M–F 8–5 CT help desk support (3 hrs/mo included) + 3 remaining annual trainings'] }
+      { title: 'Step 4: Production Go-Live (January 1, 2027)', owner: 'Joint Launch', bullets: ['Go live on Survey Route for all 2027 OGI and AVO compliance tracking', 'Full Camino-exported history immediately searchable for audits and 2026/2027 EPA CEDRI reports', 'Ongoing M–F 8–5 CT help desk support (3 hrs/mo included) + 3 remaining annual trainings'] }
     ];
 
     const REMINDERS = [
@@ -1215,8 +1224,8 @@
         ? 'Camino LDAR Software-as-a-Service (SaaS) Agreement & 2027 Plan'
         : 'Camino LDAR Program Review & 2027 Transition Plan';
       document.getElementById('hero-desc').textContent = isSaas
-        ? 'Direct annual Software-as-a-Service license for Camino Natural Resources—completely independent of field-service contracts, with loaded 2017–2026 history and full Camino admin control.'
-        : 'Live Oklahoma facility counts, 2017–2026 loaded compliance history, multi-state coverage, annual PO fee structure, and IT data-control terms for Camino Natural Resources.';
+        ? 'Direct annual Software-as-a-Service license for Camino Natural Resources—completely independent of field-service contracts, ready for Camino’s full exported history and full admin control.'
+        : 'Live Oklahoma facility counts, partial history preview, Camino export onboarding plan, multi-state coverage, annual PO fee structure, and IT data-control terms for Camino Natural Resources.';
       document.getElementById('hero-price-sub').textContent = isSaas
         ? 'Direct Annual SaaS License (up to 25 active sites)'
         : 'Annual Baber PO (up to 25 active sites)';

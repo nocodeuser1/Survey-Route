@@ -914,8 +914,8 @@
     const PAGE_QA = {
       'Overview': [
         {
-          q: '“Is our data actually loaded in here already?”',
-          a: 'Yes — your 25 active Oklahoma pads and almost 2,500 past surveys going back to 2017 are already loaded inside Camino’s workspace. Nothing has to be rebuilt from scratch.',
+          q: '“Is our full history loaded in here already?”',
+          a: 'Right now we just loaded your 25 active Oklahoma pads from the SPCC side plus a partial snapshot of survey history so you can see how it looks. To load your complete, verified history cleanly, we’ll have your team export your full spreadsheets and send them over directly.',
         },
         {
           q: '“Will this mess up our SPCC plans or inspections?”',
@@ -923,7 +923,7 @@
         },
         {
           q: '“Can we realistically be live by January 1st?”',
-          a: 'Yes, because the heavy lifting — loading Oklahoma pads and 10 years of history — is already done. All we need is to confirm site counts, double-check 3 pads, and invite your team.',
+          a: 'Yes — your active Oklahoma pads are already in place. Once your team exports your full history files and we double-check 3 pads, we can import everything and set up your logins before January 1st.',
         },
       ],
       '1. How It Works': [
@@ -946,12 +946,12 @@
           a: 'Those match the 25 active Oklahoma sites on your SPCC side. We already marked Monty 1XH as shut-in so its alerts are paused — we just want to verify startup dates on Roberts 3–5 and Salt Plains, plus the rule tag on Bar K.',
         },
         {
-          q: '“Do we pay anything for our old sold or shut-in pads?”',
-          a: 'Zero dollars. All 245 retired and sold sites across Oklahoma, Wyoming, and Texas stay archived read-only for free so your 5-year EPA audit trail stays completely intact.',
+          q: '“What exact exports do you need from our team?”',
+          a: 'Three simple exports from your current records: your full facility list (active, shut-in, and retired), your full OGI/AVO survey and leak history spreadsheets (.xlsx or .csv), and any site plans, photos, or IR videos you want stored.',
         },
         {
-          q: '“How do we bring in active sites from other states?”',
-          a: 'Your team just exports a standard Excel or CSV file from your own records and emails it over, and we load it cleanly — no outside portal access needed.',
+          q: '“Do we pay anything for retired or sold sites if we export those too?”',
+          a: 'Zero dollars. Any retired or sold sites your team exports stay stored read-only at no charge so your 5-year EPA audit history stays intact.',
         },
       ],
       '3. Compliance & States': [
@@ -971,7 +971,7 @@
       '4. Annual Pricing': [
         {
           q: '“What’s included in the $3,600 a year base fee?”',
-          a: 'Up to 25 active sites, free archiving of all 245 retired pads, unlimited Camino users, four live trainings a year, three hours a month of platform support, and zero Oklahoma setup fee.',
+          a: 'Up to 25 active sites, free read-only storage for any retired sites Camino exports, unlimited Camino users, four live trainings a year, three hours a month of platform support, and zero Oklahoma setup fee.',
         },
         {
           q: '“What if we add 3 new pads or sell 4 pads mid-year?”',
@@ -1036,8 +1036,8 @@
         lineInSection: '2 of 2',
         pcLabel: 'Overview — Big Picture',
         screen: { view: 'overview', slide: null, compare: false, offerMode: 'contractor' },
-        nouns: ['screen','numbers','oklahoma','pads','spcc','account','surveys','2017','2026','free'],
-        text: "Right here on the main screen are the headline numbers: twenty-five active Oklahoma pads already matched up with your S-P-C-C account, nearly twenty-five hundred past surveys already loaded from 2017 through 2026, and two hundred forty-five retired pads archived for free.",
+        nouns: ['screen','oklahoma','pads','spcc','account','snapshot','history','exports'],
+        text: "Right here on the main screen is where things stand: twenty-five active Oklahoma pads already matched up with your S-P-C-C account, a partial snapshot of your survey history loaded so you can see how it looks, and a quick way to bring in your full history directly from your team's exports.",
         pauseTip: null,
       },
 
@@ -1092,20 +1092,20 @@
       {
         section: '2. Live Data Snapshot',
         lineInSection: '3 of 4',
-        pcLabel: 'Slide 2 — Live Data (10-Year History)',
+        pcLabel: 'Slide 2 — Partial History Snapshot',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'history' },
-        nouns: ['history','ogi','avo','surveys','2017','leak','records','team','january'],
-        text: "On the history tab, we already have two thousand four hundred ninety-one O-G-I and A-V-O surveys loaded going all the way back to 2017, along with five hundred forty-one past leak records. So your team is not starting from zero on January first.",
+        nouns: ['history','snapshot','oklahoma','charts','logs','timelines','camino','sites'],
+        text: "On the history tab, we loaded a small partial snapshot of your Oklahoma survey history just so you could see how the charts, leak logs, and timelines work with real Camino sites.",
         pauseTip: null,
       },
       {
         section: '2. Live Data Snapshot',
         lineInSection: '4 of 4',
-        pcLabel: 'Slide 2 — Live Data (Retired Archive)',
+        pcLabel: 'Slide 2 — Exports Needed From Camino',
         screen: { view: 'slide', slide: 1, compare: false, readinessTab: 'archive' },
-        nouns: ['archive','pads','oklahoma','wyoming','texas','dollars','epa','audit','history'],
-        text: "And on the archive tab, all two hundred forty-five sold and retired pads across Oklahoma, Wyoming, and Texas stay stored read-only at zero dollars a year so your five-year E-P-A audit history stays intact.",
-        pauseTip: null,
+        nouns: ['history','january','team','roster','ogi','avo','spreadsheets','plans','photos','file'],
+        text: "To get your complete, verified compliance history loaded before January first, here is what we would love for your team to export and send over directly: your full facility roster, your full O-G-I, A-V-O, and leak spreadsheets, plus any site plans, photos, or retired pads you want kept on file.",
+        pauseTip: "Good spot to ask Ethan if he or someone on his team can pull those exports this week.",
       },
 
       // --- SLIDE 2: COMPLIANCE ENGINE & MULTI-STATE (3 lines, flips OOOOb -> WY -> TX) ---
