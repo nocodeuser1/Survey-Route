@@ -35,8 +35,18 @@ import {
   findDateInPdfPage,
   type TextBoundingBox,
 } from '../utils/findTextInPdfPage';
-import { svgToPdfBlob } from '../utils/svgToPdfBlob';
+import { svgToPdfBlob, wrapText } from '../utils/svgToPdfBlob';
 import { buildLdarSitePlanFilename } from '../utils/ldar';
+import { extractStoragePathFromPublicUrl } from '../utils/spccPlans';
+import {
+  getActiveSegmentWaypointIds,
+  inferAfterStop,
+  insertWaypointInSegmentOrder,
+  normalizePathData,
+  pruneWaypointsForStopDelete,
+  smoothPathD,
+  tracedPointsSimple,
+} from '../utils/ldarObservationPath';
 import { detectSitePlanInLoadedPdf } from '../utils/spccSitePlanDetector';
 import { extractPageAsPdf } from '../utils/extractPdfPage';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -110,31 +120,6 @@ function shortId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
-/** Catmull-Rom → cubic Bezier "M ... C ... C ..." path string.
- *  Tension 0.5 (standard centripetal-ish curve). The path is converted from
- *  normalized 0..1 coords into the canonical viewBox before smoothing. */
-function smoothPathD(points: Array<{ x: number; y: number }>, w: number, h: number): string {
-  if (points.length === 0) return '';
-  if (points.length === 1) {
-    const p = points[0];
-    return `M ${p.x * w} ${p.y * h}`;
-  }
-  const pts = points.map((p) => ({ x: p.x * w, y: p.y * h }));
-  let d = `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] ?? pts[i];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[i + 2] ?? pts[i + 1];
-    const c1x = p1.x + (p2.x - p0.x) / 6;
-    const c1y = p1.y + (p2.y - p0.y) / 6;
-    const c2x = p2.x - (p3.x - p1.x) / 6;
-    const c2y = p2.y - (p3.y - p1.y) / 6;
-    d += ` C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`;
-  }
-  return d;
-}
-
 /** Project a pointer event onto the SVG's viewBox coords, then normalize to 0..1. */
 function pointerToNormalized(
   e: { clientX: number; clientY: number },
@@ -150,115 +135,6 @@ function pointerToNormalized(
   pt.y = e.clientY;
   const svgPt = pt.matrixTransform(ctm.inverse());
   return { x: svgPt.x / imgW, y: svgPt.y / imgH };
-}
-
-/** Predicate: does waypoint `w` trail stop `stop`? Prefers the id-based
- *  `afterStopId` (renumber-safe); falls back to the legacy number match for
- *  any data not yet migrated. `legacyFirstNumber` mirrors the old "no
- *  afterStop ⇒ first stop" default. */
-function waypointTrailsStop(
-  w: LDARObservationPathWaypoint,
-  stop: LDARObservationPathStop,
-  legacyFirstNumber: number,
-): boolean {
-  if (w.afterStopId) return w.afterStopId === stop.id;
-  return (w.afterStop ?? legacyFirstNumber) === stop.number;
-}
-
-/** "Trace" the path through stops in ARRAY order, inserting each stop's
- *  trailing waypoints (by id) after it. Array order is canonicalized to the
- *  number order at load (see normalizePathData), so the drawn route doesn't
- *  depend on the live `number` — renumbering a stop is a pure label change. */
-function tracedPointsSimple(
-  stops: LDARObservationPathStop[],
-  waypoints: LDARObservationPathWaypoint[],
-): Array<{ x: number; y: number }> {
-  // Off-path stops stay in the legend but are not part of the drawn route.
-  const seq = stops.filter((s) => !s.offPath);
-  if (seq.length === 0) return [];
-  if (seq.length === 1) return seq.map((s) => ({ x: s.x, y: s.y }));
-
-  const legacyFirstNumber = seq[0].number;
-  const out: Array<{ x: number; y: number }> = [];
-  for (let i = 0; i < seq.length; i++) {
-    const stop = seq[i];
-    out.push({ x: stop.x, y: stop.y });
-    if (i < seq.length - 1) {
-      const segWps = waypoints.filter((w) => waypointTrailsStop(w, stop, legacyFirstNumber));
-      segWps.forEach((w) => out.push({ x: w.x, y: w.y }));
-    }
-  }
-  return out;
-}
-
-/** Distance from a point to a line segment (a,b). All inputs in the same
- *  coordinate space; returned in that same space. Used by the path-click
- *  handler to figure out which segment a new waypoint belongs to. */
-function pointToSegmentDistance(
-  p: { x: number; y: number },
-  a: { x: number; y: number },
-  b: { x: number; y: number },
-): number {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) {
-    const px = p.x - a.x;
-    const py = p.y - a.y;
-    return Math.sqrt(px * px + py * py);
-  }
-  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq;
-  t = Math.max(0, Math.min(1, t));
-  const projX = a.x + t * dx;
-  const projY = a.y + t * dy;
-  const ex = p.x - projX;
-  const ey = p.y - projY;
-  return Math.sqrt(ex * ex + ey * ey);
-}
-
-/** Given a click point in normalized 0..1 coords, figure out which
- *  inter-stop segment it's closest to and return the trailing stop a new
- *  waypoint there should attach to (id + number). Uses the same ARRAY-order
- *  trace as the rendered path so attribution matches what the user sees. */
-function inferAfterStop(
-  clickN: { x: number; y: number },
-  stops: LDARObservationPathStop[],
-  waypoints: LDARObservationPathWaypoint[],
-): { afterStopId: string; afterStop: number } | null {
-  const seq = stops.filter((s) => !s.offPath);
-  if (seq.length === 0) return null;
-  if (seq.length === 1) return { afterStopId: seq[0].id, afterStop: seq[0].number };
-  const legacyFirstNumber = seq[0].number;
-  // Build the same trace as tracedPointsSimple, tagged with the stop each
-  // point "belongs to" for click attribution.
-  type Tagged = { x: number; y: number; ownerId: string; ownerNumber: number };
-  const tagged: Tagged[] = [];
-  for (let i = 0; i < seq.length; i++) {
-    const stop = seq[i];
-    // A stop "owns" the segment that STARTS at it. The last stop has no
-    // outgoing segment, so tag it with the previous stop (it's only ever a
-    // segment END).
-    const owner = i < seq.length - 1 ? stop : seq[i - 1];
-    tagged.push({ x: stop.x, y: stop.y, ownerId: owner.id, ownerNumber: owner.number });
-    if (i < seq.length - 1) {
-      const segWps = waypoints.filter((w) => waypointTrailsStop(w, stop, legacyFirstNumber));
-      segWps.forEach((w) => tagged.push({ x: w.x, y: w.y, ownerId: stop.id, ownerNumber: stop.number }));
-    }
-  }
-  let best = Infinity;
-  let bestId = seq[0].id;
-  let bestNumber = seq[0].number;
-  for (let i = 0; i < tagged.length - 1; i++) {
-    const a = tagged[i];
-    const b = tagged[i + 1];
-    const d = pointToSegmentDistance(clickN, a, b);
-    if (d < best) {
-      best = d;
-      bestId = a.ownerId;
-      bestNumber = a.ownerNumber;
-    }
-  }
-  return { afterStopId: bestId, afterStop: bestNumber };
 }
 
 /** Format today's date matching the year-digit style of an original
@@ -319,18 +195,16 @@ async function refreshSourceFromSPCC(
   if (!resp.ok) throw new Error(`Could not fetch SPCC plan (${resp.status})`);
   const buf = await resp.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: buf.slice(0) }).promise;
-
-  // Honor the page the user explicitly chose (LDARSourceSelector) — only
-  // fall back to auto-detection when no page has been chosen yet. Previously
-  // this re-detected every time, silently overwriting the user's choice with
-  // the auto page.
   let pageNumber = facility.ldar_site_plan_source_page ?? null;
-  if (pageNumber == null) {
-    const detection = await detectSitePlanInLoadedPdf(pdf);
-    pageNumber = detection.detectedPage ?? 1;
+  try {
+    if (pageNumber == null) {
+      const detection = await detectSitePlanInLoadedPdf(pdf);
+      pageNumber = detection.detectedPage ?? 1;
+    }
+    pageNumber = Math.max(1, Math.min(pdf.numPages, pageNumber));
+  } finally {
+    await pdf.destroy().catch(() => {});
   }
-  // Clamp to the document in case the SPCC plan was re-uploaded shorter.
-  pageNumber = Math.max(1, Math.min(pdf.numPages, pageNumber));
 
   // Extract just that page → upload to the deterministic source path.
   const pdfBlob = await extractPageAsPdf(buf, pageNumber);
@@ -377,48 +251,6 @@ async function refreshSourceFromSPCC(
   };
 }
 
-/**
- * Normalize loaded / AI-generated path data into the canonical shape the
- * editor edits:
- *  1. Every stop + waypoint gets a stable id (the AI returns none; old saves
- *     may lack them).
- *  2. The stops ARRAY is sorted into the current number order. From here on
- *     the route + legend follow ARRAY order (not the live `number`), so the
- *     first render is identical to before, but a later renumber is a pure
- *     LABEL change that never reshuffles the route or drops waypoints.
- *  3. Each waypoint is bound to its trailing stop by ID (`afterStopId`),
- *     migrated from the legacy number-based `afterStop`. This is what makes
- *     renumbering safe — the waypoint→stop link no longer depends on `number`.
- */
-const PATH_SCHEMA_VERSION = 2;
-
-function normalizePathData(d: LDARObservationPathData): LDARObservationPathData {
-  const stops = (d.stops ?? []).map((s, i) => ({
-    ...s,
-    id: s.id ?? `s_load_${i}_${Math.random().toString(36).slice(2, 6)}`,
-  }));
-  // Canonicalize array order to ascending number ONLY for legacy (pre-v2)
-  // data, where the route was drawn in number order. v2+ data's array order
-  // IS the route order and must be preserved across reloads — otherwise a
-  // renumber (a pure label change in-session) would silently reorder the
-  // route the next time the editor opens.
-  if ((d.schemaVersion ?? 1) < PATH_SCHEMA_VERSION) {
-    stops.sort((a, b) => a.number - b.number);
-  }
-
-  const firstNumber = stops.length ? stops[0].number : 1;
-  const idByNumber = new Map<number, string>();
-  for (const s of stops) if (!idByNumber.has(s.number)) idByNumber.set(s.number, s.id);
-
-  const waypoints = (d.waypoints ?? []).map((w, i) => {
-    const id = w.id ?? `w_load_${i}_${Math.random().toString(36).slice(2, 6)}`;
-    const afterStopId = w.afterStopId ?? idByNumber.get(w.afterStop ?? firstNumber);
-    return { ...w, id, afterStopId };
-  });
-
-  return { ...d, stops, waypoints, schemaVersion: PATH_SCHEMA_VERSION };
-}
-
 interface LDARObservationPathEditorProps {
   facility: Facility;
   darkMode: boolean;
@@ -437,14 +269,14 @@ interface LDARObservationPathEditorProps {
 }
 
 type DragKind =
-  | { kind: 'stop'; id: string }
-  | { kind: 'waypoint'; id: string }
-  | { kind: 'legend-move' }
-  | { kind: 'legend-resize' }
-  | { kind: 'titlebox-move' }
-  | { kind: 'datebox-move' }
-  | { kind: 'customtext-move'; id: string }
-  | { kind: 'customtext-resize'; id: string }
+  | { kind: 'stop'; id: string; didPushUndo?: boolean }
+  | { kind: 'waypoint'; id: string; didPushUndo?: boolean }
+  | { kind: 'legend-move'; offsetX?: number; offsetY?: number; didPushUndo?: boolean }
+  | { kind: 'legend-resize'; didPushUndo?: boolean }
+  | { kind: 'titlebox-move'; offsetX?: number; offsetY?: number; didPushUndo?: boolean }
+  | { kind: 'datebox-move'; offsetX?: number; offsetY?: number; didPushUndo?: boolean }
+  | { kind: 'customtext-move'; id: string; offsetX?: number; offsetY?: number; didPushUndo?: boolean }
+  | { kind: 'customtext-resize'; id: string; didPushUndo?: boolean }
   | null;
 
 type SelectionKind =
@@ -740,15 +572,20 @@ export default function LDARObservationPathEditor({
             : facility.ldar_site_plan_url!;
           const arrayBuffer = await (await fetch(fetchUrl)).arrayBuffer();
           const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: arrayBuffer }).promise;
-          const page = await pdf.getPage(1);
-          const [titlePos, foundDate] = await Promise.all([
-            findTextInPdfPage(page, 'FACILITY SITE PLAN'),
-            findDateInPdfPage(page),
-          ]);
-          if (cancelled) return;
-          setSiteplanTitlePos(titlePos);
-          setDatePos(foundDate);
-          setOriginalDateStr(foundDate ? foundDate.matchedText.trim() : null);
+          try {
+            const page = await pdf.getPage(1);
+            const [titlePos, foundDate] = await Promise.all([
+              findTextInPdfPage(page, 'FACILITY SITE PLAN'),
+              findDateInPdfPage(page),
+            ]);
+            page.cleanup();
+            if (cancelled) return;
+            setSiteplanTitlePos(titlePos);
+            setDatePos(foundDate);
+            setOriginalDateStr(foundDate ? foundDate.matchedText.trim() : null);
+          } finally {
+            await pdf.destroy().catch(() => {});
+          }
         } catch (err) {
           // Non-fatal: title-block substitution is a nice-to-have.
           console.warn('LDAR editor: title-block text lookup failed', err);
@@ -853,7 +690,11 @@ export default function LDARObservationPathEditor({
         }
       }
 
-      const { data: { session } } = await supabase.auth.getSession();
+      let { data: { session } } = await supabase.auth.getSession();
+      if (session?.expires_at && session.expires_at * 1000 - Date.now() < 60_000) {
+        const refreshed = await supabase.auth.refreshSession();
+        if (refreshed.data.session) session = refreshed.data.session;
+      }
       const token = session?.access_token;
       if (!token) throw new Error('Not signed in.');
 
@@ -878,6 +719,7 @@ export default function LDARObservationPathEditor({
       // Run it through the same normalizer as loaded data so stops/waypoints
       // get stable ids, canonical array order, and id-based waypoint links.
       const aiData = normalizePathData({
+        ...pathData,
         stops: json.stops as LDARObservationPathStop[],
         waypoints: json.waypoints as LDARObservationPathWaypoint[],
         legend: json.legend,
@@ -893,7 +735,7 @@ export default function LDARObservationPathEditor({
     } finally {
       setIsGenerating(false);
     }
-  }, [pageImage, facility.id, commitChange]);
+  }, [pageImage, facility, pathData, commitChange]);
 
   // -----------------------------------------------------------
   // Auto-fire generation once when the parent passed autoGenerate=true and
@@ -923,6 +765,8 @@ export default function LDARObservationPathEditor({
     // Tracks whether the (non-fatal) annotated-PDF step failed — if so we
     // keep the editor open so the error banner stays visible to re-save.
     let pdfSoftFailed = false;
+    const prevAnnotatedUrlBeforeSave =
+      facility.ldar_observation_path_data?.annotated_pdf_url ?? pathData.annotated_pdf_url ?? null;
     try {
       // 1. JSON — fast write, this is the source of truth for the editor.
       const toSave: LDARObservationPathData = {
@@ -991,11 +835,11 @@ export default function LDARObservationPathEditor({
           // Clean up the previous annotated object when it lived at a different
           // path (the old fixed name, or a prior date) so storage doesn't
           // accrete stale files. Best-effort — never blocks the save.
-          const prevUrl = facility.ldar_observation_path_data?.annotated_pdf_url;
-          if (prevUrl) {
+          if (prevAnnotatedUrlBeforeSave) {
             try {
-              const prevPath = decodeURIComponent(
-                prevUrl.replace(/^.*\/ldar-site-plans\//, '').split('?')[0],
+              const prevPath = extractStoragePathFromPublicUrl(
+                prevAnnotatedUrlBeforeSave,
+                'ldar-site-plans',
               );
               if (prevPath && prevPath !== annotatedPath) {
                 await supabase.storage.from('ldar-site-plans').remove([prevPath]);
@@ -1117,6 +961,10 @@ export default function LDARObservationPathEditor({
       if (!norm) return;
       const cx = Math.max(0, Math.min(1, norm.x));
       const cy = Math.max(0, Math.min(1, norm.y));
+      if (!drag.didPushUndo) {
+        drag.didPushUndo = true;
+        pushUndo();
+      }
       if (drag.kind === 'stop') {
         setPathData((prev) => ({
           ...prev,
@@ -1130,14 +978,18 @@ export default function LDARObservationPathEditor({
         }));
         setHasUnsavedChanges(true);
       } else if (drag.kind === 'legend-move') {
-        setPathData((prev) => ({
-          ...prev,
-          legend: {
-            ...prev.legend,
-            x: Math.max(0, Math.min(1 - prev.legend.w, cx - prev.legend.w / 2)),
-            y: Math.max(0, Math.min(1 - prev.legend.h, cy - prev.legend.h / 2)),
-          },
-        }));
+        setPathData((prev) => {
+          const targetX = drag.offsetX != null ? cx - drag.offsetX : cx - prev.legend.w / 2;
+          const targetY = drag.offsetY != null ? cy - drag.offsetY : cy - prev.legend.h / 2;
+          return {
+            ...prev,
+            legend: {
+              ...prev.legend,
+              x: Math.max(0, Math.min(1 - prev.legend.w, targetX)),
+              y: Math.max(0, Math.min(1 - prev.legend.h, targetY)),
+            },
+          };
+        });
         setHasUnsavedChanges(true);
       } else if (drag.kind === 'legend-resize') {
         setPathData((prev) => ({
@@ -1150,22 +1002,21 @@ export default function LDARObservationPathEditor({
         }));
         setHasUnsavedChanges(true);
       } else if (drag.kind === 'titlebox-move') {
-        // Center the override box on the cursor. The starting w/h come from
-        // whichever source is current (existing override or the auto-
-        // detected position from the PDF).
         setPathData((prev) => {
           const fallback = siteplanTitlePos;
           const current = prev.titleBoxOverride ?? (fallback
             ? { x: fallback.x, y: fallback.y, w: fallback.w, h: fallback.h }
             : null);
           if (!current) return prev;
+          const targetX = drag.offsetX != null ? cx - drag.offsetX : cx - current.w / 2;
+          const targetY = drag.offsetY != null ? cy - drag.offsetY : cy - current.h / 2;
           return {
             ...prev,
             titleBoxOverride: {
               w: current.w,
               h: current.h,
-              x: Math.max(0, Math.min(1 - current.w, cx - current.w / 2)),
-              y: Math.max(0, Math.min(1 - current.h, cy - current.h / 2)),
+              x: Math.max(0, Math.min(1 - current.w, targetX)),
+              y: Math.max(0, Math.min(1 - current.h, targetY)),
             },
           };
         });
@@ -1177,13 +1028,15 @@ export default function LDARObservationPathEditor({
             ? { x: fallback.x, y: fallback.y, w: fallback.w, h: fallback.h }
             : null);
           if (!current) return prev;
+          const targetX = drag.offsetX != null ? cx - drag.offsetX : cx - current.w / 2;
+          const targetY = drag.offsetY != null ? cy - drag.offsetY : cy - current.h / 2;
           return {
             ...prev,
             dateBoxOverride: {
               w: current.w,
               h: current.h,
-              x: Math.max(0, Math.min(1 - current.w, cx - current.w / 2)),
-              y: Math.max(0, Math.min(1 - current.h, cy - current.h / 2)),
+              x: Math.max(0, Math.min(1 - current.w, targetX)),
+              y: Math.max(0, Math.min(1 - current.h, targetY)),
             },
           };
         });
@@ -1195,16 +1048,14 @@ export default function LDARObservationPathEditor({
             b.id === drag.id
               ? {
                   ...b,
-                  x: Math.max(0, Math.min(1 - b.w, cx - b.w / 2)),
-                  y: Math.max(0, Math.min(1 - b.h, cy - b.h / 2)),
+                  x: Math.max(0, Math.min(1 - b.w, drag.offsetX != null ? cx - drag.offsetX : cx - b.w / 2)),
+                  y: Math.max(0, Math.min(1 - b.h, drag.offsetY != null ? cy - drag.offsetY : cy - b.h / 2)),
                 }
               : b,
           ),
         }));
         setHasUnsavedChanges(true);
       } else if (drag.kind === 'customtext-resize') {
-        // Drag the bottom-right corner — width/height follow the cursor.
-        // Height drives the font size, so this is how the user shrinks it.
         setPathData((prev) => ({
           ...prev,
           customTextBoxes: (prev.customTextBoxes ?? []).map((b) =>
@@ -1220,7 +1071,7 @@ export default function LDARObservationPathEditor({
         setHasUnsavedChanges(true);
       }
     },
-    [pageImage, siteplanTitlePos, datePos],
+    [pageImage, siteplanTitlePos, datePos, pushUndo],
   );
 
   const onSvgPointerUp = useCallback(() => {
@@ -1231,94 +1082,110 @@ export default function LDARObservationPathEditor({
     (e: React.PointerEvent, id: string) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
       dragRef.current = { kind: 'stop', id };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       setSelection({ kind: 'stop', id });
     },
-    [isEditMode, pushUndo],
+    [isEditMode],
   );
 
   const startWaypointDrag = useCallback(
     (e: React.PointerEvent, id: string) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
       dragRef.current = { kind: 'waypoint', id };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       setSelection({ kind: 'waypoint', id });
     },
-    [isEditMode, pushUndo],
+    [isEditMode],
   );
 
   const startLegendMove = useCallback(
     (e: React.PointerEvent) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
-      dragRef.current = { kind: 'legend-move' };
+      const norm = pageImage ? pointerToNormalized(e, svgRef.current, pageImage.w, pageImage.h) : null;
+      dragRef.current = {
+        kind: 'legend-move',
+        offsetX: norm ? norm.x - pathData.legend.x : undefined,
+        offsetY: norm ? norm.y - pathData.legend.y : undefined,
+      };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       setSelection({ kind: 'legend' });
     },
-    [isEditMode, pushUndo],
+    [isEditMode, pageImage, pathData.legend.x, pathData.legend.y],
   );
 
   const startLegendResize = useCallback(
     (e: React.PointerEvent) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
       dragRef.current = { kind: 'legend-resize' };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       setSelection({ kind: 'legend' });
     },
-    [isEditMode, pushUndo],
+    [isEditMode],
   );
 
   const startTitleboxDrag = useCallback(
     (e: React.PointerEvent) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
-      dragRef.current = { kind: 'titlebox-move' };
+      const norm = pageImage ? pointerToNormalized(e, svgRef.current, pageImage.w, pageImage.h) : null;
+      const box = pathData.titleBoxOverride ?? siteplanTitlePos;
+      dragRef.current = {
+        kind: 'titlebox-move',
+        offsetX: norm && box ? norm.x - box.x : undefined,
+        offsetY: norm && box ? norm.y - box.y : undefined,
+      };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     },
-    [isEditMode, pushUndo],
+    [isEditMode, pageImage, pathData.titleBoxOverride, siteplanTitlePos],
   );
 
   const startDateboxDrag = useCallback(
     (e: React.PointerEvent) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
-      dragRef.current = { kind: 'datebox-move' };
+      const norm = pageImage ? pointerToNormalized(e, svgRef.current, pageImage.w, pageImage.h) : null;
+      const box = pathData.dateBoxOverride ?? datePos;
+      dragRef.current = {
+        kind: 'datebox-move',
+        offsetX: norm && box ? norm.x - box.x : undefined,
+        offsetY: norm && box ? norm.y - box.y : undefined,
+      };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     },
-    [isEditMode, pushUndo],
+    [isEditMode, pageImage, pathData.dateBoxOverride, datePos],
   );
 
   const startCustomTextDrag = useCallback(
     (e: React.PointerEvent, id: string) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
-      dragRef.current = { kind: 'customtext-move', id };
+      const norm = pageImage ? pointerToNormalized(e, svgRef.current, pageImage.w, pageImage.h) : null;
+      const box = (pathData.customTextBoxes ?? []).find((b) => b.id === id);
+      dragRef.current = {
+        kind: 'customtext-move',
+        id,
+        offsetX: norm && box ? norm.x - box.x : undefined,
+        offsetY: norm && box ? norm.y - box.y : undefined,
+      };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       setSelection({ kind: 'customText', id });
     },
-    [isEditMode, pushUndo],
+    [isEditMode, pageImage, pathData.customTextBoxes],
   );
 
   const startCustomTextResize = useCallback(
     (e: React.PointerEvent, id: string) => {
       if (!isEditMode) return;
       e.stopPropagation();
-      pushUndo();
       dragRef.current = { kind: 'customtext-resize', id };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       setSelection({ kind: 'customText', id });
     },
-    [isEditMode, pushUndo],
+    [isEditMode],
   );
 
   // -----------------------------------------------------------
@@ -1329,21 +1196,22 @@ export default function LDARObservationPathEditor({
       if (!isEditMode || !pageImage) return;
       const norm = pointerToNormalized(e, svgRef.current, pageImage.w, pageImage.h);
       if (!norm) return;
-      // Figure out which inter-stop segment the click is on, so the new
-      // waypoint ends up shaping the right part of the route instead of
-      // getting dumped into the default (between stops 1 and 2).
       const inferred = inferAfterStop(norm, pathData.stops, pathData.waypoints);
       const newWp: LDARObservationPathWaypoint = {
         id: shortId('w'),
         x: norm.x,
         y: norm.y,
-        // Bind by id (renumber-safe); keep the number too for any legacy reader.
         afterStopId: inferred?.afterStopId,
         afterStop: inferred?.afterStop,
       };
       commitChange({
         ...pathData,
-        waypoints: [...pathData.waypoints, newWp],
+        waypoints: insertWaypointInSegmentOrder(
+          pathData.waypoints,
+          pathData.stops,
+          newWp,
+          inferred?.insertAfterWaypointId,
+        ),
       });
       setSelection({ kind: 'waypoint', id: newWp.id });
     },
@@ -1494,6 +1362,7 @@ export default function LDARObservationPathEditor({
       commitChange({
         ...pathData,
         stops: pathData.stops.filter((s) => s.id !== selection.id),
+        waypoints: pruneWaypointsForStopDelete(pathData.stops, pathData.waypoints, selection.id),
       });
     } else if (selection.kind === 'waypoint') {
       commitChange({
@@ -1509,17 +1378,19 @@ export default function LDARObservationPathEditor({
     setSelection(null);
   }, [selection, pathData, commitChange]);
 
-  // -----------------------------------------------------------
-  // Update the selected stop's label (legend text).
-  // -----------------------------------------------------------
+  const labelUndoArmedRef = useRef<string | null>(null);
   const updateSelectedStopLabel = useCallback((label: string) => {
     if (!selection || selection.kind !== 'stop') return;
+    if (labelUndoArmedRef.current !== selection.id) {
+      labelUndoArmedRef.current = selection.id;
+      pushUndo();
+    }
     setPathData((prev) => ({
       ...prev,
       stops: prev.stops.map((s) => (s.id === selection.id ? { ...s, label } : s)),
     }));
     setHasUnsavedChanges(true);
-  }, [selection]);
+  }, [selection, pushUndo]);
 
   // -----------------------------------------------------------
   // Toggle the selected stop on/off the drawn path. Off-path stops stay in
@@ -1549,6 +1420,7 @@ export default function LDARObservationPathEditor({
     commitChange({
       ...pathData,
       stops: pathData.stops.filter((s) => s.id !== id),
+      waypoints: pruneWaypointsForStopDelete(pathData.stops, pathData.waypoints, id),
     });
     if (selection && selection.kind === 'stop' && selection.id === id) setSelection(null);
     if (editingLegendItemId === id) setEditingLegendItemId(null);
@@ -2073,28 +1945,33 @@ export default function LDARObservationPathEditor({
                 </>
               )}
 
-              {/* Waypoints — only visible in edit mode */}
+              {/* Waypoints — only visible in edit mode for active on-path segments */}
               {isEditMode &&
-                waypoints.map((wp) => {
-                  const isSelected = selection?.kind === 'waypoint' && selection.id === wp.id;
-                  return (
-                    <circle
-                      key={wp.id}
-                      cx={wp.x * W}
-                      cy={wp.y * H}
-                      r={VISUAL.waypointRadius}
-                      fill={VISUAL.waypointFill}
-                      stroke={isSelected ? '#1d4ed8' : VISUAL.waypointBorder}
-                      strokeWidth={isSelected ? 3 : 2}
-                      style={{ cursor: 'grab' }}
-                      onPointerDown={(e) => startWaypointDrag(e, wp.id)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelection({ kind: 'waypoint', id: wp.id });
-                      }}
-                    />
-                  );
-                })}
+                (() => {
+                  const activeWpIds = getActiveSegmentWaypointIds(stops, waypoints);
+                  return waypoints
+                    .filter((wp) => activeWpIds.has(wp.id))
+                    .map((wp) => {
+                      const isSelected = selection?.kind === 'waypoint' && selection.id === wp.id;
+                      return (
+                        <circle
+                          key={wp.id}
+                          cx={wp.x * W}
+                          cy={wp.y * H}
+                          r={VISUAL.waypointRadius}
+                          fill={VISUAL.waypointFill}
+                          stroke={isSelected ? '#1d4ed8' : VISUAL.waypointBorder}
+                          strokeWidth={isSelected ? 3 : 2}
+                          style={{ cursor: 'grab' }}
+                          onPointerDown={(e) => startWaypointDrag(e, wp.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelection({ kind: 'waypoint', id: wp.id });
+                          }}
+                        />
+                      );
+                    });
+                })()}
 
               {/* Numbered stops */}
               {stops.map((stop) => {
@@ -2196,7 +2073,11 @@ export default function LDARObservationPathEditor({
                   onMoveStart={startLegendMove}
                   onResizeStart={startLegendResize}
                   onSelect={() => setSelection({ kind: 'legend' })}
-                  onTitleDoubleClick={() => isEditMode && setEditingLegendTitle(true)}
+                  onTitleDoubleClick={() => {
+                    if (!isEditMode) return;
+                    pushUndo();
+                    setEditingLegendTitle(true);
+                  }}
                   editingTitle={editingLegendTitle}
                   onTitleChange={(newTitle) => {
                     setPathData((prev) => ({ ...prev, legend: { ...prev.legend, title: newTitle } }));
@@ -2206,6 +2087,7 @@ export default function LDARObservationPathEditor({
                   editingItemId={editingLegendItemId}
                   onItemDoubleClick={(id) => {
                     if (!isEditMode) return;
+                    pushUndo();
                     setEditingLegendItemId(id);
                   }}
                   onItemLabelChange={(id, label) => {
@@ -2472,23 +2354,23 @@ function Legend({
   const charsPerLine = Math.max(6, Math.floor(labelMaxWidth / approxCharWidth));
   const estimateLines = (text: string) => {
     if (!text) return 1;
-    // Approximate wrap: total chars / chars-per-line, rounded up. Slightly
-    // generous so labels with long unbreakable tokens still get enough
-    // vertical room.
-    return Math.max(1, Math.ceil((text.length + 1) / charsPerLine));
+    // Use the exact same word-wrapper as svgToPdfBlob so auto-grown legend height
+    // matches the baked PDF line-for-line without collisions.
+    return Math.max(1, wrapText(text, charsPerLine).length);
   };
   const itemHeight = (text: string) => {
     const textHeight = estimateLines(text) * itemFontSize * 1.3;
     return Math.max(circleR * 2 + 8, textHeight + 8);
   };
 
-  // Sum item heights to compute the effective legend height.
+  // Sum item heights to compute the effective legend height and clamp `y` inside the page.
   const totalItemsHeight = items.reduce((sum, it) => sum + itemHeight(it.label), 0);
   const contentH = titleHeight + totalItemsHeight + 8; // titleHeight + items + bottom pad
   const h = Math.max(minH, contentH);
+  const clampedY = Math.max(0, Math.min(y, imgH - h));
 
   // Stream items into y positions using their per-item heights.
-  let cursor = y + titleHeight + 4;
+  let cursor = clampedY + titleHeight + 4;
   const itemLayout = items.map((it) => {
     const ih = itemHeight(it.label);
     const top = cursor;
@@ -2507,7 +2389,7 @@ function Legend({
       {/* Background box — sized to effective height (≥ user-set min). */}
       <rect
         x={x}
-        y={y}
+        y={clampedY}
         width={w}
         height={h}
         fill={VISUAL.legendBg}
@@ -2522,20 +2404,27 @@ function Legend({
       {!editingTitle ? (
         <text
           x={x + w / 2}
-          y={y + titleHeight / 2}
+          y={clampedY + titleHeight / 2}
           textAnchor="middle"
           dominantBaseline="central"
           fill={VISUAL.legendBorder}
           fontSize={titleFontSize}
           fontWeight={700}
           fontFamily="system-ui, -apple-system, sans-serif"
-          pointerEvents="none"
-          onDoubleClick={onTitleDoubleClick}
+          pointerEvents={isEditMode ? 'auto' : 'none'}
+          style={{ cursor: isEditMode ? 'text' : 'default' }}
+          onPointerDown={(e) => {
+            if (isEditMode) onMoveStart(e);
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            onTitleDoubleClick();
+          }}
         >
           {legend.title || 'LDAR OBSERVATION PATH'}
         </text>
       ) : (
-        <foreignObject x={x + 6} y={y + 4} width={w - 12} height={titleHeight - 6}>
+        <foreignObject x={x + 6} y={clampedY + 4} width={w - 12} height={titleHeight - 6}>
           <input
             autoFocus
             value={legend.title || ''}
@@ -2564,8 +2453,8 @@ function Legend({
       <line
         x1={x + 8}
         x2={x + w - 8}
-        y1={y + titleHeight}
-        y2={y + titleHeight}
+        y1={clampedY + titleHeight}
+        y2={clampedY + titleHeight}
         stroke={VISUAL.legendBorder}
         strokeWidth={1.5}
         opacity={0.4}

@@ -274,8 +274,9 @@ function placeAnchoredPopover(
 }
 
 export default function RouteMap({ result, homeBase, nextRouteDayNumber, selectedDay = null, onReassignFacility, onBulkReassignFacilities, onRemoveFacilityFromRoute, isRouteEditing = false, domainRefreshToken, isFullScreen = false, onUpdateRoute, accountId, settings, inspections = [], completedVisibility = { hideAllCompleted: false, hideInternallyCompleted: false, hideValidPlans: false, hideExpiringPlans: false, hideExternallyCompleted: false, hideCurrentLdar: false }, facilities = [], userId, teamNumber = 1, onFacilitiesChange, onFacilityPatch, onAddFacilityToRoute, onAddFacilitiesToRoute, onShowOnMap, targetCoords, onNavigateToView, onToggleHideCompleted, onToggleMarkerScope, onEnterFullscreen, onExitFullscreen, onClearTargetCoords, navigationMode: externalNavigationMode, onNavigationModeChange, onInspectionFormActiveChange, onInspectionRouteStopCompleted, onLdarRouteStopCompleted, onManualInspectionCompletion, triggerFitBounds, onEditFacility, locationTracking: externalLocationTracking, onLocationTrackingChange, surveyType = 'all', surveyTypeKind, showOnlyRouteFacilities = false, planRouteStopsByFacilityId, routeStatusStopsByScope, routeStatusRunInitialized }: RouteMapProps) {
-  const { user } = useAuth();
-  const canAccessLdarMode = canUserAccessLdarMode(user?.email);
+  const { user, supabaseUser } = useAuth();
+  const canAccessLdarMode = canUserAccessLdarMode(user?.email || supabaseUser?.email);
+  const [localLdarRefreshSeq, setLocalLdarRefreshSeq] = useState(0);
   const { isOnline } = useOnlineStatus();
   const rawEffectiveKind: MapEffectiveSurveyKind =
     surveyTypeKind ??
@@ -400,7 +401,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
     return () => {
       cancelled = true;
     };
-  }, [accountId, isOnline, canAccessLdarMode, facilities.length, domainRefreshToken]);
+  }, [accountId, isOnline, canAccessLdarMode, facilities.length, domainRefreshToken, localLdarRefreshSeq]);
 
   const leaksByFacilityId = useMemo(() => {
     const map = new Map<string, LDARLeak[]>();
@@ -5324,6 +5325,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
           }}
           onFacilityUpdated={(patch) => {
             if (patch) onFacilityPatch?.(ldarDetailFacility.id, patch);
+            setLocalLdarRefreshSeq(seq => seq + 1);
             onFacilitiesChange?.();
           }}
           onLdarSurveyCompleted={(facId, survId) => {
@@ -5352,6 +5354,7 @@ export default function RouteMap({ result, homeBase, nextRouteDayNumber, selecte
             if (savedSurvey.status === 'completed') {
               await onLdarRouteStopCompleted?.(ldarSurveyFacility.id, savedSurvey.id);
             }
+            setLocalLdarRefreshSeq(seq => seq + 1);
             onFacilitiesChange?.();
           }}
         />

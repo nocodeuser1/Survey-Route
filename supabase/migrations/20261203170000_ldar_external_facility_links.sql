@@ -1,11 +1,11 @@
 /*
   # Saved matches between outside-system LDAR facilities and Survey Route pads
 
-  Why: LeakTracker Pro names its sites differently from Survey Route (and
-  lists a pad's CVS / flare as its own "sub-facility"). The importer could
-  only remember a manual "this LeakTracker site = that pad" choice for the
+  Why: External LDAR systems may name sites differently from Survey Route (and
+  list a pad's CVS / flare as its own "sub-facility"). The importer previously
+  only remembered a manual "this external site = that pad" choice for the
   sheet on screen, so surveys and leaks for a manually matched site did not
-  follow it, and two LeakTracker records on one pad overwrote each other.
+  follow it, and two external records on one pad overwrote each other.
 
   1. ldar_external_facility_links: one row per outside facility record
      (name + sub-facility) per account. Holds every record from the export,
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS public.ldar_external_facility_links (
 );
 
 COMMENT ON TABLE public.ldar_external_facility_links IS
-  'Every facility record from an outside LDAR system (e.g. LeakTracker Pro) and the Survey Route facility it belongs to.';
+  'Every facility record from an external LDAR system and the Survey Route facility it belongs to.';
 
 CREATE INDEX IF NOT EXISTS idx_ldar_ext_links_facility
   ON public.ldar_external_facility_links(facility_id)
@@ -148,7 +148,7 @@ REVOKE ALL ON FUNCTION public.ldar_set_external_facility_names(uuid, text, text,
 GRANT EXECUTE ON FUNCTION public.ldar_set_external_facility_names(uuid, text, text, text[], text[], text[]) TO authenticated;
 
 -- 4. Move imported history to the facility each saved match points at -------
--- A LeakTracker site name is the unit of matching: a site's sub-facility
+-- An external site name is the unit of matching: a site's sub-facility
 -- records (CVS, flare...) always go to the site's pad. Names are compared
 -- ignoring case and extra spaces but not punctuation ("Federal 1-12H" and
 -- "Federal 11-2H" stay two sites), the same way the importer does (siteKey

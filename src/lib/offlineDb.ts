@@ -59,6 +59,7 @@ export type OfflineMutationKind =
   | 'inspection_followup'
   | 'facility_survey_data_upsert'
   | 'ldar_survey_upsert'
+  | 'ldar_survey_delete'
   | 'ldar_leak_upsert'
   | 'ldar_leak_delete'
   | 'route_plan_stop_complete'

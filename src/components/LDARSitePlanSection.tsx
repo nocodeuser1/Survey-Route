@@ -2,7 +2,13 @@ import { useState } from 'react';
 import { CheckCircle2, FileText, ExternalLink, RefreshCcw, Circle, Loader2, Download, Trash2 } from 'lucide-react';
 import { supabase, type Facility } from '../lib/supabase';
 import { formatDate } from '../utils/dateUtils';
-import { buildLdarSitePlanFilename, getLdarPlanDocumentDate } from '../utils/ldar';
+import { buildLdarSitePlanFilename, getLdarPlanDocumentDate, getLdarPlanFileHref } from '../utils/ldar';
+import { extractStoragePathFromPublicUrl } from '../utils/spccPlans';
+import {
+  enqueueFacilityPatch,
+  isOfflineNow,
+  isOfflineOrNetworkError,
+} from '../lib/offlineSyncEngine';
 import InlineLDARSitePlanUpload from './InlineLDARSitePlanUpload';
 
 /**
@@ -45,12 +51,8 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
   // Resolve the on-file PDF (prefer the baked/annotated version) + a
   // cache-busted URL. Shared by the view link and the canonical download.
   const annotatedUrl = facility.ldar_observation_path_data?.annotated_pdf_url ?? null;
-  const annotatedTs = facility.ldar_observation_path_data?.annotated_pdf_uploaded_at ?? null;
   const sourceUrl = facility.ldar_site_plan_url ?? null;
-  const sourceTs = facility.ldar_site_plan_uploaded_at ?? null;
-  const baseUrl = annotatedUrl ?? sourceUrl;
-  const fileTs = annotatedUrl ? annotatedTs : sourceTs;
-  const fileHref = baseUrl ? (fileTs ? `${baseUrl}?t=${encodeURIComponent(fileTs)}` : baseUrl) : null;
+  const fileHref = getLdarPlanFileHref(facility);
   const displayFilename = annotatedUrl
     ? `${facility.name || 'Facility'} — LDAR Observation Plan.pdf`
     : facility.ldar_site_plan_filename || 'Site Plan.pdf';
@@ -99,7 +101,9 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
     setError(null);
     try {
       const toPath = (url: string | null | undefined) =>
-        url ? decodeURIComponent(url.replace(/^.*\/ldar-site-plans\//, '').split('?')[0]) : null;
+        url && !url.startsWith('blob:') && !url.startsWith('offline://')
+          ? extractStoragePathFromPublicUrl(url, 'ldar-site-plans')
+          : null;
       const paths = [toPath(sourceUrl), toPath(annotatedUrl)].filter((p): p is string => !!p);
       if (paths.length) {
         const { error: rmErr } = await supabase.storage.from('ldar-site-plans').remove(paths);
@@ -131,42 +135,59 @@ export default function LDARSitePlanSection({ facility, darkMode, onChange }: LD
   const handleToggleCompleted = async () => {
     setIsToggling(true);
     setError(null);
+    const nowIso = new Date().toISOString();
+    const buildPatch = (completedBy: string | null): Partial<Facility> =>
+      isCompleted
+        ? {
+            ldar_site_plan_completed: false,
+            ldar_site_plan_completed_at: null,
+            ldar_site_plan_completed_by: null,
+          }
+        : {
+            ldar_site_plan_completed: true,
+            ldar_site_plan_completed_at: nowIso,
+            ldar_site_plan_completed_by: completedBy,
+          };
+
     try {
+      if (isOfflineNow()) {
+        const patch = buildPatch(null);
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `LDAR site plan status · ${facility.name}`,
+        });
+        Object.assign(facility, patch);
+        onChange();
+        return;
+      }
+
       const { data: userData } = await supabase.auth.getUser();
       const completedBy = userData?.user?.id ?? null;
-      const nowIso = new Date().toISOString();
-
-      if (isCompleted) {
-        // Un-complete. Keep the file URL intact (user may re-complete soon).
-        const patch = {
-          ldar_site_plan_completed: false,
-          ldar_site_plan_completed_at: null,
-          ldar_site_plan_completed_by: null,
-        };
-        const { error: updateError } = await supabase
-          .from('facilities')
-          .update(patch)
-          .eq('id', facility.id);
-        if (updateError) throw updateError;
-        // Mutate the prop in place so the parent's re-render reflects the new
-        // state immediately. Mirrors the updateFacilityField pattern used in
-        // FacilityDetailModal.
-        Object.assign(facility, patch);
-      } else {
-        const patch = {
-          ldar_site_plan_completed: true,
-          ldar_site_plan_completed_at: nowIso,
-          ldar_site_plan_completed_by: completedBy,
-        };
-        const { error: updateError } = await supabase
-          .from('facilities')
-          .update(patch)
-          .eq('id', facility.id);
-        if (updateError) throw updateError;
-        Object.assign(facility, patch);
-      }
+      const patch = buildPatch(completedBy);
+      const { error: updateError } = await supabase
+        .from('facilities')
+        .update(patch)
+        .eq('id', facility.id);
+      if (updateError) throw updateError;
+      Object.assign(facility, patch);
       onChange();
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        const patch = buildPatch(null);
+        await enqueueFacilityPatch({
+          accountId: facility.account_id || '',
+          facilityId: facility.id,
+          facilityName: facility.name,
+          patch,
+          label: `LDAR site plan status · ${facility.name}`,
+        });
+        Object.assign(facility, patch);
+        onChange();
+        return;
+      }
       console.error('Error toggling LDAR completion:', err);
       setError(err.message || 'Failed to update LDAR status');
     } finally {

@@ -67,22 +67,34 @@ export async function findDateInPdfPage(
   const minY = options.minNormalizedY ?? 0.7;
   const viewport = pdfPage.getViewport({ scale: 1 });
   const textContent = await pdfPage.getTextContent();
-  // Match the entire item — anchor at start/end so we don't accidentally
-  // catch a date embedded inside other text. Trim whitespace tolerantly.
-  // Accepts "/" OR "-" separators (templates use both, e.g. 6/5/26 and
-  // 3-24-2023).
-  const datePattern = /^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\s*$/;
+  // Match standalone date cells ("6/5/26", "3-24-2023") as well as combined
+  // "DATE: 10/25/21" single-item cells in CAD title blocks.
+  const datePattern = /^\s*(date\s*:?\s*)?((\d{1,2})[/-](\d{1,2})[/-](\d{2,4}))\s*$/i;
 
   for (const raw of textContent.items as Array<Record<string, unknown>>) {
     const str = typeof raw.str === 'string' ? raw.str : '';
     const transform = raw.transform as number[] | undefined;
     if (!str || !transform || transform.length < 6) continue;
-    if (!datePattern.test(str)) continue;
+    const m = str.match(datePattern);
+    if (!m) continue;
+    const prefix = m[1] || '';
+    const dateOnly = m[2];
+    const box = textItemToBoundingBox(raw, transform, str, viewport);
     // Only accept matches in the bottom band — title-block dates only.
-    const ty = transform[5];
-    const normalizedBaseline = (viewport.height - ty) / viewport.height;
+    const normalizedBaseline = box.y + box.h * 0.85;
     if (normalizedBaseline < minY) continue;
-    return textItemToBoundingBox(raw, transform, str, viewport);
+    if (prefix.length > 0 && str.trim().length > 0) {
+      const ratio = prefix.trimStart().length / str.trim().length;
+      const shiftX = box.w * ratio;
+      return {
+        x: box.x + shiftX,
+        y: box.y,
+        w: Math.max(0.01, box.w - shiftX),
+        h: box.h,
+        matchedText: dateOnly,
+      };
+    }
+    return { ...box, matchedText: dateOnly };
   }
   return null;
 }
@@ -104,33 +116,47 @@ export async function findDateInPdfPage(
  * The fix is conceptually trivial: subtract the full itemHeight to
  * land at the actual top of the text, with a small bleed for ascenders.
  */
+function multiplyMatrix(m1: number[], m2: number[]): number[] {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
 function textItemToBoundingBox(
   raw: Record<string, unknown>,
   transform: number[],
   str: string,
-  viewport: { width: number; height: number },
+  viewport: { width: number; height: number; transform?: number[] },
 ): TextBoundingBox {
-  const scaleY = Math.abs(transform[3]) || 12;
-  const tx = transform[4];
-  const ty = transform[5];
+  // Project PDF user-space text matrix through viewport.transform when available
+  // so rotated pages (/Rotate 90 / 270) and shifted CropBoxes land accurately.
+  const vTransform = Array.isArray(viewport.transform) && viewport.transform.length >= 6
+    ? viewport.transform
+    : [1, 0, 0, -1, 0, viewport.height];
+  const mat = multiplyMatrix(vTransform, transform);
+
+  const glyphScale = Math.hypot(mat[2], mat[3]) || Math.hypot(mat[0], mat[1]) || 12;
+  const vx = mat[4];
+  const vy = mat[5];
   const itemHeight =
-    typeof raw.height === 'number' && raw.height > 0 ? raw.height : scaleY;
+    typeof raw.height === 'number' && raw.height > 0 ? raw.height : glyphScale;
   const itemWidth =
     typeof raw.width === 'number' && raw.width > 0
       ? raw.width
       : str.length * itemHeight * 0.55;
 
-  // Top of the actual text (top of the cap), with a tiny upward bleed
-  // (~5% of itemHeight) so antialiased ascenders are fully covered.
-  const baselineImgY = viewport.height - ty;
+  // `vy` is the baseline in top-left viewport coords (Y down).
+  const baselineImgY = vy;
   const topImgY = baselineImgY - itemHeight - itemHeight * 0.05;
-  // Total cover height = ascender bleed (top) + cap (itemHeight) + small
-  // descender pad (bottom). 1.15 * itemHeight is enough for the
-  // descender of letters like 'p', 'y' without bleeding into the next line.
   const coverH = itemHeight * 1.15;
 
   return {
-    x: tx / viewport.width,
+    x: vx / viewport.width,
     y: topImgY / viewport.height,
     w: itemWidth / viewport.width,
     h: coverH / viewport.height,

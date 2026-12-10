@@ -15,7 +15,7 @@ import FacilitySurveyView from './FacilitySurveyView';
 import SPCCStatusBadge from './SPCCStatusBadge';
 import SPCCInspectionBadge from './SPCCInspectionBadge';
 import { getEffectiveInspectionTimestamp, getFacilityInspectionExpiry, getNewestCompletedInspection, isFacilityInspectionCurrent, isInspectionValid } from '../utils/inspectionUtils';
-import { getFacilityLdarCompliance, canUserAccessLdarMode, facilityNeedsLdarAttention, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
+import { getFacilityLdarCompliance, canUserAccessLdarMode, facilityNeedsLdarAttention, getLdarPlanFileHref, LDAR_FREQUENCY_LABELS } from '../utils/ldar';
 import { useAuth } from '../contexts/AuthContext';
 import { getRouteStatusRenderModel, resolveInspectionDisplayStatus, type InspectionDisplayStatus, type RouteStatusRenderModel } from '../utils/routeStatus';
 import { APP_TIME_ZONE, parseLocalDate } from '../utils/dateUtils';
@@ -1764,10 +1764,7 @@ export default function SurveyMode({ result, facilities, routeFacilityIds, userI
                                   : ldarComp.status === 'due_60'
                                     ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200'
                                     : 'bg-teal-100 dark:bg-teal-900/40 text-teal-800 dark:text-teal-200';
-                            const walkingPathUrl =
-                              facility.ldar_observation_path_data?.annotated_pdf_url ||
-                              facility.ldar_site_plan_url ||
-                              null;
+                            const walkingPathUrl = getLdarPlanFileHref(facility);
                             return (
                               <>
                                 <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold ${tone}`}>

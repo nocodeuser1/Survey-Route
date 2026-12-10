@@ -370,8 +370,7 @@ export interface Facility {
   ldar_open_leaks_count?: number;
   ldar_dor_leaks_count?: number;
   ldar_equipment_inventory?: LDARFacilityInventory | null;
-  // History imported from another LDAR system (e.g. LeakTracker Pro). See
-  // migration 20261203120000_ldar_leaktracker_history.sql.
+  // History imported from an external LDAR system.
   ldar_external_source?: string | null;
   ldar_external_id?: string | null;
   ldar_external_status?: string | null;
@@ -767,6 +766,7 @@ export interface NotificationPreferences {
   account_id: string;
   receive_spcc_reminders: boolean;
   receive_inspection_reminders: boolean;
+  receive_ldar_reminders?: boolean;
   reminder_days_before: number[];
   email_enabled: boolean;
   in_app_enabled: boolean;
@@ -905,7 +905,7 @@ export interface SPCCComplianceTracking {
 }
 
 // ============================================================================
-// LDAR Mode Interfaces (LeakTracker Pro Parity)
+// LDAR Mode Interfaces
 // ============================================================================
 
 export type LDARSurveyFrequency =

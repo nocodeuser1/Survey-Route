@@ -5786,7 +5786,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
               {spccMode === 'plan' && !invoiceView && !isLoading && (() => {
                 let oc = 0;
                 let cc = 0;
-                facilities.filter(f => f.status !== 'sold').forEach(facility => {
+                facilities.filter(f => f.status !== 'sold' && f.status !== 'shut_in').forEach(facility => {
                   const planStatus = getFacilityPlanStatus(facility);
                   if (planStatus === 'overdue') oc++; else cc++;
                 });
@@ -5892,7 +5892,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 let dueSoonCount = 0;
                 let leaksSitesCount = 0;
                 let currentCount = 0;
-                facilities.filter(f => f.status !== 'sold').forEach(f => {
+                facilities.filter(f => f.status !== 'sold' && f.status !== 'shut_in').forEach(f => {
                   const comp = getFacilityLdarCompliance(f);
                   if (comp.status === 'overdue') overdueCount++;
                   else if (comp.status === 'due_soon_30' || comp.status === 'pending_initial') dueSoonCount++;
@@ -6459,14 +6459,14 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                           type="button"
                           onClick={() => {
                             setShowMobileTools(false);
-                            // LDAR mode: the only import that belongs here is LeakTracker Pro.
+                            // LDAR mode: opens the multi-sheet LDAR Excel/CSV importer.
                             if (spccMode === 'ldar') setShowLdarImportModal(true);
                             else setShowUpload(true);
                           }}
                           className="flex min-h-12 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-left text-sm font-medium text-gray-700 hover:border-blue-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200"
                         >
                           <Upload className={`h-4 w-4 ${spccMode === 'ldar' ? 'text-teal-600 dark:text-teal-400' : 'text-blue-600 dark:text-blue-400'}`} />
-                          {spccMode === 'ldar' ? 'Import LeakTracker' : 'Import CSV'}
+                          {spccMode === 'ldar' ? 'Import LDAR Data' : 'Import CSV'}
                         </button>
                         {spccMode === 'plan' && (
                           <button
@@ -6577,18 +6577,18 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                 <TouchTooltipButton
                   id="tb-import"
                   tooltip={spccMode === 'ldar'
-                    ? 'Import Facilities, Surveys & Leaks from LeakTracker Pro (.xlsx / .csv)'
+                    ? 'Import LDAR Facilities, Surveys & Leaks (.xlsx / .csv)'
                     : 'Import CSV'}
                   onClick={() => {
-                    // In LDAR mode this opens the LeakTracker importer; the general
-                    // facility import would add LeakTracker sites as new pads.
+                    // In LDAR mode this opens the LDAR multi-sheet importer so
+                    // imported records match existing pads instead of duplicating them.
                     if (spccMode === 'ldar') setShowLdarImportModal(true);
                     else setShowUpload(true);
                   }}
                   className="flex items-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-900 dark:hover:text-white transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span className="hidden lg:inline">{spccMode === 'ldar' ? 'Import LTP' : 'Import'}</span>
+                  <span className="hidden lg:inline">{spccMode === 'ldar' ? 'Import LDAR' : 'Import'}</span>
                 </TouchTooltipButton>
                 {spccMode === 'plan' && (
                   <TouchTooltipButton
@@ -8352,7 +8352,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
         onBulkDownloadPlans={() => handleBulkLdarDownload('plan')}
       />
 
-      {/* LeakTracker Pro Excel / CSV Importer */}
+      {/* LDAR Multi-Sheet Excel / CSV Importer */}
       <LDARImportModal
         isOpen={showLdarImportModal}
         onClose={() => setShowLdarImportModal(false)}

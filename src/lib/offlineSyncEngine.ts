@@ -870,8 +870,9 @@ export async function enqueueLdarSurveySave(params: {
   surveyId: string;
   payload: Record<string, unknown>;
   snapshotSurvey: LDARSurvey;
-  sessionLeakIds: string[];
+  sessionLeakIds?: string[];
   facilityPatch?: Partial<Facility>;
+  isNewOfflineRecord?: boolean;
 }): Promise<OfflineMutationEntry> {
   // Update cached surveys immediately
   const cached = await getCachedAccountLdarSurveys(params.accountId);
@@ -883,6 +884,50 @@ export async function enqueueLdarSurveySave(params: {
   if (params.facilityPatch) {
     await patchOfflineFacility(params.facilityId, params.facilityPatch);
   }
+
+  const sessionLeakIds = Array.isArray(params.sessionLeakIds) ? params.sessionLeakIds : [];
+
+  // Bind any inline leaks queued earlier in this offline survey session to `surveyId`
+  // so they carry `survey_id` and `dependsOnRecordId` when Phase A replays (priority 20 -> 25).
+  if (sessionLeakIds.length > 0) {
+    const leakIdSet = new Set(sessionLeakIds);
+    const cachedLeaks = await getCachedAccountLdarLeaks(params.accountId);
+    let leaksChanged = false;
+    const updatedCachedLeaks = cachedLeaks.map((l) => {
+      if (leakIdSet.has(l.id) && l.survey_id !== params.surveyId) {
+        leaksChanged = true;
+        return { ...l, survey_id: params.surveyId };
+      }
+      return l;
+    });
+    if (leaksChanged) {
+      await cacheAccountLdarLeaks(params.accountId, updatedCachedLeaks);
+    }
+
+    for (const leakId of sessionLeakIds) {
+      const pendingLeakMutations = await getOfflineMutationsByDedupeKey(`ldar_leak:${leakId}`);
+      for (const lm of pendingLeakMutations) {
+        const prevInnerPayload = (lm.payload?.payload as Record<string, unknown>) || {};
+        const prevSnapshot = lm.payload?.snapshotLeak as LDARLeak | undefined;
+        await putOfflineMutation({
+          ...lm,
+          dependsOnRecordId: params.surveyId,
+          payload: {
+            ...lm.payload,
+            payload: { ...prevInnerPayload, survey_id: params.surveyId },
+            ...(prevSnapshot ? { snapshotLeak: { ...prevSnapshot, survey_id: params.surveyId } } : {}),
+          },
+          updatedAt: Date.now(),
+        });
+      }
+    }
+  }
+
+  const existingUpserts = await getOfflineMutationsByDedupeKey(`ldar_survey:${params.surveyId}`);
+  const wasNewOffline =
+    existingUpserts.length > 0
+      ? Boolean(existingUpserts[0].payload?.isNewOfflineRecord)
+      : Boolean(params.isNewOfflineRecord);
 
   return upsertMutation({
     accountId: params.accountId,
@@ -896,10 +941,62 @@ export async function enqueueLdarSurveySave(params: {
       facilityId: params.facilityId,
       payload: { ...params.payload, id: params.surveyId },
       snapshotSurvey: params.snapshotSurvey,
-      sessionLeakIds: params.sessionLeakIds,
+      sessionLeakIds,
       facilityPatch: params.facilityPatch ?? null,
+      isNewOfflineRecord: wasNewOffline,
     },
     label: `LDAR Survey · ${params.facilityName} (${params.snapshotSurvey.status === 'completed' ? 'Completed' : 'Draft'})`,
+  });
+}
+
+export async function enqueueLdarSurveyDelete(params: {
+  accountId: string;
+  surveyId: string;
+  facilityName?: string;
+}): Promise<void> {
+  const pendingUpserts = await getOfflineMutationsByDedupeKey(`ldar_survey:${params.surveyId}`);
+  const wasCreatedOfflineOnly =
+    pendingUpserts.length > 0 &&
+    pendingUpserts.every((m) => m.payload?.isNewOfflineRecord === true);
+
+  for (const m of pendingUpserts) {
+    await deleteOfflineMutation(m.id);
+  }
+
+  // Also cancel any queued route stop completion depending on this deleted survey
+  const allMutations = await getAllOfflineMutations(params.accountId);
+  for (const m of allMutations) {
+    if (m.kind === 'route_ldar_stop_complete' && m.dependsOnRecordId === params.surveyId) {
+      await deleteOfflineMutation(m.id);
+    }
+  }
+
+  const pendingMedia = await getAllPendingLdarMedia(params.accountId);
+  for (const media of pendingMedia) {
+    if (media.recordTable === 'ldar_surveys' && media.recordId === params.surveyId) {
+      await removeQueuedLdarMedia(media.id);
+    }
+  }
+
+  const cached = await getCachedAccountLdarSurveys(params.accountId);
+  await cacheAccountLdarSurveys(
+    params.accountId,
+    cached.filter((s) => s.id !== params.surveyId),
+  );
+
+  if (wasCreatedOfflineOnly) {
+    notifyOfflineSyncChange();
+    return;
+  }
+
+  await upsertMutation({
+    accountId: params.accountId,
+    kind: 'ldar_survey_delete',
+    dedupeKey: `ldar_survey_delete:${params.surveyId}`,
+    priority: 42,
+    recordId: params.surveyId,
+    payload: { surveyId: params.surveyId },
+    label: `Delete LDAR Survey${params.facilityName ? ` · ${params.facilityName}` : ''}`,
   });
 }
 
@@ -1370,8 +1467,19 @@ export async function enqueueLdarSitePlanPdfUpload(params: {
   existingCompletedAt?: string | null;
   existingCompletedBy?: string | null;
 }): Promise<OfflineMediaEntry> {
+  // Deduplicate any previously queued LDAR site plan PDF upload for this facility.
+  const existingMedia = await getOfflineMediaByParent(params.facilityId);
+  for (const prev of existingMedia) {
+    if (prev.kind === 'ldar_site_plan_pdf') {
+      revokeCachedBlobUrl(prev.id);
+      await deleteOfflineMedia(prev.id);
+    }
+  }
+
   const id = generateOfflineUuid();
   const now = Date.now();
+  const completedAt = params.existingCompletedAt ?? params.uploadedAt;
+  const completedBy = params.existingCompletedBy ?? params.completedBy ?? null;
   const entry: OfflineMediaEntry = {
     id,
     accountId: params.accountId,
@@ -1388,8 +1496,8 @@ export async function enqueueLdarSitePlanPdfUpload(params: {
       facilityId: params.facilityId,
       fileName: params.fileName,
       uploadedAt: params.uploadedAt,
-      completedAt: params.existingCompletedAt ?? params.uploadedAt,
-      completedBy: params.existingCompletedBy ?? params.completedBy ?? null,
+      completedAt,
+      completedBy,
     },
     label: `LDAR Site Plan PDF · ${params.facilityName}`,
     status: 'pending',
@@ -1400,6 +1508,17 @@ export async function enqueueLdarSitePlanPdfUpload(params: {
     updatedAt: now,
   };
   await putOfflineMedia(entry);
+  const previewUrl = await getQueuedMediaBlobUrl(id);
+  await patchOfflineFacility(params.facilityId, {
+    ldar_site_plan_url: previewUrl ?? `offline://ldar-site-plan/${id}`,
+    ldar_site_plan_filename: params.fileName,
+    ldar_site_plan_uploaded_at: params.uploadedAt,
+    ldar_site_plan_completed: true,
+    ldar_site_plan_completed_at: completedAt,
+    ldar_site_plan_completed_by: completedBy,
+    ldar_site_plan_source_page: null,
+    ldar_observation_path_data: null,
+  });
   notifyOfflineSyncChange();
   requestBackgroundSync();
   return entry;
@@ -1414,8 +1533,12 @@ export async function mergeFacilitiesWithOfflineQueue(
   facilities: Facility[],
 ): Promise<Facility[]> {
   if (!accountId) return facilities;
-  const mutations = await getAllOfflineMutations(accountId);
-  if (mutations.length === 0) return facilities;
+  const [mutations, media] = await Promise.all([
+    getAllOfflineMutations(accountId),
+    getAllOfflineMedia(accountId),
+  ]);
+  const pendingLdarSitePlans = media.filter((m) => m.kind === 'ldar_site_plan_pdf');
+  if (mutations.length === 0 && pendingLdarSitePlans.length === 0) return facilities;
 
   const byId = new Map<string, Facility>(facilities.map((f) => [f.id, { ...f }]));
   for (const m of mutations) {
@@ -1449,6 +1572,27 @@ export async function mergeFacilitiesWithOfflineQueue(
           spcc_inspection_date: new Date(m.createdAt).toISOString().slice(0, 10),
         });
       }
+    }
+  }
+  for (const planMedia of pendingLdarSitePlans) {
+    const target = byId.get(planMedia.facilityId);
+    if (target) {
+      const previewUrl = await getQueuedMediaBlobUrl(planMedia.id);
+      const uploadedAt =
+        (planMedia.metadata?.uploadedAt as string) || new Date(planMedia.createdAt).toISOString();
+      byId.set(planMedia.facilityId, {
+        ...target,
+        ldar_site_plan_url: previewUrl ?? target.ldar_site_plan_url ?? `offline://ldar-site-plan/${planMedia.id}`,
+        ldar_site_plan_filename: planMedia.fileName,
+        ldar_site_plan_uploaded_at: uploadedAt,
+        ldar_site_plan_completed: true,
+        ldar_site_plan_completed_at:
+          (planMedia.metadata?.completedAt as string) || target.ldar_site_plan_completed_at || uploadedAt,
+        ldar_site_plan_completed_by:
+          (planMedia.metadata?.completedBy as string | null) ?? target.ldar_site_plan_completed_by ?? null,
+        ldar_site_plan_source_page: null,
+        ldar_observation_path_data: null,
+      });
     }
   }
   return Array.from(byId.values());
@@ -1528,15 +1672,21 @@ export async function mergeLdarSurveysWithOfflineQueue(
 ): Promise<LDARSurvey[]> {
   if (!accountId) return surveys;
   const mutations = await getAllOfflineMutations(accountId);
-  const upserts = mutations.filter((m) => m.kind === 'ldar_survey_upsert');
-  if (upserts.length === 0) return surveys;
+  const relevant = mutations.filter(
+    (m) => m.kind === 'ldar_survey_upsert' || m.kind === 'ldar_survey_delete',
+  );
+  if (relevant.length === 0) return surveys;
 
   const byId = new Map<string, LDARSurvey>(surveys.map((s) => [s.id, { ...s }]));
-  for (const m of upserts) {
-    const snap = m.payload.snapshotSurvey as LDARSurvey | undefined;
-    if (!snap) continue;
-    if (facilityId && snap.facility_id !== facilityId) continue;
-    byId.set(snap.id, snap);
+  for (const m of relevant) {
+    if (m.kind === 'ldar_survey_upsert') {
+      const snap = m.payload.snapshotSurvey as LDARSurvey | undefined;
+      if (!snap) continue;
+      if (facilityId && snap.facility_id !== facilityId) continue;
+      byId.set(snap.id, snap);
+    } else if (m.kind === 'ldar_survey_delete') {
+      byId.delete(m.payload.surveyId as string);
+    }
   }
   return Array.from(byId.values()).sort((a, b) => b.survey_date.localeCompare(a.survey_date));
 }
@@ -2110,6 +2260,13 @@ async function executeMutation(entry: OfflineMutationEntry): Promise<void> {
       return;
     }
 
+    case 'ldar_survey_delete': {
+      const surveyId = p.surveyId as string;
+      const { error } = await supabase.from('ldar_surveys').delete().eq('id', surveyId);
+      if (error) throw error;
+      return;
+    }
+
     case 'ldar_leak_upsert': {
       const rowPayload = { ...(p.payload as Record<string, unknown>) };
       let { error } = await supabase
@@ -2386,13 +2543,23 @@ async function executeMedia(entry: OfflineMediaEntry): Promise<void> {
         .from('ldar-site-plans')
         .getPublicUrl(entry.storagePath);
 
+      let resolvedCompletedBy = (entry.metadata?.completedBy as string | null) ?? null;
+      if (!resolvedCompletedBy && typeof supabase.auth?.getUser === 'function') {
+        try {
+          const { data: authRes } = await supabase.auth.getUser();
+          resolvedCompletedBy = authRes?.user?.id ?? null;
+        } catch {
+          // Non-fatal if getUser unavailable in harness
+        }
+      }
+
       const patch = {
         ldar_site_plan_url: publicUrl,
         ldar_site_plan_filename: entry.fileName,
         ldar_site_plan_uploaded_at: (entry.metadata?.uploadedAt as string) || new Date(entry.createdAt).toISOString(),
         ldar_site_plan_completed: true,
         ldar_site_plan_completed_at: (entry.metadata?.completedAt as string) || new Date(entry.createdAt).toISOString(),
-        ldar_site_plan_completed_by: (entry.metadata?.completedBy as string | null) ?? null,
+        ldar_site_plan_completed_by: resolvedCompletedBy,
         ldar_site_plan_source_page: null,
         ldar_observation_path_data: null,
       };

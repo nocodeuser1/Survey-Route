@@ -162,7 +162,7 @@ const FALLBACK_SCHEMA_TABLES: Array<{ table: string; scope: string; description:
   { table: 'ldar_surveys', scope: 'account_id', description: 'LDAR OGI/AVO/Method 21 survey logs with date, inspector, camera, weather, leaks_found_count, status (draft/completed).' },
   { table: 'ldar_leaks', scope: 'account_id', description: '4-stage fugitive leak lifecycle (detected -> repair_attempted/dor -> pending_confirmation -> repaired), FAAR/repair/confirmation deadlines, CO2e estimates.' },
   { table: 'ldar_equipment_certifications', scope: 'account_id', description: 'OGI cameras, Method 21 analyzers, calibration gas, inspector certifications, Daily QA verification dates.' },
-  { table: 'ldar_external_facility_links', scope: 'account_id', description: 'External LeakTracker / compliance system ID mappings per facility.' },
+  { table: 'ldar_external_facility_links', scope: 'account_id', description: 'External LDAR compliance system ID mappings per facility.' },
   { table: 'route_plans', scope: 'account_id', description: 'Saved multi-day route plans (name, total_days, total_miles, total_facilities, plan_data).' },
   { table: 'plan_route_runs', scope: 'account_id', description: 'Active and historical route outing runs.' },
   { table: 'home_base', scope: 'account_id', description: 'Team home base addresses and GPS coordinates.' },

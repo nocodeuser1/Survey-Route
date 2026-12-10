@@ -107,7 +107,12 @@ const getOfflineScopeKey = (userId: string, accountId: string): string =>
   `${userId}:${accountId}`;
 
 const isActiveFacility = (facility: Facility): boolean => {
-  return facility.day_assignment !== -1 && facility.day_assignment !== -2 && facility.status !== 'sold';
+  return (
+    facility.day_assignment !== -1 &&
+    facility.day_assignment !== -2 &&
+    facility.status !== 'sold' &&
+    facility.status !== 'shut_in'
+  );
 };
 
 const formatHoursAndMinutes = (minutes: number): string => {

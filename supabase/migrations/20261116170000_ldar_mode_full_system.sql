@@ -1,5 +1,5 @@
 /*
-  # Comprehensive LDAR Mode System (LeakTracker Pro Parity)
+  # Comprehensive LDAR Mode System
 
   1. Widens `survey_types.system_kind` to support `'ldar'` and seeds the default
      `'LDAR'` system survey mode for all existing and future accounts.

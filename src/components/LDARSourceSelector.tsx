@@ -105,6 +105,7 @@ export default function LDARSourceSelector({
       // white instead of disappearing.
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
+      let dataUrl: string;
       try {
         await pdfPage.render({
           canvasContext: ctx,
@@ -112,15 +113,25 @@ export default function LDARSourceSelector({
           background: '#ffffff',
           intent: 'print',
         } as Parameters<typeof pdfPage.render>[0]).promise;
+        dataUrl = canvas.toDataURL('image/png');
       } catch (err: any) {
         console.error(`[LDARSourceSelector] page ${page} render failed:`, err);
         throw new Error(`PDF render failed on page ${page}: ${err?.message || String(err)}`);
+      } finally {
+        const w = canvas.width;
+        const h = canvas.height;
+        canvas.width = 0;
+        canvas.height = 0;
+        pdfPage.cleanup();
+        // preserve dimensions via closure below if succeeded
+        void w;
+        void h;
       }
       return {
         page,
-        dataUrl: canvas.toDataURL('image/png'),
-        width: canvas.width,
-        height: canvas.height,
+        dataUrl,
+        width: Math.ceil(viewport.width),
+        height: Math.ceil(viewport.height),
       };
     },
     [],
@@ -147,21 +158,22 @@ export default function LDARSourceSelector({
         // Load via pdfjs for text detection + thumbnail rendering. pdf-lib
         // is used later, at extract time, on the same bytes.
         const pdf = await pdfjsLib.getDocument({ ...pdfjsDocumentDefaults, data: buf.slice(0) }).promise;
-        if (cancelled) return;
+        if (cancelled) {
+          void pdf.destroy().catch(() => {});
+          return;
+        }
         pdfRef.current = pdf;
 
         const result = await detectSitePlanInLoadedPdf(pdf);
         if (cancelled) return;
         setDetection(result);
 
-        // Pre-select the page already in use (when re-opening to change it),
-        // else the auto-detected page, else page 1.
-        const initialPage =
+        // Pre-select the page already in use (clamped to document length in case
+        // the SPCC plan was replaced with a shorter PDF), else auto-detected, else 1.
+        const rawInitialPage =
           facility.ldar_site_plan_source_page ?? result.detectedPage ?? 1;
+        const initialPage = Math.max(1, Math.min(pdf.numPages, rawInitialPage));
         setSelectedPage(initialPage);
-        const thumb = await renderPageThumb(initialPage, 1.2);
-        if (cancelled) return;
-        setPreviewThumb(thumb);
       } catch (err) {
         if (cancelled) return;
         console.error('LDAR source selector load failed', err);
@@ -173,6 +185,11 @@ export default function LDARSourceSelector({
     load();
     return () => {
       cancelled = true;
+      const loaded = pdfRef.current;
+      pdfRef.current = null;
+      if (loaded) {
+        void loaded.destroy().catch(() => {});
+      }
     };
   }, [facility.spcc_plan_url, renderPageThumb]);
 

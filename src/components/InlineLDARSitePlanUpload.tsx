@@ -2,8 +2,10 @@ import { useState, useRef } from 'react';
 import { Upload, FileText, X } from 'lucide-react';
 import { supabase, type Facility } from '../lib/supabase';
 import { compressPDF, formatBytesMB } from '../utils/compressPDF';
+import { extractStoragePathFromPublicUrl } from '../utils/spccPlans';
 import {
   enqueueLdarSitePlanPdfUpload,
+  getQueuedMediaBlobUrl,
   isOfflineNow,
   isOfflineOrNetworkError,
 } from '../lib/offlineSyncEngine';
@@ -68,7 +70,9 @@ export default function InlineLDARSitePlanUpload({
   const handleFileSelect = async (selectedFile: File) => {
     setError(null);
 
-    if (selectedFile.type !== 'application/pdf') {
+    const isPdfMime = selectedFile.type === 'application/pdf';
+    const isPdfExt = !selectedFile.type && /\.pdf$/i.test(selectedFile.name || '');
+    if (!isPdfMime && !isPdfExt) {
       setError('Please select a PDF file.');
       return;
     }
@@ -156,7 +160,7 @@ export default function InlineLDARSitePlanUpload({
       const nowIso = new Date().toISOString();
 
       const queuePdfOffline = async () => {
-        await enqueueLdarSitePlanPdfUpload({
+        const entry = await enqueueLdarSitePlanPdfUpload({
           accountId: facility.account_id || '',
           facilityId: facility.id,
           facilityName: facility.name,
@@ -168,7 +172,10 @@ export default function InlineLDARSitePlanUpload({
           existingCompletedAt: facility.ldar_site_plan_completed_at,
           existingCompletedBy: facility.ldar_site_plan_completed_by,
         });
+        const previewUrl =
+          (await getQueuedMediaBlobUrl(entry.id)) ?? `offline://ldar-site-plan/${entry.id}`;
         Object.assign(facility, {
+          ldar_site_plan_url: previewUrl,
           ldar_site_plan_filename: staged.name,
           ldar_site_plan_uploaded_at: nowIso,
           ldar_site_plan_completed: true,
@@ -176,6 +183,7 @@ export default function InlineLDARSitePlanUpload({
           ldar_site_plan_source_page: null,
           ldar_observation_path_data: null,
         });
+        setStaged(null);
         onUploaded();
       };
 
@@ -184,16 +192,23 @@ export default function InlineLDARSitePlanUpload({
         return;
       }
 
+      const prevAnnotatedUrl = facility.ldar_observation_path_data?.annotated_pdf_url ?? null;
       const { error: uploadError } = await supabase.storage
         .from('ldar-site-plans')
         .upload(storagePath, staged.blob, {
           contentType: 'application/pdf',
           upsert: true,
-          // cacheControl:60 mirrors InlineSPCCPlanUpload so mobile clients drop
-          // stale copies quickly after a Replace.
           cacheControl: '60',
         });
       if (uploadError) throw uploadError;
+
+      // Best-effort cleanup of any previous baked walking-path PDF in storage
+      if (prevAnnotatedUrl) {
+        const oldPath = extractStoragePathFromPublicUrl(prevAnnotatedUrl, 'ldar-site-plans');
+        if (oldPath && oldPath !== storagePath) {
+          void supabase.storage.from('ldar-site-plans').remove([oldPath]).catch(() => {});
+        }
+      }
 
       const {
         data: { publicUrl },
@@ -228,6 +243,7 @@ export default function InlineLDARSitePlanUpload({
       // URL/filename without waiting for a refetch. Mirrors the
       // updateFacilityField pattern in FacilityDetailModal.
       Object.assign(facility, patch);
+      setStaged(null);
 
       onUploaded();
     } catch (err: any) {
@@ -235,7 +251,7 @@ export default function InlineLDARSitePlanUpload({
         try {
           const storagePath = `${facility.id}/site-plan.pdf`;
           const nowIso = new Date().toISOString();
-          await enqueueLdarSitePlanPdfUpload({
+          const entry = await enqueueLdarSitePlanPdfUpload({
             accountId: facility.account_id || '',
             facilityId: facility.id,
             facilityName: facility.name,
@@ -247,7 +263,10 @@ export default function InlineLDARSitePlanUpload({
             existingCompletedAt: facility.ldar_site_plan_completed_at,
             existingCompletedBy: facility.ldar_site_plan_completed_by,
           });
+          const previewUrl =
+            (await getQueuedMediaBlobUrl(entry.id)) ?? `offline://ldar-site-plan/${entry.id}`;
           Object.assign(facility, {
+            ldar_site_plan_url: previewUrl,
             ldar_site_plan_filename: staged.name,
             ldar_site_plan_uploaded_at: nowIso,
             ldar_site_plan_completed: true,
@@ -255,6 +274,7 @@ export default function InlineLDARSitePlanUpload({
             ldar_site_plan_source_page: null,
             ldar_observation_path_data: null,
           });
+          setStaged(null);
           onUploaded();
           return;
         } catch {
@@ -314,7 +334,11 @@ export default function InlineLDARSitePlanUpload({
           type="file"
           ref={fileInputRef}
           accept="application/pdf"
-          onChange={(e) => e.target.files?.[0] && handleFileSelect(e.target.files[0])}
+          onChange={(e) => {
+            const picked = e.target.files?.[0];
+            e.target.value = '';
+            if (picked) void handleFileSelect(picked);
+          }}
           className="hidden"
         />
         <Upload
