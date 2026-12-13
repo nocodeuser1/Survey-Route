@@ -1119,7 +1119,7 @@ export default function LDARReportsModal({
             ) : (
               <>
                 {/* 1. EPA CEDRI Regulatory Reports */}
-                <section className={`${cardClass} space-y-4`}>
+                <section data-tour="ldar-reports-cedri" className={`${cardClass} space-y-4`}>
                   <div className="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
                     <div>
                       <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">

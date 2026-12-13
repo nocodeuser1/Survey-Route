@@ -32,6 +32,9 @@ import SPCCPlanDetailModal from './components/SPCCPlanDetailModal';
 import LDARFacilityDetailModal from './components/LDARFacilityDetailModal';
 import LDAROverviewModal from './components/LDAROverviewModal';
 import LDARReportsModal from './components/LDARReportsModal';
+import LdarWalkthrough, { LDAR_WALKTHROUGH_STEP_KEY } from './components/walkthrough/LdarWalkthrough';
+import type { WalkthroughScene } from './components/walkthrough/ldarWalkthroughSteps';
+import { isWalkthroughActive, setWalkthroughActive } from './lib/walkthroughMode';
 import SPCCPlansOverviewModal from './components/SPCCPlansOverviewModal';
 import InspectionsOverviewModal from './components/InspectionsOverviewModal';
 import InspectionFindingsModal from './components/InspectionFindingsModal';
@@ -924,6 +927,93 @@ function App() {
     () => buildGlobalModeOptions(dbSurveyTypes, canAccessLdarMode, allowedModes),
     [dbSurveyTypes, canAccessLdarMode, allowedModes],
   );
+
+  // --- LDAR walkthrough --------------------------------------------------
+  // Agency owners start it from the agency dashboard (or /app?walkthrough=ldar).
+  // While it runs the app is read-only (see lib/walkthroughMode) and the tour
+  // shows example records that live only in memory. The step id is kept in
+  // sessionStorage so a reload resumes the tour.
+  const LDAR_WALKTHROUGH_PREV_KEY = 'sr_walkthrough_ldar_prev';
+  const [ldarWalkthroughOn, setLdarWalkthroughOn] = useState<boolean>(() => {
+    try {
+      if (searchParams.get('walkthrough') === 'ldar') {
+        sessionStorage.removeItem(LDAR_WALKTHROUGH_STEP_KEY);
+        return true;
+      }
+      return !!sessionStorage.getItem(LDAR_WALKTHROUGH_STEP_KEY);
+    } catch {
+      return false;
+    }
+  });
+  const ldarWalkthroughRunning =
+    ldarWalkthroughOn && !!user?.isAgencyOwner && canAccessLdarMode && !!currentAccount;
+
+  useEffect(() => {
+    if (!ldarWalkthroughRunning) return;
+    try {
+      if (!sessionStorage.getItem(LDAR_WALKTHROUGH_PREV_KEY)) {
+        sessionStorage.setItem(
+          LDAR_WALKTHROUGH_PREV_KEY,
+          JSON.stringify({ surveyType, currentView, settingsTab: activeSettingsTab }),
+        );
+      }
+    } catch { /* storage unavailable */ }
+    if (searchParams.get('walkthrough')) {
+      const params = new URLSearchParams(searchParams);
+      params.delete('walkthrough');
+      setSearchParams(params, { replace: true });
+    }
+    // Runs once when the tour starts; the values above are the pre-tour state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ldarWalkthroughRunning]);
+
+  // Never leave the app read-only without a tour on screen: drop a stale flag
+  // (closed tab mid-demo, or a user who isn't the agency owner).
+  useEffect(() => {
+    if (authLoading || accountLoading) return;
+    if (ldarWalkthroughOn && !ldarWalkthroughRunning) {
+      try {
+        sessionStorage.removeItem(LDAR_WALKTHROUGH_STEP_KEY);
+        sessionStorage.removeItem(LDAR_WALKTHROUGH_PREV_KEY);
+      } catch { /* storage unavailable */ }
+      setLdarWalkthroughOn(false);
+    }
+    if (!ldarWalkthroughOn && isWalkthroughActive()) setWalkthroughActive(false);
+  }, [authLoading, accountLoading, ldarWalkthroughOn, ldarWalkthroughRunning]);
+
+  const handleLdarWalkthroughScene = (scene: WalkthroughScene) => {
+    const ldarRow = dbSurveyTypes.find(t => t.system_kind === 'ldar');
+    const ldarId = ldarRow?.id ?? 'ldar';
+    if (surveyType !== ldarId) setSurveyType(ldarId);
+    // Tour-owned modals replace any LDAR modal the AI bubble had open.
+    setAiOpenedHub(null);
+    setAiOpenedLdarFacility(null);
+    if (scene.kind === 'notifications') {
+      setActiveSettingsTab('notifications');
+      localStorage.setItem('currentView', 'settings');
+      setCurrentView('settings');
+    } else if (currentView !== 'facilities') {
+      localStorage.setItem('currentView', 'facilities');
+      setCurrentView('facilities');
+    }
+  };
+
+  const handleLdarWalkthroughExit = () => {
+    let prev: { surveyType?: string; currentView?: View; settingsTab?: string } | null = null;
+    try {
+      prev = JSON.parse(sessionStorage.getItem(LDAR_WALKTHROUGH_PREV_KEY) || 'null');
+      sessionStorage.removeItem(LDAR_WALKTHROUGH_PREV_KEY);
+      sessionStorage.removeItem(LDAR_WALKTHROUGH_STEP_KEY);
+    } catch { /* storage unavailable */ }
+    setWalkthroughActive(false);
+    setLdarWalkthroughOn(false);
+    if (prev?.surveyType) setSurveyType(prev.surveyType);
+    if (prev?.currentView) {
+      if (prev.currentView === 'settings' && prev.settingsTab) setActiveSettingsTab(prev.settingsTab);
+      localStorage.setItem('currentView', prev.currentView);
+      setCurrentView(prev.currentView);
+    }
+  };
 
   // Per-account AI Account Manager access gate:
   // - Agency owners & agency admins: always enabled
@@ -7049,6 +7139,17 @@ function App() {
           onClose={() => setAiOpenedHub(null)}
           facilities={facilities}
           accountId={currentAccount.id}
+        />
+      )}
+
+      {ldarWalkthroughRunning && currentAccount && user && (
+        <LdarWalkthrough
+          accountId={currentAccount.id}
+          userId={user.authUserId || user.id}
+          inspectorName={user.fullName || user.email}
+          facilities={facilities}
+          onSceneChange={handleLdarWalkthroughScene}
+          onExit={handleLdarWalkthroughExit}
         />
       )}
     </div>

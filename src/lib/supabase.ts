@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { createRecoveryTracker, recoveryCallbackPath } from './passwordRecovery';
 import type { InspectionEvent } from '../utils/inspectionEvents';
+import { isWalkthroughActive, WALKTHROUGH_BLOCKED_MESSAGE } from './walkthroughMode';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -26,6 +27,122 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
     storageKey: 'surveyroute-auth',
   }
 });
+
+// ── Walkthrough (presentation) read-only guard ─────────────────────────────
+// While a guided walkthrough runs, every write path on this client resolves
+// to an error instead of reaching the database, so a demo inside a client's
+// real account cannot change their data. Reads are untouched. Outside a
+// walkthrough every call passes straight through. See ./walkthroughMode.ts.
+const TABLE_WRITE_METHODS = new Set(['insert', 'update', 'upsert', 'delete']);
+const STORAGE_WRITE_METHODS = new Set([
+  'upload', 'update', 'remove', 'move', 'copy', 'uploadToSignedUrl', 'createSignedUploadUrl',
+]);
+// Only RPCs named as reads (get_*, is_*, list_*) run during a walkthrough;
+// every other RPC is treated as a write and refused.
+const READ_RPC_PATTERN = /^(get_|is_|list_)/;
+
+function walkthroughBlockedResult(): unknown {
+  const result = {
+    data: null,
+    error: { message: WALKTHROUGH_BLOCKED_MESSAGE, details: '', hint: '', code: 'WALKTHROUGH' },
+    count: null,
+    status: 403,
+    statusText: 'Walkthrough mode',
+  };
+  // A chainable, awaitable stand-in for a query or storage builder: any method
+  // call (.eq, .select, .single...) returns the same stand-in, and awaiting it
+  // yields the error result above, the same shape a refused write returns.
+  const chain: unknown = new Proxy(function walkthroughBlocked() { /* callable */ }, {
+    get(_target, prop) {
+      if (prop === 'then') {
+        return (resolve?: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
+          Promise.resolve(result).then(resolve, reject);
+      }
+      if (prop === 'catch') return (fn?: (e: unknown) => unknown) => Promise.resolve(result).catch(fn);
+      if (prop === 'finally') return (fn?: () => void) => Promise.resolve(result).finally(fn);
+      return () => chain;
+    },
+    apply() {
+      return chain;
+    },
+  });
+  return chain;
+}
+
+function guardWrites<T extends object>(builder: T, writeMethods: Set<string>): T {
+  return new Proxy(builder, {
+    get(target, prop) {
+      if (typeof prop === 'string' && writeMethods.has(prop) && isWalkthroughActive()) {
+        return () => walkthroughBlockedResult();
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+{
+  type AnyFn = (...args: unknown[]) => unknown;
+  const client = supabase as unknown as Record<string, unknown>;
+
+  const originalFrom = (client.from as AnyFn).bind(supabase);
+  client.from = (relation: unknown) => guardWrites(originalFrom(relation) as object, TABLE_WRITE_METHODS);
+
+  const originalRpc = (client.rpc as AnyFn).bind(supabase);
+  client.rpc = (fn: unknown, ...rest: unknown[]) => {
+    if (isWalkthroughActive() && !(typeof fn === 'string' && READ_RPC_PATTERN.test(fn))) {
+      return walkthroughBlockedResult();
+    }
+    return originalRpc(fn, ...rest);
+  };
+
+  // `storage` and `functions` may be prototype getters that build a fresh
+  // client on each access, so shadow them with own getters that wrap it.
+  const proto = Object.getPrototypeOf(supabase) as object;
+  const readOriginal = (key: 'storage' | 'functions'): (() => unknown) => {
+    const own = Object.getOwnPropertyDescriptor(supabase, key);
+    if (own && 'value' in own) return () => own.value;
+    const inherited = Object.getOwnPropertyDescriptor(proto, key);
+    return () => inherited?.get?.call(supabase);
+  };
+
+  const getStorage = readOriginal('storage');
+  Object.defineProperty(supabase, 'storage', {
+    configurable: true,
+    get() {
+      const storage = getStorage() as Record<string, unknown>;
+      if (!storage || typeof storage.from !== 'function') return storage;
+      return new Proxy(storage, {
+        get(target, prop) {
+          if (prop === 'from') {
+            return (bucket: unknown) =>
+              guardWrites((target.from as AnyFn).call(target, bucket) as object, STORAGE_WRITE_METHODS);
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? (value as AnyFn).bind(target) : value;
+        },
+      });
+    },
+  });
+
+  const getFunctions = readOriginal('functions');
+  Object.defineProperty(supabase, 'functions', {
+    configurable: true,
+    get() {
+      const functionsClient = getFunctions() as Record<string, unknown>;
+      if (!functionsClient || typeof functionsClient.invoke !== 'function') return functionsClient;
+      return new Proxy(functionsClient, {
+        get(target, prop) {
+          if (prop === 'invoke' && isWalkthroughActive()) {
+            return () => Promise.resolve({ data: null, error: new Error(WALKTHROUGH_BLOCKED_MESSAGE) });
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? (value as AnyFn).bind(target) : value;
+        },
+      });
+    },
+  });
+}
 
 // Subscribe before async SDK initialization finishes so the page cannot miss
 // PASSWORD_RECOVERY and mistake an unrelated signed-in session for a reset.

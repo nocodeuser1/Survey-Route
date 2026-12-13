@@ -2026,6 +2026,7 @@ export default function LDARLeakModal({
             >
               {/* Lifecycle Stage Pipeline */}
               <div
+                data-tour="ldar-leak-stages"
                 className={`rounded-xl border p-4 space-y-3 ${
                   darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
                 }`}

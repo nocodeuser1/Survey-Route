@@ -707,7 +707,7 @@ export default function NotificationSettings({
       </div>
 
       {canAccessLdar && (
-        <div className="bg-white dark:bg-gray-800 rounded-lg border border-teal-200 dark:border-teal-800/60 p-6">
+        <div data-tour="ldar-notifications-matrix" className="bg-white dark:bg-gray-800 rounded-lg border border-teal-200 dark:border-teal-800/60 p-6">
           <div className="flex flex-wrap items-start justify-between gap-3 mb-4 pb-4 border-b border-gray-200 dark:border-gray-700">
             <div>
               <div className="flex flex-wrap items-center gap-2">

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { withWalkthroughDemoRecords } from '../utils/ldarWalkthroughDemo';
 import {
   X,
   Wind,
@@ -431,9 +432,13 @@ export default function LDARSurveyModal({
         .in('item_category', ['ogi_camera', 'method21_analyzer'])
         .order('name');
       if (!cancelled && data) {
-        const items = data as LDAREquipmentCertification[];
+        const items = withWalkthroughDemoRecords(
+          accountId,
+          'certifications',
+          data as LDAREquipmentCertification[],
+        ).filter(i => i.item_category === 'ogi_camera' || i.item_category === 'method21_analyzer');
         setEquipmentCatalog(items);
-        void cacheAccountLdarEquipment(accountId, items);
+        void cacheAccountLdarEquipment(accountId, data as LDAREquipmentCertification[]);
         if (!existingSurvey && !didAutoSelectEquipmentRef.current && items.length > 0) {
           didAutoSelectEquipmentRef.current = true;
           setEquipmentId(items[0].id);
@@ -464,9 +469,10 @@ export default function LDARSurveyModal({
         .eq('facility_id', selectedFacilityId)
         .order('detected_at', { ascending: false });
       if (!cancelled && data) {
-        const loaded = await mergeLdarLeaksWithOfflineQueue(
+        const loaded = withWalkthroughDemoRecords(
           accountId,
-          data as LDARLeak[],
+          'leaks',
+          await mergeLdarLeaksWithOfflineQueue(accountId, data as LDARLeak[], selectedFacilityId),
           selectedFacilityId,
         );
         if (!cancelled) {
@@ -1092,6 +1098,7 @@ export default function LDARSurveyModal({
                 {/* Quick Clean vs Full Details Mode Switcher */}
                 {!existingSurvey && (
                   <div
+                    data-tour="ldar-survey-entry"
                     className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl border ${
                       darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90 shadow-sm'
                     }`}
@@ -1409,7 +1416,7 @@ export default function LDARSurveyModal({
                 ) : (
                   <>
                     {/* Card 2: Field Weather Envelope */}
-                    <section className={cardClass}>
+                    <section data-tour="ldar-survey-weather" className={cardClass}>
                       <div className="mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-2 flex-wrap">
                         <div>
                           <h3 className="text-sm font-semibold flex items-center gap-2 text-slate-900 dark:text-slate-100">
@@ -1546,7 +1553,7 @@ export default function LDARSurveyModal({
 
                     {/* Card 3: Monitoring Instrument & Daily QA Verification */}
                     {surveyMethod !== 'AVO' && (
-                      <section className={cardClass}>
+                      <section data-tour="ldar-survey-qa" className={cardClass}>
                         <div className="mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
                           <h3 className="text-sm font-semibold flex items-center gap-2 text-slate-900 dark:text-slate-100">
                             <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { withWalkthroughDemoRecords } from '../utils/ldarWalkthroughDemo';
 import {
   X,
   Wind,
@@ -107,7 +108,11 @@ export default function LDARBulkActionsModal({
       .order('name')
       .then(({ data }) => {
         if (data) {
-          const items = data as LDAREquipmentCertification[];
+          const items = withWalkthroughDemoRecords(
+            accountId,
+            'certifications',
+            data as LDAREquipmentCertification[],
+          ).filter(i => i.item_category === 'ogi_camera' || i.item_category === 'method21_analyzer');
           setEquipmentCatalog(items);
           if (!equipmentId && items.length > 0) {
             setEquipmentId(items[0].id);
@@ -413,6 +418,7 @@ export default function LDARBulkActionsModal({
         }}
       >
         <div
+          data-tour="ldar-bulk"
           className={`relative w-full max-w-3xl h-[100dvh] sm:h-auto sm:max-h-[90dvh] sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
             darkMode
               ? 'bg-[#0B0F17] border-white/[0.09] text-slate-100'

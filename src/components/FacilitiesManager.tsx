@@ -5959,7 +5959,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
                   if (planStatus === 'overdue') oc++; else cc++;
                 });
                 return (
-                  <div className="flex max-w-full overflow-x-auto scrollbar-hide items-center gap-1.5 ml-1">
+                  <div data-tour="ldar-quick-filters" className="flex max-w-full overflow-x-auto scrollbar-hide items-center gap-1.5 ml-1">
                     <button
                       onClick={() => setSpccPlanFilter(spccPlanFilter === 'overdue' ? 'all' : 'overdue')}
                       className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-semibold rounded-full cursor-pointer transition-all whitespace-nowrap ${spccPlanFilter === 'overdue'
@@ -7485,6 +7485,7 @@ export default function FacilitiesManager({ facilities, accountId, userId, onFac
               </div>
             )}
             <div
+              data-tour="facilities-table"
               className="overflow-auto mt-0 relative h-[calc(100dvh-16rem)] min-h-[180px] sm:h-auto sm:max-h-[calc(100vh-150px)] sm:min-h-[500px] border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm overscroll-contain"
               ref={tableContainerRef}
             >

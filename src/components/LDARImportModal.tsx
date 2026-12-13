@@ -2180,6 +2180,7 @@ export default function LDARImportModal({
         }}
       >
         <div
+          data-tour="ldar-import"
           className={`relative w-full max-w-3xl h-[100dvh] sm:h-auto sm:max-h-[90dvh] sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
             darkMode
               ? 'bg-[#0B0F17] border-white/[0.09] text-slate-100'

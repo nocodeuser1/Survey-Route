@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { isDemoLdarId, withWalkthroughDemoRecords } from '../utils/ldarWalkthroughDemo';
 import {
   X,
   Wind,
@@ -151,6 +152,10 @@ export default function LDARFacilityDetailModal({
     initialTab,
   );
   const [, setRenderBump] = useState(0);
+  // Follow initialTab when a caller (the guided walkthrough) changes it.
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   // Schedule & Regulations form state
   const [frequency, setFrequency] = useState<LDARSurveyFrequency>(
@@ -235,6 +240,13 @@ export default function LDARFacilityDetailModal({
 
   const loadRecords = async () => {
     setLoadingRecords(true);
+    if (isDemoLdarId(facility.id)) {
+      // Walkthrough example pad: its records live only in memory.
+      setSurveys(withWalkthroughDemoRecords(accountId, 'surveys', [], facility.id));
+      setLeaks(withWalkthroughDemoRecords(accountId, 'leaks', [], facility.id));
+      setLoadingRecords(false);
+      return;
+    }
     try {
       const canSeeSurvey = (s: LDARSurvey) =>
         s.status !== 'draft' || isAccountAdmin || !s.created_by || s.created_by === authUserId;
@@ -908,7 +920,7 @@ export default function LDARFacilityDetailModal({
                   )}
 
                   {activeTab === 'schedule' && (
-                    <div className="space-y-5">
+                    <div data-tour="ldar-facility-schedule" className="space-y-5">
                       {(facility.ldar_external_source || facility.ldar_external_status || facility.ldar_startup_date) && (
                         <div
                           className={`rounded-xl border px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2 ${
@@ -1279,7 +1291,7 @@ export default function LDARFacilityDetailModal({
                   )}
 
                   {activeTab === 'surveys' && (
-                    <section className={cardClass}>
+                    <section data-tour="ldar-facility-surveys" className={cardClass}>
                       <div className="flex items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
                         <div>
                           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1383,7 +1395,7 @@ export default function LDARFacilityDetailModal({
                   )}
 
                   {activeTab === 'leaks' && (
-                    <section className={cardClass}>
+                    <section data-tour="ldar-facility-leaks" className={cardClass}>
                       <div className="flex items-center justify-between gap-3 flex-wrap mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">
                         <div
                           className={`inline-flex rounded-lg p-1 border ${
@@ -1529,7 +1541,7 @@ export default function LDARFacilityDetailModal({
                   )}
 
                   {activeTab === 'site_plan' && (
-                    <div className="space-y-5">
+                    <div data-tour="ldar-facility-site-plan" className="space-y-5">
                       {publishedWalkingPathUrl && (
                         <div
                           className={`p-4 rounded-xl border flex items-center justify-between gap-3 flex-wrap ${
@@ -1584,7 +1596,7 @@ export default function LDARFacilityDetailModal({
                   )}
 
                   {activeTab === 'inventory' && (
-                    <div className="space-y-5">
+                    <div data-tour="ldar-facility-inventory" className="space-y-5">
                       {/* Sub-Facilities */}
                       <section className={cardClass}>
                         <div className="mb-4 pb-3 border-b border-slate-100 dark:border-white/[0.06]">

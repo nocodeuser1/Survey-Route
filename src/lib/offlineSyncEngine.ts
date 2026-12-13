@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { isWalkthroughActive } from './walkthroughMode';
 import type {
   Facility,
   Inspection,
@@ -2643,7 +2644,9 @@ export async function flushAllOfflineQueues(options?: {
 }): Promise<OfflineFlushResult> {
   const force = Boolean(options?.force);
 
-  if (isOfflineNow()) {
+  // During a guided walkthrough every write is refused (see ./walkthroughMode),
+  // so hold queued field work until the demo ends instead of spending retries.
+  if (isOfflineNow() || isWalkthroughActive()) {
     return {
       syncedMutations: 0,
       syncedMedia: 0,

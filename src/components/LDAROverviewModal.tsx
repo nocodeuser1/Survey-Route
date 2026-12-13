@@ -20,6 +20,7 @@ import {
   FileText,
 } from 'lucide-react';
 import ModalPortal from './ModalPortal';
+import { withWalkthroughDemoRecords } from '../utils/ldarWalkthroughDemo';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import LDARLeakModal from './LDARLeakModal';
 import LDARSurveyModal from './LDARSurveyModal';
@@ -245,16 +246,16 @@ export default function LDAROverviewModal({
       ]);
       if (survRes.data) {
         const mergedSurveys = await mergeLdarSurveysWithOfflineQueue(accountId, survRes.data as LDARSurvey[]);
-        setSurveys(mergedSurveys);
+        setSurveys(withWalkthroughDemoRecords(accountId, 'surveys', mergedSurveys));
         void cacheAccountLdarSurveys(accountId, mergedSurveys);
       }
       if (leakRes.data) {
         const mergedLeaks = await mergeLdarLeaksWithOfflineQueue(accountId, leakRes.data as LDARLeak[]);
-        setLeaks(mergedLeaks);
+        setLeaks(withWalkthroughDemoRecords(accountId, 'leaks', mergedLeaks));
         void cacheAccountLdarLeaks(accountId, mergedLeaks);
       }
       if (eqRes.data) {
-        setEquipment(eqRes.data as LDAREquipmentCertification[]);
+        setEquipment(withWalkthroughDemoRecords(accountId, 'certifications', eqRes.data as LDAREquipmentCertification[]));
         void cacheAccountLdarEquipment(accountId, eqRes.data as LDAREquipmentCertification[]);
       }
       if (brandRes.data) {
@@ -791,6 +792,7 @@ export default function LDAROverviewModal({
           onClick={onClose}
         >
           <div
+            data-tour="ldar-hub"
             className={`relative w-full max-w-[1560px] h-[100dvh] sm:h-[calc(100dvh-1.5rem)] lg:h-[calc(100dvh-2rem)] sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden border ${
               darkMode
                 ? 'bg-[#0B0F17] border-white/[0.09] text-slate-100'
@@ -1244,7 +1246,7 @@ export default function LDAROverviewModal({
                     )}
 
                     {/* Top 5 KPI Summary Cards */}
-                    <div className="grid grid-cols-2 xl:grid-cols-5 gap-3.5">
+                    <div data-tour="ldar-hub-kpis" className="grid grid-cols-2 xl:grid-cols-5 gap-3.5">
                       <div className={cardClass}>
                         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                           Active LDAR Sites
@@ -1309,7 +1311,7 @@ export default function LDAROverviewModal({
                     </div>
 
                     {/* Three Analytics Panels */}
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    <div data-tour="ldar-hub-analytics" className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                       {/* Panel 1: Survey Schedule Windows */}
                       <section className={`${cardClass} space-y-3`}>
                         <div className="flex items-center justify-between">
@@ -1496,6 +1498,7 @@ export default function LDAROverviewModal({
 
                     {/* Interactive Facility Schedule Table */}
                     <section
+                      data-tour="ldar-hub-windows"
                       className={`rounded-xl border overflow-hidden shadow-sm ${
                         darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90'
                       }`}
@@ -1613,7 +1616,7 @@ export default function LDAROverviewModal({
                     </section>
                   </div>
                 ) : activeTab === 'leaks' ? (
-                  <div className="space-y-4 max-w-6xl mx-auto">
+                  <div data-tour="ldar-hub-leaks" className="space-y-4 max-w-6xl mx-auto">
                     <div
                       className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
                         darkMode ? 'bg-[#111827] border-white/[0.08]' : 'bg-white border-slate-200/90 shadow-sm'
@@ -1751,7 +1754,7 @@ export default function LDAROverviewModal({
                     )}
                   </div>
                 ) : activeTab === 'dor' ? (
-                  <div className="space-y-4 max-w-6xl mx-auto">
+                  <div data-tour="ldar-hub-dor" className="space-y-4 max-w-6xl mx-auto">
                     <div
                       className={`p-4 rounded-xl border ${
                         darkMode
@@ -1858,7 +1861,7 @@ export default function LDAROverviewModal({
                     )}
                   </div>
                 ) : activeTab === 'calendar' ? (
-                  <div className="space-y-4 max-w-6xl mx-auto">
+                  <div data-tour="ldar-hub-calendar" className="space-y-4 max-w-6xl mx-auto">
                     <section className={`${cardClass} space-y-4`}>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -2027,7 +2030,7 @@ export default function LDAROverviewModal({
                   </div>
                 ) : (
                   /* Tab 5: Cameras & Certifications */
-                  <div className="space-y-4 max-w-6xl mx-auto">
+                  <div data-tour="ldar-hub-certs" className="space-y-4 max-w-6xl mx-auto">
                     <div className={`${cardClass} flex items-center justify-between gap-3 flex-wrap`}>
                       <div>
                         <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">

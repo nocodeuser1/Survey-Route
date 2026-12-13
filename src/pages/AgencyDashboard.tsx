@@ -19,6 +19,7 @@ import {
   ChevronRight,
   ArrowDown,
   AlertCircle,
+  PlayCircle,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import AgencySettings from '../components/AgencySettings';
@@ -313,6 +314,7 @@ export default function AgencyDashboard() {
   async function handleEnterAccount(
     accountId: string,
     targetView: 'facilities' | 'route-planning' = 'facilities',
+    startLdarWalkthrough = false,
   ) {
     try {
       let selected = await selectAccount(accountId);
@@ -327,7 +329,7 @@ export default function AgencyDashboard() {
       }
 
       localStorage.setItem('currentView', targetView);
-      navigate('/app');
+      navigate(startLdarWalkthrough ? '/app?walkthrough=ldar' : '/app');
     } catch (err: any) {
       console.error('Error entering account:', err);
       setError(err.message || 'Failed to enter account');
@@ -827,6 +829,19 @@ export default function AgencyDashboard() {
                           <Activity className="w-4 h-4" />
                           <span>View Logs</span>
                         </button>
+                        {/* Guided LDAR demo for the Camino account; agency owner only.
+                            Read-only while it runs, with example records in memory. */}
+                        {user?.isAgencyOwner && /camino/i.test(displayName) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleEnterAccount(account.id, 'facilities', true)}
+                            className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2 bg-emerald-600 text-white font-medium rounded-lg hover:bg-emerald-700 transition-colors whitespace-nowrap"
+                            title={`Start the guided LDAR walkthrough in ${displayName}`}
+                          >
+                            <PlayCircle className="w-4 h-4" />
+                            <span>LDAR walkthrough</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleEnterAccount(account.id)}
